@@ -331,7 +331,7 @@ function SettingsContent() {
   };
 
   const handleSupportClick = () => {
-    window.open('https://t.me/onitask_support', '_blank');
+    window.open('https://t.me/onitaskhub/3', '_blank');
   };
 
   return (

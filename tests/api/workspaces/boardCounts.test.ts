@@ -48,7 +48,7 @@ function buildSupabase(bySelect: Record<string, QResult>) {
 }
 
 const SELECT_USER_WORKERS = 'workspace_id';
-const SELECT_MEMBERS = 'id, workspace_id, type';
+const SELECT_MEMBERS = 'id, workspace_id, type, display_name';
 const SELECT_TASKS = 'workspace_id, column, assigned_to, reviewer_id, cognitive_weight, is_inbox';
 const SELECT_SPRINTS = 'workspace_id, name, goal, status, start_date, end_date';
 const SELECT_SETTINGS = 'workspace_id, enable_cognitive_budget';
@@ -99,6 +99,11 @@ describe('POST /api/workspaces/board-counts — BOARD-AGG (route)', () => {
       counts: {},
       members: {},
       riskData: { people: 0, processes: 0, escalations: 0 },
+      riskBreakdown: {
+        people: [],
+        processes: { reviewBacklog: [], stuck: [], orphanBlockers: [] },
+        escalations: [],
+      },
       cognitiveWeightEnabledByWorkspace: {},
       sprintsByWorkspace: {},
     });
@@ -131,19 +136,19 @@ describe('POST /api/workspaces/board-counts — BOARD-AGG (route)', () => {
       },
       [SELECT_MEMBERS]: {
         data: [
-          { id: 'h1', workspace_id: 'ws-1', type: 'human' },
-          { id: 'h2', workspace_id: 'ws-1', type: 'human' },
-          { id: 'a1', workspace_id: 'ws-1', type: 'agent' },
-          { id: 'h3', workspace_id: 'ws-2', type: 'human' },
+          { id: 'h1', workspace_id: 'ws-1', type: 'human', display_name: 'H1' },
+          { id: 'h2', workspace_id: 'ws-1', type: 'human', display_name: 'H2' },
+          { id: 'a1', workspace_id: 'ws-1', type: 'agent', display_name: 'A1' },
+          { id: 'h3', workspace_id: 'ws-2', type: 'human', display_name: 'H3' },
         ],
         error: null,
       },
       [SELECT_SPRINTS]: { data: [], error: null },
       [SELECT_SETTINGS]: { data: [{ workspace_id: 'ws-1', enable_cognitive_budget: false }, { workspace_id: 'ws-2', enable_cognitive_budget: false }], error: null },
-      [SELECT_REVIEW]: { data: [{ workspace_id: 'ws-1', reviewer_id: 'h1' }], error: null },
-      [SELECT_STUCK]: { data: [{ workspace_id: 'ws-1', id: 's1' }], error: null },
-      [SELECT_ORPHAN]: { data: [{ workspace_id: 'ws-2', id: 'o1' }], error: null },
-      [SELECT_ESCALATIONS]: { data: [{ workspace_id: 'ws-1', id: 'e1' }], error: null },
+      [SELECT_REVIEW]: { data: [{ workspace_id: 'ws-1', reviewer_id: 'h1', review_count: 3 }], error: null },
+      [SELECT_STUCK]: { data: [{ workspace_id: 'ws-1', id: 's1', title: 'Зависшая', assigned_to: 'p1' }], error: null },
+      [SELECT_ORPHAN]: { data: [{ workspace_id: 'ws-2', id: 'o1', title: 'Порванный блокер', hours_blocked: 5 }], error: null },
+      [SELECT_ESCALATIONS]: { data: [{ workspace_id: 'ws-1', id: 'e1', title: 'Эскалация', escalation_reason: 'timeout', assigned_to: 'p2' }], error: null },
     });
     vi.mocked(createServerClient).mockReturnValue(supabase);
 
@@ -160,11 +165,11 @@ describe('POST /api/workspaces/board-counts — BOARD-AGG (route)', () => {
     expect(json.data.riskBreakdown).toEqual({
       people: [],
       processes: {
-        reviewBacklog: [],
-        stuck: [],
-        orphanBlockers: [],
+        reviewBacklog: [{ workspace_id: 'ws-1', reviewer_id: 'h1', reviewer_name: null, review_count: 3 }],
+        stuck: [{ workspace_id: 'ws-1', id: 's1', title: 'Зависшая', assigned_to: 'p1', hours_stuck: null }],
+        orphanBlockers: [{ workspace_id: 'ws-2', id: 'o1', title: 'Порванный блокер', hours_blocked: 5 }],
       },
-      escalations: [],
+      escalations: [{ workspace_id: 'ws-1', id: 'e1', title: 'Эскалация', escalation_reason: 'timeout', assigned_to: 'p2' }],
     });
     expect(json.data.cognitiveWeightEnabledByWorkspace).toEqual({ 'ws-1': false, 'ws-2': false });
     expect(json.data.members).toEqual({

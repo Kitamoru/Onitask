@@ -166,17 +166,44 @@ export async function POST(req: NextRequest) {
       const reviewers = reviewReviewersByWorkspace.get(workspaceId) ?? new Set<string>();
       reviewers.add(reviewerId);
       reviewReviewersByWorkspace.set(workspaceId, reviewers);
+      const backlog = reviewBacklogByWorkspace.get(workspaceId) ?? [];
+      backlog.push({
+        workspace_id: workspaceId,
+        reviewer_id: reviewerId,
+        reviewer_name: null,
+        review_count: Number((row as { review_count: number }).review_count ?? 0),
+      });
+      reviewBacklogByWorkspace.set(workspaceId, backlog);
     }
     for (const workspaceId of workspaceIds) {
       processByWorkspace.set(workspaceId, (processByWorkspace.get(workspaceId) ?? 0) + (reviewReviewersByWorkspace.get(workspaceId)?.size ?? 0));
     }
     for (const row of stuckResult.data || []) {
       const workspaceId = (row as { workspace_id: string }).workspace_id;
-      if (workspaceId) processByWorkspace.set(workspaceId, (processByWorkspace.get(workspaceId) ?? 0) + 1);
+      if (!workspaceId) continue;
+      processByWorkspace.set(workspaceId, (processByWorkspace.get(workspaceId) ?? 0) + 1);
+      const stuck = stuckByWorkspace.get(workspaceId) ?? [];
+      stuck.push({
+        workspace_id: workspaceId,
+        id: (row as { id: string }).id,
+        title: (row as { title: string }).title,
+        assigned_to: (row as { assigned_to: string | null }).assigned_to ?? null,
+        hours_stuck: null,
+      });
+      stuckByWorkspace.set(workspaceId, stuck);
     }
     for (const row of orphanResult.data || []) {
       const workspaceId = (row as { workspace_id: string }).workspace_id;
-      if (workspaceId) processByWorkspace.set(workspaceId, (processByWorkspace.get(workspaceId) ?? 0) + 1);
+      if (!workspaceId) continue;
+      processByWorkspace.set(workspaceId, (processByWorkspace.get(workspaceId) ?? 0) + 1);
+      const orphan = orphanBlockersByWorkspace.get(workspaceId) ?? [];
+      orphan.push({
+        workspace_id: workspaceId,
+        id: (row as { id: string }).id,
+        title: (row as { title: string }).title,
+        hours_blocked: (row as { hours_blocked: number | null }).hours_blocked ?? null,
+      });
+      orphanBlockersByWorkspace.set(workspaceId, orphan);
     }
     for (const row of escalationResult.data || []) {
       const workspaceId = (row as { workspace_id: string }).workspace_id;
@@ -259,8 +286,8 @@ export async function POST(req: NextRequest) {
       for (const r of reviewBacklogByWorkspace.get(workspaceId) ?? []) allReviewBacklog.push(r);
       for (const s of stuckByWorkspace.get(workspaceId) ?? []) allStuck.push(s);
       for (const o of orphanBlockersByWorkspace.get(workspaceId) ?? []) allOrphanBlockers.push(o);
-      const escalationRows = escalationResult.data || [];
-    for (const row of escalationRows) {
+    }
+    for (const row of escalationResult.data || []) {
       allEscalations.push({
         workspace_id: row.workspace_id,
         id: row.id,
@@ -268,7 +295,6 @@ export async function POST(req: NextRequest) {
         escalation_reason: row.escalation_reason,
         assigned_to: row.assigned_to,
       });
-    }
     }
     const members: Record<string, { humans: number; agents: number }> = {};
     for (const wsId of workspaceIds) members[wsId] = { humans: 0, agents: 0 };
