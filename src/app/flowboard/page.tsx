@@ -1,6 +1,6 @@
 'use client';
 
-import React, { Suspense, useEffect, useMemo, useCallback, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useCallback, useState, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { FlowBoard, OnboardingModal, InviteModal, ColumnTasksSheet, TaskViewEdit, WorkerSheet, SwipeDebugPanel, ResultStepSheet, AgentConnectorSheet, AgentSheet, OperatorQueueSheet, RiskPulseSheet, type RiskPulseSignal } from '@/components/flowboard';
 import { StreamView } from '@/components/stream';
@@ -63,6 +63,19 @@ function FlowBoardPageContent() {
   const requestedWorkspaceId = searchParams.get('workspace_id');
   const router = useRouter();
   const { isLoading: authLoading, error: authError, data: authData, refresh: refreshAuth, initData: tgInitData } = useTelegramAuth();
+
+  // Онбординг без досок — редирект на страницу создания доски вместо модалки без отмены
+  const needsOnboarding = !authLoading && !authError && needsBoardCreation(authData);
+  const hasNavigatedRef = useRef(false);
+  useEffect(() => {
+    if (authLoading) return;
+    if (hasNavigatedRef.current) return;
+    if (needsOnboarding) {
+      hasNavigatedRef.current = true;
+      router.replace('/board/create');
+    }
+  }, [authLoading, needsOnboarding, router]);
+
   const { state, dispatch, loadBoardsData, setActiveWorkspace, firstLoadDone, dataError, isSwitchingWorkspace } = useData();
   const { openTask } = useTaskNavigator();
   // BOARD-AGG: мутации задач (move/submit/review/delete) → агрегаты «Стола» протухают
@@ -766,8 +779,6 @@ function FlowBoardPageContent() {
   // онбординг обязан показываться снова, а is_new_user становится false уже
   // на втором запуске. Защита от редиректа при ошибке авторизации — внутри
   // needsBoardCreation (authData === null → false).
-  const needsOnboarding = !authLoading && !authError && needsBoardCreation(authData);
-
   // Вычисляем роль текущего пользователя в активном воркспейсе
   const canRevoke = activeWs?.role === 'owner' || activeWs?.role === 'admin';
   const workspaceName = activeWs?.name ?? '';
@@ -901,11 +912,6 @@ function FlowBoardPageContent() {
           handleBoardCreate();
         }}
       />
-
-      {/* Onboarding modal for new users */}
-      {needsOnboarding && (
-        <OnboardingModal onSuccess={refreshAuth} />
-      )}
 
       {/* Column tasks bottom sheet */}
         <ColumnTasksSheet

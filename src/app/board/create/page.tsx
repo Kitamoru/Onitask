@@ -30,7 +30,7 @@ export default function CreateBoardPage() {
   const [error, setError] = useState<string | undefined>(undefined);
   const router = useRouter();
   const { isLoading: authLoading, error: authError, refresh } = useTelegramAuth();
-  const { loadBoardsData } = useData();
+  const { loadBoardsData, state } = useData();
 
   // Colleagues state
   const [allColleagues, setAllColleagues] = useState<ColleagueItem[]>([]);
@@ -244,7 +244,6 @@ export default function CreateBoardPage() {
       className="min-h-[var(--tg-viewport-stable-height)] bg-bg"
       style={{
         paddingTop: "max(64px, var(--tg-content-safe-top, 0px))",
-        paddingBottom: "calc(var(--size-bottom-menu-height) + 16px)",
       }}
     >
       {error && (
@@ -262,30 +261,33 @@ export default function CreateBoardPage() {
         onOpenSelect={() => setSelectOpen(true)}
       />
 
-      {/* Back button — below the form CTA */}
-      <div
-        className="px-4 pt-1"
-        style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}
-      >
-        <button
-          type="button"
-          onClick={() => router.back()}
-          className="block h-10 w-full appearance-none border-0 bg-transparent p-0"
+      {/* Back button — shown only when user already has boards.
+         On first board creation (0 boards) there is nothing to go back to. */}
+      {state.workspaces.items.length > 0 && (
+        <div
+          className="px-4 pt-1"
+          style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }}
         >
-          <NotchedPanel
-            corner="action"
-            notch={8}
-            radius={4}
-            borderWidth={1.5}
-            borderGradient={['var(--color-grad-add-from)', 'var(--color-grad-add-to)']}
-            fill="#101010"
-            className="h-full"
-            contentClassName="flex h-full w-full items-center justify-center text-[15px] font-semibold text-text"
+          <button
+            type="button"
+            onClick={() => router.back()}
+            className="block h-10 w-full appearance-none border-0 bg-transparent p-0"
           >
-            Назад
-          </NotchedPanel>
-        </button>
-      </div>
+            <NotchedPanel
+              corner="action"
+              notch={8}
+              radius={4}
+              borderWidth={1.5}
+              borderGradient={['var(--color-grad-add-from)', 'var(--color-grad-add-to)']}
+              fill="#101010"
+              className="h-full"
+              contentClassName="flex h-full w-full items-center justify-center text-[15px] font-semibold text-text"
+            >
+              Назад
+            </NotchedPanel>
+          </button>
+        </div>
+      )}
 
       {/* Colleague selection bottom sheet */}
       <ColleagueSelectSheet

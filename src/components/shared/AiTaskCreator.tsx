@@ -55,9 +55,12 @@ export function AiTaskCreator() {
     [loadBoardsData, state.activeWorkspaceId, queryClient],
   );
 
+  // Онбординг: скрываем bottom menu, пока пользователь не создал ни одной доски.
+  const hasNoBoards = state.workspaces.items.length === 0;
+
   return (
     <>
-      <BottomMenu onCenterClick={handleCenterClick} />
+      {!hasNoBoards && <BottomMenu onCenterClick={handleCenterClick} />}
 
       {/* AI task creation bottom sheet */}
       <TaskCreatorSheet
