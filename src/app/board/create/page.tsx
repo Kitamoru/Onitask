@@ -244,6 +244,9 @@ export default function CreateBoardPage() {
       className="min-h-[var(--tg-viewport-stable-height)] bg-bg"
       style={{
         paddingTop: "max(64px, var(--tg-content-safe-top, 0px))",
+        ...(state.workspaces.items.length > 0
+          ? { paddingBottom: "calc(var(--size-bottom-menu-height) + 16px)" }
+          : {}),
       }}
     >
       {error && (
