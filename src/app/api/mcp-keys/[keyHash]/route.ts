@@ -98,7 +98,7 @@ export async function DELETE(
       .eq('key_hash', keyHash)
       .in('workspace_id', workspaceIds)
       .is('revoked_at', null)
-      .select('id');
+      .select('id, agent_name, workspace_id');
 
     if (error) {
       console.error('DELETE /api/mcp-keys DB revoke error:', error);
@@ -113,6 +113,32 @@ export async function DELETE(
         { error: 'not_found', message: 'Key not found' },
         { status: 404 },
       );
+    }
+
+    // Вариант А: при отзыве MCP-ключа деактивируем связанных агентов-worker
+    // на этой доске, чтобы они исчезли с вкладки «Агенты» Flow Board.
+    // Связь: mcp_agent_keys.agent_name → workers.source_id = 'agent::' || agent_name.
+    for (const row of data) {
+      const agentName = (row as { agent_name: string | null }).agent_name;
+      const revokedWorkspaceId = (row as { workspace_id: string }).workspace_id;
+      if (!agentName || !revokedWorkspaceId) continue;
+
+      const sourceId = 'agent::' + agentName;
+      const { error: deactivateError } = await supabase
+        .from('workers')
+        .update({ is_active: false })
+        .eq('workspace_id', revokedWorkspaceId)
+        .eq('type', 'agent')
+        .eq('source_id', sourceId)
+        .eq('is_active', true);
+
+      if (deactivateError) {
+        console.error(
+          'DELETE /api/mcp-keys: failed to deactivate agent worker',
+          deactivateError,
+        );
+        // Не прерываем — ключ уже отозван, деактивация агента — лучшая попытка.
+      }
     }
 
     return NextResponse.json({ success: true });
