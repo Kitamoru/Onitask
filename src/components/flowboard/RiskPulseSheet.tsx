@@ -36,7 +36,7 @@ export function RiskPulseSheet({ open, onClose, signal, metrics, onOpenWorker, o
         {signal === 'people' && (
           <div className="flex flex-col gap-3">
             {breakdown.people.length === 0 ? (
-              <Card notch={8}><p className="text-sm text-text-muted">Ни у кого нет полной когнитивной нагрузки.</p></Card>
+              <Card notch={8}><p className="text-sm text-text-muted">Никто не перегружен.</p></Card>
             ) : breakdown.people.map((worker) => (
               <Card key={worker.worker_id} notch={8}>
                 <button type="button" className="flex w-full flex-col gap-1 text-left" onClick={() => onOpenWorker?.(worker.worker_id)}>

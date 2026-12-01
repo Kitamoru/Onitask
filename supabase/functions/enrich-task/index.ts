@@ -5,7 +5,7 @@
  *
  * Triggered by enrichment_queue entries with type='card'.
  * Reads task + workspace settings, builds RAG context (structural graph,
- * semantic search, historical calibration), calls NeuralDeep GPT-OSS-120B
+ * semantic search, historical calibration), calls NeuralDeep qwen3.6-35b-a3b-noreason
  * in JSON mode, and writes cognitive_weight / ai_hint / story_points /
  * suggested_tags / anomaly into task_enrichments + tasks.
  *
@@ -84,7 +84,7 @@ interface EnrichmentResult {
 // ═══════════════════════════════════════════════════════
 
 const NEURALDEEP_URL = 'https://api.neuraldeep.ru/v1';
-const MODEL = 'gpt-oss-120b';
+const MODEL = 'qwen3.6-35b-a3b-noreason';
 
 /**
  * МОДЕЛЬ ЭМБЕДДИНГОВ (2026-09-27, решение владельца).
@@ -248,7 +248,7 @@ async function generateEmbedding(
 }
 
 /**
- * Call NeuralDeep GPT-OSS-120B in JSON mode (onitask_ai_.md §2.3, A-6).
+ * Call NeuralDeep qwen3.6-35b-a3b-noreason in JSON mode (onitask_ai_.md §2.3, A-6).
  */
 async function callNeuralDeep(prompt: string, apiKey: string): Promise<EnrichmentResult> {
   const res = await fetch(`${NEURALDEEP_URL}/chat/completions`, {
