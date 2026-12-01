@@ -864,12 +864,11 @@ function FlowBoardPageContent() {
             setSelectedWorker(worker);
           }
         }}
-        onOpenTask={(taskId) => {
+        onOpenTask={(taskId, workspaceId) => {
           setRiskPulseSignal(null);
-          if (state.activeWorkspaceId) {
-            void openTask({ taskId, workspaceId: state.activeWorkspaceId, source: 'risk_pulse' });
-          }
+          void openTask({ taskId, workspaceId, source: 'risk_pulse' });
         }}
+        workspaceNames={Object.fromEntries(state.workspaces.items.map((ws) => [ws.id, ws.name]))}
       />
 
       {state.activeWorkspaceId && (

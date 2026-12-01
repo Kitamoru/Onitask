@@ -12,7 +12,9 @@ export interface RiskPulseSheetProps {
   signal: RiskPulseSignal | null;
   metrics: FlowMetricsResponse | null;
   onOpenWorker?: (workerId: string) => void;
-  onOpenTask?: (taskId: string) => void;
+  onOpenTask?: (taskId: string, workspaceId: string) => void;
+  /** Расшифровка workspace_id → имя доски для отображения в строках инцидентов. */
+  workspaceNames?: Record<string, string>;
 }
 
 function formatHours(value: number | string | null | undefined): string | null {
@@ -21,7 +23,7 @@ function formatHours(value: number | string | null | undefined): string | null {
   return hours >= 24 ? `${Math.round(hours / 24)} дн.` : `${Math.round(hours)} ч`;
 }
 
-export function RiskPulseSheet({ open, onClose, signal, metrics, onOpenWorker, onOpenTask }: RiskPulseSheetProps) {
+export function RiskPulseSheet({ open, onClose, signal, metrics, onOpenWorker, onOpenTask, workspaceNames }: RiskPulseSheetProps) {
   const risk = metrics?.risk;
   const breakdown = metrics?.riskBreakdown;
   if (!signal || !risk || !breakdown) return null;
@@ -48,9 +50,39 @@ export function RiskPulseSheet({ open, onClose, signal, metrics, onOpenWorker, o
         )}
         {signal === 'processes' && (
           <div className="flex flex-col gap-4">
-            <ProcessGroup title="Ревью-блок" rows={breakdown.processes.reviewBacklog.map((row) => ({ key: row.reviewer_id, title: row.reviewer_name || 'Ревьюер', detail: `${row.review_count} задач на проверке` }))} />
-            <ProcessGroup title="Зависшие задачи" rows={breakdown.processes.stuck.map((row) => ({ key: row.id, title: row.title, detail: formatHours(row.hours_stuck) || 'Давно без движения', taskId: row.id }))} onOpenTask={onOpenTask} />
-            <ProcessGroup title="Phantom-блокеры" rows={breakdown.processes.orphanBlockers.map((row) => ({ key: row.id, title: row.title, detail: formatHours(row.hours_blocked) || 'Блокер уже завершён', taskId: row.id }))} onOpenTask={onOpenTask} />
+            <ProcessGroup
+              title="Ревью-блок"
+              rows={breakdown.processes.reviewBacklog.map((row) => ({
+                key: row.reviewer_id,
+                title: row.reviewer_name || 'Ревьюер',
+                detail: `${row.review_count} задач на проверке`,
+                workspaceName: workspaceNames?.[row.workspace_id] || row.workspace_id,
+              }))}
+            />
+            <ProcessGroup
+              title="Зависшие задачи"
+              rows={breakdown.processes.stuck.map((row) => ({
+                key: row.id,
+                title: row.title,
+                detail: formatHours(row.hours_stuck) || 'Давно без движения',
+                taskId: row.id,
+                workspaceId: row.workspace_id,
+                workspaceName: workspaceNames?.[row.workspace_id] || row.workspace_id,
+              }))}
+              onOpenTask={onOpenTask}
+            />
+            <ProcessGroup
+              title="Phantom-блокеры"
+              rows={breakdown.processes.orphanBlockers.map((row) => ({
+                key: row.id,
+                title: row.title,
+                detail: formatHours(row.hours_blocked) || 'Блокер уже завершён',
+                taskId: row.id,
+                workspaceId: row.workspace_id,
+                workspaceName: workspaceNames?.[row.workspace_id] || row.workspace_id,
+              }))}
+              onOpenTask={onOpenTask}
+            />
           </div>
         )}
       </div>
@@ -58,7 +90,7 @@ export function RiskPulseSheet({ open, onClose, signal, metrics, onOpenWorker, o
   );
 }
 
-function ProcessGroup({ title, rows, onOpenTask }: { title: string; rows: Array<{ key: string; title: string; detail: string; taskId?: string }>; onOpenTask?: (taskId: string) => void }) {
+function ProcessGroup({ title, rows, onOpenTask }: { title: string; rows: Array<{ key: string; title: string; detail: string; taskId?: string; workspaceId?: string; workspaceName?: string }>; onOpenTask?: (taskId: string, workspaceId: string) => void }) {
   return (
     <section className="flex flex-col gap-2">
       <h3 className="text-sm font-medium text-text">{title}</h3>
@@ -66,9 +98,12 @@ function ProcessGroup({ title, rows, onOpenTask }: { title: string; rows: Array<
         <p className="text-body-sm text-text-muted">Нет сигналов.</p>
       ) : rows.map((row) => (
         <Card key={row.key} notch={8}>
-          <button type="button" className="flex w-full flex-col gap-1 text-left" onClick={() => row.taskId && onOpenTask?.(row.taskId)}>
+          <button type="button" className="flex w-full flex-col gap-1 text-left" onClick={() => row.taskId && row.workspaceId && onOpenTask?.(row.taskId, row.workspaceId)}>
             <span className="text-sm font-medium text-text">{row.title}</span>
             <span className="text-body-sm text-text-muted">{row.detail}</span>
+            {row.workspaceName && (
+              <span className="text-body-sm text-text-muted">Доска: {row.workspaceName}</span>
+            )}
           </button>
         </Card>
       ))}

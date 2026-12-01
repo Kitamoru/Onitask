@@ -68,6 +68,7 @@ export default function BoardsPage() {
   }, [authLoading, loadBoardsData, queryClient, state.activeWorkspaceId]);
 
   const workspaces = state.workspaces.items;
+  const workspaceNames = Object.fromEntries(workspaces.map((ws) => [ws.id, ws.name]));
   const statsLoading = countsQuery.isPending && !counts;
 
   const zeroStats = { inQueue: 0, inWork: 0, onReview: 0, done: 0 };
@@ -305,10 +306,11 @@ export default function BoardsPage() {
         onOpenWorker={(workerId) => {
           setRiskPulseSignal(null);
         }}
-        onOpenTask={(taskId) => {
+        onOpenTask={(taskId, workspaceId) => {
           setRiskPulseSignal(null);
-          void openTask({ taskId, workspaceId: state.activeWorkspaceId ?? 'all', source: 'risk_pulse' });
+          void openTask({ taskId, workspaceId, source: 'risk_pulse' });
         }}
+        workspaceNames={workspaceNames}
       />
     </main>
   );
