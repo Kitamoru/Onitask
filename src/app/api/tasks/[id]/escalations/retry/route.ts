@@ -84,10 +84,10 @@ export async function POST(
     }
 
     try {
-      await supabase.channel('flowboard-metrics').send({
-        type: 'broadcast',
-        event: 'task_changed',
-        payload: { workspace_id: task.workspace_id, task_id: taskId, escalation_retried: true },
+      await supabase.channel('flowboard-metrics').httpSend('task_changed', {
+        workspace_id: task.workspace_id,
+        task_id: taskId,
+        escalation_retried: true,
       });
     } catch { /* best effort */ }
 

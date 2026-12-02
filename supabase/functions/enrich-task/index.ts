@@ -287,11 +287,7 @@ async function realtimePush(
   payload: Record<string, unknown>,
 ): Promise<void> {
   try {
-    await supabase.channel(`workspace:${workspaceId}`).send({
-      type: 'broadcast',
-      event: 'enrichment',
-      payload,
-    });
+    await supabase.channel(`workspace:${workspaceId}`).httpSend('enrichment', payload);
   } catch (err) {
     console.error('enrich-task: realtime push failed', err);
   }

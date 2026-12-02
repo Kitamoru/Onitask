@@ -49,14 +49,10 @@ export async function DELETE(request: NextRequest, { params }: Params) {
 
     try {
       const affected = data as unknown as { affected_task?: { id?: string } } | null;
-      await supabase.channel('flowboard-metrics').send({
-        type: 'broadcast',
-        event: 'task_changed',
-        payload: {
-          workspace_id: task.workspace_id,
-          task_id: affected?.affected_task?.id,
-          relations_changed: true,
-        },
+      await supabase.channel('flowboard-metrics').httpSend('task_changed', {
+        workspace_id: task.workspace_id,
+        task_id: affected?.affected_task?.id,
+        relations_changed: true,
       });
     } catch { /* best effort */ }
 
