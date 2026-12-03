@@ -129,7 +129,7 @@ function normalizeCommand(command: string): string {
 }
 
 const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog', 'event'];
-const WORKSPACE_FREE_COMMANDS = ['start', 'help'];
+const WORKSPACE_FREE_COMMANDS = ['start', 'help', 'event'];
 
 function looksLikeTaskFullId(text: string): boolean {
   return /^[A-Z]{2,6}-\d{1,6}$/i.test(text.trim());
