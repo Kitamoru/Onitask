@@ -9,10 +9,13 @@ describe('buildCommandReplyKeyboard', () => {
         keyboard: [
           [
             { text: '/task' },
-            { text: '/call' },
+            { text: '/event' },
           ],
           [
+            { text: '/call' },
             { text: '/backlog' },
+          ],
+          [
             { text: '/help' },
           ],
         ],

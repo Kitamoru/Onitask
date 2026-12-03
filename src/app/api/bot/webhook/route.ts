@@ -27,6 +27,11 @@ import {
 import { handleStartCommand } from '../../../../../src/lib/bot/onboarding';
 import { handleCommand } from '../../../../../src/lib/bot/commands';
 import {
+  handleTextEvent,
+  handleVoiceEvent,
+  deleteEvent,
+} from '../../../../../src/lib/bot/eventHandler';
+import {
   resolveWorkspace,
   getUserAvailableWorkspaces,
   resolveProfileId,
@@ -78,6 +83,7 @@ async function ensureBotCommands(): Promise<void> {
 const HELP_TEXT =
   '📖 Команды:\n' +
   '/task — создать задачу (текст или голос)\n' +
+  '/event — создать событие в календаре (текст или голос)\n' +
   '/call TASK-123 — показать задачу\n' +
   '/backlog — задачи без исполнителя\n' +
   '/help — справка';
@@ -122,7 +128,7 @@ function normalizeCommand(command: string): string {
   }
 }
 
-const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog'];
+const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog', 'event'];
 const WORKSPACE_FREE_COMMANDS = ['start', 'help'];
 
 function looksLikeTaskFullId(text: string): boolean {
@@ -436,6 +442,25 @@ async function dispatchUpdate(update: any): Promise<void> {
         return;
       }
       await handleBacklog(BOT_TOKEN, chatId, workspaceId);
+      return;
+    }
+
+    if (command === 'event') {
+      const text = message?.text || '';
+      const args = parsedCommand ? parsedCommand[1] : '';
+      const fullText = args ? `${text} ${args}` : text;
+      if (message?.voice || message?.audio) {
+        await handleVoiceEvent(message as any, workspaceId);
+      } else if (fullText.trim().length > 0) {
+        await handleTextEvent(message as any, fullText.trim(), workspaceId);
+      } else {
+        await sendMessage(BOT_TOKEN, {
+          chat_id: chatId,
+          text:
+            '📝 Для создания события пришлите текст или голосовое сообщение.\n\n' +
+            'Пример: /event Встреча с Иваном завтра в 15:00, созвон, напомни за 30 мин',
+        });
+      }
       return;
     }
 
@@ -1234,6 +1259,18 @@ async function handleCallbackQuery(callbackQuery: any): Promise<void> {
       chatId,
       messageId
     );
+    return;
+  }
+
+  // Event delete button: event_delete:<event_uuid>
+  if (data.startsWith('event_delete:')) {
+    await answer();
+    const eventId = data.substring('event_delete:'.length);
+    const result = await deleteEvent(eventId, userId, chatId);
+    await sendMessage(BOT_TOKEN, {
+      chat_id: chatId,
+      text: result.message,
+    }).catch(() => {});
     return;
   }
 

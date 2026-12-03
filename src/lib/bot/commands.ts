@@ -16,6 +16,7 @@ import {
 } from '../../../lib/bot';
 import type { TaskCardData } from '../../../lib/bot';
 import { handleTextTask, handleVoiceTask } from './taskHandler';
+import { handleTextEvent, handleVoiceEvent } from './eventHandler';
 import type { Message } from '../../../types/telegram';
 
 const supabase = createClient(
@@ -29,11 +30,12 @@ const MAX_MESSAGE_LENGTH = 4096;
 const HELP_HTML =
   `<b>📖 Команды:</b>\n` +
   `/task — создать задачу (текст или голос)\n` +
+  `/event — создать событие в календаре (текст или голос)\n` +
   `/call TASK-123 — показать задачу\n` +
   `/backlog — задачи без исполнителя\n` +
   `/help — справка`;
 
-export const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog'];
+export const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog', 'event'];
 export const WORKSPACE_FREE_COMMANDS = ['start', 'help'];
 
 /**
@@ -97,6 +99,23 @@ export async function handleCommand(
 
     case 'backlog':
       await handleBacklogCommand(chatId, workspaceId);
+      return { handled: true };
+
+    case 'event':
+      if (msg.voice || msg.audio) {
+        await handleVoiceEvent(msg, workspaceId);
+      } else if (args) {
+        await handleTextEvent(msg, args, workspaceId);
+      } else {
+        await sendRichMessage(BOT_TOKEN!, {
+          chat_id: chatId,
+          rich_message: {
+            html:
+              '📝 Для создания события пришлите текст или голосовое сообщение.\n' +
+              'Пример: <b>/event Встреча с Иваном завтра в 15:00, созвон, напомни за 30 мин</b>',
+          },
+        });
+      }
       return { handled: true };
 
     case 'help':
