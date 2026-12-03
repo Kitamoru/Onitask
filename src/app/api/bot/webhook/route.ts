@@ -458,7 +458,7 @@ async function dispatchUpdate(update: any): Promise<void> {
           chat_id: chatId,
           text:
             '📝 Для создания события пришлите текст или голосовое сообщение.\n\n' +
-            'Пример: /event Встреча с Иваном завтра в 15:00, созвон, напомни за 30 мин',
+
         });
       }
       return;

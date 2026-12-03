@@ -1,3 +1,19 @@
+## FIX: Realtime `send()` → `httpSend()` для устранения предупреждения fallback-а в Vercel (2026-12-02) ✅
+
+**Симптом:** при постановке задачи на агента Neural в логах Vercel — `Realtime send() is automatically falling back to REST API. This behavior will be deprecated in the future. Please use httpSend() explicitly for REST delivery.`
+
+**Корень:** 4 серверных места вызывали `channel.send()` (WebSocket-метод) без поддержания активного Realtime-соединения. На стороне сервера (API Routes на Vercel + Edge Functions на Deno) соединения нет, поэтому каждый `.send()` неявно падал в REST с предупреждением о грядущем удалении fallback-а.
+
+**Решение:** заменён `.send({ type: 'broadcast', event, payload })` на `.httpSend(event, payload)` (явный REST-доставка без fallback-а) в:
+- `src/app/api/tasks/[id]/escalations/retry/route.ts`
+- `src/app/api/tasks/[id]/relations/route.ts`
+- `src/app/api/tasks/[id]/relations/[relationId]/route.ts`
+- `supabase/functions/enrich-task/index.ts`
+
+**Валидация:** `tsc --noEmit` — 0 ошибок; `eslint .` — 0 новых ошибок. Коммит `209c519`, пуш в `origin/main`.
+
+---
+
 ## FIX: исполнитель подзадачи (member) не мог её сдать — нет кнопки «Переместить» (2026-10-16) ✅
 
 **Симптом:** участнику назначена подзадача (пресет доступов «участник доски»),

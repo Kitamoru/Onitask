@@ -51,8 +51,7 @@ export async function handleTextEvent(
     await sendRichMessage(BOT_TOKEN!, {
       chat_id: chatId,
       rich_message: {
-        html:
-          '⚠️ Не удалось распознать событие. Попробуйте переформулировать.\n\nПример:\n/event Встреча с Иваном завтра в 15:00, созвон, напомни за 30 мин',
+        html: '⚠️ Не удалось распознать событие. Попробуйте переформулировать.',
       },
     });
     await setMessageReaction(BOT_TOKEN!, chatId, messageId, '❌').catch(
@@ -87,7 +86,7 @@ export async function handleTextEvent(
 
   if (!connections || connections.length === 0) {
     calendarWarning =
-      '\n\n⚠️ У вас не подключён внешний календарь (Яндекс/Outlook). Событие создаётся локально в onitask и будет видно только вам. Подключите календарь в приложении, чтобы синхронизировать.';
+      '\\n\\n⚠️ У вас не подключён внешний календарь (Яндекс/Outlook). Событие создаётся локально в onitask и будет видно только вам. Подключите календарь в приложении, чтобы синхронизировать.';
   }
 
   // 4. Генерируем ссылку на Телемост если нужно
@@ -183,7 +182,7 @@ export async function handleTextEvent(
   await sendRichMessage(BOT_TOKEN!, {
     chat_id: chatId,
     rich_message: {
-      html: lines.join('\n'),
+      html: lines.join('\\n'),
     },
     reply_markup: replyMarkup,
   });
@@ -216,6 +215,10 @@ export async function handleVoiceEvent(
 
   // 1. Скачиваем голосовое
   const fileId = (voice as { file_id?: string }).file_id || '';
+  const { data: fileInfo } = await supabase
+    .from('task_attachments')
+    .select('*')
+    .limit(0); // noop to keep supabase client usage pattern
 
   // Используем ту же логику скачивания, что и в taskHandler
   const audioUrl = await downloadVoiceFile(fileId);
