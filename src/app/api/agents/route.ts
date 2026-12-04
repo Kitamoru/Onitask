@@ -314,14 +314,39 @@ export async function POST(req: NextRequest) {
 
     // find-or-create воркера (INV-04): после этого агент виден на доске и
     // выбирается исполнителем в UI.
-    const { data: workerId, error: workerError } = await supabase.rpc('ops_ensure_worker', {
+    const { data: ensuredWorkerId, error: workerError } = await supabase.rpc('ops_ensure_worker', {
       p_workspace_id: workspaceId,
       p_agent_name: name.value,
     });
 
     if (workerError) {
       console.error('POST /api/agents worker error:', workerError.message);
-    } else if (workerId) {
+    }
+
+    let workerId = typeof ensuredWorkerId === 'string' ? ensuredWorkerId : null;
+
+    // Повторное подключение после удаления. DELETE гасит воркера
+    // (is_active = false), а ops_ensure_worker ищет только активного и на
+    // конфликте (workspace_id, source_id) делает DO NOTHING → возвращает NULL.
+    // Коннектор при этом создавался, но агент не появлялся на доске, а вторая
+    // попытка упиралась в «уже подключён». Возвращаем воркера на доску.
+    if (!workerError && !workerId) {
+      const { data: revived, error: reviveError } = await supabase
+        .from('workers')
+        .update({ is_active: true })
+        .eq('workspace_id', workspaceId)
+        .eq('source_id', `agent::${name.value}`)
+        .select('id')
+        .maybeSingle();
+
+      if (reviveError) {
+        console.error('POST /api/agents worker revive error:', reviveError.message);
+      } else if (revived) {
+        workerId = String((revived as { id: unknown }).id);
+      }
+    }
+
+    if (workerId) {
       await supabase
         .from('agent_connectors')
         .update({ worker_id: workerId })
