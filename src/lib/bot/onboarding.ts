@@ -17,6 +17,7 @@ const MAX_MESSAGE_LENGTH = 4096;
 const COMMANDS_BLOCK =
   `<b>Команды:</b>\n` +
   `/task — создать задачу (текст или голос)\n` +
+  `/summary — сводка на сегодня\n` +
   `/call TASK-123 — показать задачу\n` +
   `/backlog — задачи без исполнителя\n` +
   `/help — справка`;

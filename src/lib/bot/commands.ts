@@ -1,5 +1,7 @@
 // src/lib/bot/commands.ts — Команды бота
 // /task [text|voice] — создание задачи
+// /event [text|voice] — создание события
+// /summary — сводка на сегодня (события + задачи с дедлайном)
 // /call FULL_ID — просмотр задачи
 // /backlog — задачи без исполнителя
 // /help — справка
@@ -17,6 +19,7 @@ import {
 import type { TaskCardData } from '../../../lib/bot';
 import { handleTextTask, handleVoiceTask } from './taskHandler';
 import { handleEventCommand } from './eventHandler';
+import { handleSummaryCommand } from './summaryHandler';
 import type { Message } from '../../../types/telegram';
 
 const supabase = createClient(
@@ -31,6 +34,7 @@ const HELP_HTML =
   `<b>📖 Команды:</b>\n` +
   `/task — создать задачу (текст или голос)\n` +
   `/event — создать событие в календаре (текст или голос)\n` +
+  `/summary — сводка на сегодня: события и задачи с дедлайном\n` +
   `/call TASK-123 — показать задачу\n` +
   `/backlog — задачи без исполнителя\n` +
   `/help — справка`;
@@ -96,6 +100,13 @@ export async function handleCommand(
           },
         });
       }
+      return { handled: true };
+
+    case 'summary':
+      // Один путь для /summary: команда живёт только здесь, роутер её вызывает
+      // до резолза доски — сводка личная (календарь по профилю, задачи по всем
+      // моим воркерам).
+      await handleSummaryCommand(msg);
       return { handled: true };
 
     case 'backlog':

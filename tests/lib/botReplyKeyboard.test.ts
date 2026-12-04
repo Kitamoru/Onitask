@@ -3,7 +3,7 @@ import { buildCommandReplyKeyboard } from '../../lib/bot';
 
 describe('buildCommandReplyKeyboard', () => {
   it(
-    'builds a persistent two-row keyboard for supported primary commands',
+    'builds a persistent three-row keyboard for supported primary commands',
     () => {
       expect(buildCommandReplyKeyboard()).toEqual({
         keyboard: [
@@ -12,10 +12,11 @@ describe('buildCommandReplyKeyboard', () => {
             { text: '/event' },
           ],
           [
-            { text: '/call' },
+            { text: '/summary' },
             { text: '/backlog' },
           ],
           [
+            { text: '/call' },
             { text: '/help' },
           ],
         ],
@@ -25,4 +26,10 @@ describe('buildCommandReplyKeyboard', () => {
       });
     }
   );
+
+  it('не оставляет пустых рядов: Telegram отвергнет клавиатуру с []', () => {
+    for (const row of buildCommandReplyKeyboard().keyboard ?? []) {
+      expect(row.length).toBeGreaterThan(0);
+    }
+  });
 });

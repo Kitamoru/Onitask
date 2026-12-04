@@ -1,6 +1,8 @@
 // POST /api/bot/webhook — Telegram Bot Webhook Endpoint
 // Commands:
 // /task [text|voice] — создать задачу
+// /event [text|voice] — создать событие
+// /summary — сводка на сегодня (события + задачи с дедлайном)
 // /call TASK-123 — показать задачу
 // /backlog — задачи без исполнителя
 // /help — справка
@@ -80,6 +82,7 @@ const HELP_TEXT =
   '📖 Команды:\n' +
   '/task — создать задачу (текст или голос)\n' +
   '/event — создать событие в календаре (текст или голос)\n' +
+  '/summary — сводка на сегодня: события и задачи с дедлайном\n' +
   '/call TASK-123 — показать задачу\n' +
   '/backlog — задачи без исполнителя\n' +
   '/help — справка';
@@ -370,6 +373,30 @@ async function dispatchUpdate(update: any): Promise<void> {
       await handleCommand(message, 'help', parsedCommand[1], '');
     } catch {
       await sendMessage(BOT_TOKEN, { chat_id: chatId, text: HELP_TEXT });
+    }
+    return;
+  }
+
+  // ── /summary — личная сводка на сегодня (доска не нужна) ──
+  // Календарь привязан к профилю, задачи — к воркерам пользователя на всех
+  // досках, поэтому резолвить workspace нечего. В группе сводку не отдаём:
+  // календарь личный, а в чате его видят все участники.
+  if (parsedCommand && parsedCommand[0] === 'summary') {
+    if (chatType !== 'private') {
+      await sendMessage(BOT_TOKEN, {
+        chat_id: chatId,
+        text: '🔒 Сводка доступна только в личном чате с ботом.',
+      });
+      return;
+    }
+    try {
+      await handleCommand(message, 'summary', parsedCommand[1], '');
+    } catch (err) {
+      console.error('[Bot Webhook] ERROR /summary:', err);
+      await sendMessage(BOT_TOKEN, {
+        chat_id: chatId,
+        text: '⚠️ Не удалось собрать сводку. Попробуйте позже.',
+      }).catch(() => {});
     }
     return;
   }

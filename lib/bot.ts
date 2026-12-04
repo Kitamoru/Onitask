@@ -232,15 +232,18 @@ export async function answerCallbackQuery(
 // Bot Commands Registration (§6.2d)
 // ============================================================================
 type PrimaryBotCommand = {
-  command: 'task' | 'call' | 'backlog' | 'event' | 'help';
+  command: 'task' | 'call' | 'backlog' | 'event' | 'summary' | 'help';
   description: string;
 };
 
+// Порядок здесь = раскладка persistent-клавиатуры (по два на ряд) и порядок
+// в меню Telegram. /call и /help делят третий ряд.
 const PRIMARY_BOT_COMMANDS: readonly PrimaryBotCommand[] = [
   { command: 'task', description: 'Создать задачу' },
   { command: 'event', description: 'Создать событие' },
-  { command: 'call', description: 'Показать задачу' },
+  { command: 'summary', description: 'Сводка на сегодня' },
   { command: 'backlog', description: 'Задачи без исполнителя' },
+  { command: 'call', description: 'Показать задачу' },
   { command: 'help', description: 'Справка' },
 ] as const;
 
@@ -254,7 +257,7 @@ export function buildCommandReplyKeyboard(): ReplyKeyboardMarkup {
   }));
 
   return {
-    keyboard: [buttons.slice(0, 2), buttons.slice(2, 4), buttons.slice(4, 5)],
+    keyboard: [buttons.slice(0, 2), buttons.slice(2, 4), buttons.slice(4, 6)],
     resize_keyboard: true,
     is_persistent: true,
     one_time_keyboard: false,
