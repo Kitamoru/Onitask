@@ -16,7 +16,7 @@ import {
 } from '../../../lib/bot';
 import type { TaskCardData } from '../../../lib/bot';
 import { handleTextTask, handleVoiceTask } from './taskHandler';
-import { handleTextEvent, handleVoiceEvent } from './eventHandler';
+import { handleEventCommand } from './eventHandler';
 import type { Message } from '../../../types/telegram';
 
 const supabase = createClient(
@@ -35,7 +35,8 @@ const HELP_HTML =
   `/backlog — задачи без исполнителя\n` +
   `/help — справка`;
 
-export const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog', 'event'];
+// /event не требует доски: календарь привязан к профилю, а не к workspace.
+export const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog'];
 export const WORKSPACE_FREE_COMMANDS = ['start', 'help'];
 
 /**
@@ -102,20 +103,10 @@ export async function handleCommand(
       return { handled: true };
 
     case 'event':
-      if (msg.voice || msg.audio) {
-        await handleVoiceEvent(msg, workspaceId);
-      } else if (args) {
-        await handleTextEvent(msg, args, workspaceId);
-      } else {
-        await sendRichMessage(BOT_TOKEN!, {
-          chat_id: chatId,
-          rich_message: {
-            html:
-              '📝 Для создания события пришлите текст или голосовое сообщение.\n' +
-              'Пример: <b>/event Встреча с Иваном завтра в 15:00, созвон, напомни за 30 мин</b>',
-          },
-        });
-      }
+      // Один путь для /event: команда живёт только здесь, роутер её вызывает.
+      // args — текст после команды; приходит пустым, когда событие описано
+      // следующим сообщением (после нажатия кнопки).
+      await handleEventCommand(msg, args);
       return { handled: true };
 
     case 'help':

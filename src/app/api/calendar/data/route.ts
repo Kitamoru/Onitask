@@ -20,6 +20,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../../lib/supabase';
 import { authenticateRequest } from '../../../../../lib/api-auth';
+import { deleteCalendarEvent } from '../../../../lib/bot/calendarEvents';
 import type { Database } from '../../../../../types/supabase';
 
 type CalendarEventRow = Database['public']['Tables']['calendar_events']['Row'];
@@ -211,13 +212,20 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
         }
 
-        const { error } = await supabase
-          .from('calendar_events')
-          .delete()
-          .eq('id', event_id);
+        // Удаление идёт через calendar-sync: он сначала убирает событие у
+        // провайдера, затем стирает локальное зеркало. Прямой DELETE здесь
+        // стирал бы только зеркало — событие осталось бы в Яндексе и
+        // вернулось бы в приложение при следующем sync.
+        const deleted = await deleteCalendarEvent({
+          profileId: auth.profileId,
+          eventId: event_id,
+        });
 
-        if (error) {
-          return NextResponse.json({ success: false, error: 'database_error', details: error }, { status: 500 });
+        if (!deleted.ok) {
+          return NextResponse.json(
+            { success: false, error: 'provider_delete_failed', details: deleted.error },
+            { status: 502 }
+          );
         }
         return NextResponse.json({ success: true });
       }

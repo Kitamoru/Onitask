@@ -1,3 +1,76 @@
+## FIX: `/event` оставлял репозиторий некомпилируемым + 4 регрессии (2026-12-04) ✅
+
+**Контекст:** три коммита `b55285b` → `5e6b1f9` → `88c575d` ввели команду `/event`
+(событие в календаре из Telegram). Последний оставил дерево в состоянии, где
+**не собиралось вообще**: `tsc` и ESLint падали с `TS1109: Expression expected`
+на `src/app/api/bot/webhook/route.ts:462` — висящий `+` после удаления примера
+из текста. Прод-ветка при этом уже уехала в `origin/main`.
+
+**Что было сломано (помимо блокера):**
+
+1. **Буквальный `\n` вместо переноса строки.** В `eventHandler.ts` строка была
+   экранирована дважды (`'\\n'`), поэтому Telegram показывал «✅ Событие создано\n📅
+   Встреча…» одной строкой с текстом «\n». Тот же дефект в `calendarWarning`.
+2. **Дублирующая реализация `/event`.** Команда была и в `webhook/route.ts`
+   (ветка `command === 'event'` внутри workspace-блока), и в `commands.ts`
+   (`case 'event'`). Пути расходились: в роутере текст собирался как
+   `${text} ${args}`, где `text` — уже полное сообщение, а `args` — его хвост,
+   то есть **событие парсилось вдвое**. Плюс `COMMANDS_REQUIRING_WORKSPACE`
+   содержал `'event'`, а `WORKSPACE_FREE_COMMANDS` — тоже `'event'`: команда
+   была одновременно «требует доску» и «не требует».
+3. **Мёртвый deep link.** Кнопка «Посмотреть в приложении» вела в
+   `event_<uuid>`, а `parseStartParam` такого namespace не знал → параметр уезжал
+   в legacy-invite ветку, `/api/init` пытался погасить несуществующий инвайт и
+   отдавал 500. Ровно та же ловушка, что была с `subtask_` (см. Stage 5/7).
+4. **Мусор в коде.** В `handleVoiceEvent` остался noop-запрос
+   `.from('task_attachments').select('*').limit(0)` с неиспользуемой переменной
+   — кто-то «заглушил» неиспользуемый импорт.
+
+**Решения:**
+
+- **Один путь для `/event`** — команда живёт только в `commands.ts`, роутер
+  вызывает её. Список команд: `event` убран из `COMMANDS_REQUIRING_WORKSPACE`
+  (в обоих файлах) и из `WORKSPACE_FREE_COMMANDS`. Календарь **личный**
+  (`calendar_events.profile_id`, миграция 027), доска не нужна — поэтому
+  обработка идёт **до** резолва workspace. Источник текста берётся из
+  `message.text || message.caption`: у голосового `text` пуст, а команда может
+  прийти в подписи.
+- **Нормализация вынесена в чистую функцию** `normalizeParsedEvent`
+  (`src/lib/bot/eventParser.ts`) — три правила, которые нельзя отдавать модели:
+  • напоминание → одно из {5,10,15,30,60,1440}; **«без напоминания» модель
+    отдаёт как `0`, а не `null`** (по `null` нельзя отличить «не назвал» от
+    «просил не напоминать»), и `0` превращается в `null` — только тогда триггер
+    БД не планирует job;
+  • `end_at > start_at` иначе INSERT падает на триггере
+    `validate_calendar_times` и событие не создаётся вовсе;
+  • `participants` всегда массив объектов с `name`, `create_telemost` всегда
+    boolean.
+- **Deep link `event_` полноценный:** namespace в `parseStartParam` (+ в
+  reserved, чтобы битый не уехал в invite), `resolveEventLaunchTarget`
+  проверяет `profile_id` события (чужое не откроется), `launch_context.kind:
+  'event'` → `/calendar?event_id=…`, страница календаря открывает шторку
+  события один раз (ref, иначе возврат на экран переоткрывал бы её).
+
+**Тесты: 728/728** (было 711, +17). Новые `tests/lib/botEventParser.test.ts` (9)
+и `tests/lib/botEventHandler.test.ts` (6) — последний зовёт **реальный**
+`handleTextEvent` с моками и проверяет реальный HTML, уходящий в
+`sendRichMessage` (не текст исходника). Проверено мутациями: обратный перенос
+строки роняет 1 тест, `0 → 15` вместо `null` роняет 1, отключение namespace
+`event_` роняет 1.
+
+**Моя ошибка в тесте:** первый ассерт реакции читал `calls[2]`, а эмодзи —
+четвёртый аргумент `setMessageReaction(token, chat_id, message_id, reaction)`.
+Тест был прав, ассерт — нет.
+
+**Валидация:** `npm run type-check` чисто; `eslint .` — 0 ошибок (18 warning'ов,
+все pre-existing); `vitest` 728/728.
+
+**Не сделано (вне объёма):** миграция `145` (`telemost_link`, `participants`,
+`provider='manual'`) лежит в дереве, но в проде не применена — Supabase MCP
+не авторизован. Без неё INSERT упадёт на CHECK-constraint `provider`.
+
+---
+
 ## FIX: Realtime `send()` → `httpSend()` для устранения предупреждения fallback-а в Vercel (2026-12-02) ✅
 
 **Симптом:** при постановке задачи на агента Neural в логах Vercel — `Realtime send() is automatically falling back to REST API. This behavior will be deprecated in the future. Please use httpSend() explicitly for REST delivery.`

@@ -23,7 +23,11 @@ import { validateTelegramInitData } from '../../../../src/lib/telegram/validate'
 import { createServerClient } from '../../../../lib/supabase';
 import type { InitResponse } from '../../../../types/api';
 import { parseStartParam } from '../../../../src/lib/taskLaunch';
-import { resolveFlowLaunchTarget, resolveTaskLaunchTarget } from '../../../../src/lib/server/taskLaunch';
+import {
+  resolveFlowLaunchTarget,
+  resolveTaskLaunchTarget,
+  resolveEventLaunchTarget,
+} from '../../../../src/lib/server/taskLaunch';
 
 interface WorkspaceInfo {
   id: string;
@@ -64,6 +68,8 @@ export async function POST(req: NextRequest) {
         ? parsedStartParam
         : null;
     const flowParam = parsedStartParam?.kind === 'flow' ? parsedStartParam : null;
+    const eventParam = parsedStartParam?.kind === 'event' ? parsedStartParam : null;
+const calendarParam = parsedStartParam?.kind === 'calendar' ? parsedStartParam : null;
     const inviteCode = parsedStartParam?.kind === 'invite' ? parsedStartParam.code : null;
 
     // Server-side logging for deep link debugging (Vercel Logs)
@@ -197,6 +203,16 @@ export async function POST(req: NextRequest) {
             }
           : null;
 
+      // Событие календаря принадлежит профилю, а не доске: проверяем
+      // profile_id события. Чужое событие не открывается никогда.
+      const eventTarget = eventParam
+        ? await resolveEventLaunchTarget(
+            supabase as never,
+            profileId,
+            eventParam.eventId,
+          )
+        : null;
+
       const launchContext = launchTarget?.kind === 'task'
         ? {
             kind: 'task' as const,
@@ -216,7 +232,20 @@ export async function POST(req: NextRequest) {
               workspace_id: launchTarget.workspaceId,
               workspace_slug: launchTarget.workspaceSlug,
             }
-          : undefined;
+          : eventTarget
+            ? {
+                kind: 'event' as const,
+                event_id: eventTarget.eventId,
+                // Доска для контекста: активная, иначе первая доступная.
+                workspace_id: lastActiveWorkspaceId ?? workspaceIds[0] ?? null,
+              }
+            : calendarParam
+              ? {
+                  kind: 'calendar' as const,
+                  // Доска для контекста: активная, иначе первая доступная.
+                  workspace_id: lastActiveWorkspaceId ?? workspaceIds[0] ?? null,
+                }
+              : undefined;
 
       const effectiveWorkspaceId = launchContext?.workspace_id ?? invitedWorkspaceId ?? lastActiveWorkspaceId;
 

@@ -127,6 +127,109 @@ export interface ParsedEvent {
   isAllDay: boolean;
 }
 
+// ═══════════════════════════════════════════════════════════
+// Writing events back (the counterpart of parsing)
+// ═══════════════════════════════════════════════════════════
+
+/**
+ * Escapes a value for an iCalendar TEXT property.
+ *
+ * A raw comma or semicolon would be read as a parameter separator and a raw
+ * newline would split the property in two, so the provider would store a
+ * different title than the one the user typed.
+ */
+export function escapeICalText(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r\n|\r|\n/g, '\\n');
+}
+
+/**
+ * Formats an instant as an iCalendar UTC value: 20261201T150000Z.
+ *
+ * UTC (`Z`) and not a local wall clock with TZID: the bot knows the instant
+ * but not the user's timezone, and the sync reads `Z` back without needing a
+ * zone to interpret it. Writing a floating time is what made events show up
+ * hours off in Yandex (CAL-09).
+ */
+export function formatICalUtc(iso: string): string {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) {
+    throw new Error(`invalid instant: ${iso}`);
+  }
+  return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+}
+
+/**
+ * Folds a property line to 75 octets, continuing with a leading space.
+ *
+ * The limit is in octets, not characters: Russian titles are two bytes per
+ * letter, so folding by character count produces lines the server rejects. A
+ * fold never splits a multi-byte character.
+ */
+export function foldICalLine(line: string): string {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const bytes = encoder.encode(line);
+  if (bytes.length <= 75) return line;
+
+  const chunks: string[] = [];
+  let start = 0;
+  // Continuation lines carry a leading space, so they fit one octet less.
+  let limit = 75;
+  while (start < bytes.length) {
+    let end = Math.min(start + limit, bytes.length);
+    // Do not cut inside a multi-byte character.
+    while (end > start && end < bytes.length && (bytes[end] & 0xc0) === 0x80) {
+      end -= 1;
+    }
+    chunks.push(decoder.decode(bytes.slice(start, end)));
+    start = end;
+    limit = 74;
+  }
+  return chunks.join('\r\n ');
+}
+
+export interface VEventInput {
+  /** Globally unique id. The provider keeps it and the sync reads it back. */
+  uid: string;
+  title: string;
+  description?: string | null;
+  /** ISO instants. */
+  startAt: string;
+  endAt: string;
+}
+
+/**
+ * Builds the VCALENDAR body for a single event.
+ *
+ * The counterpart of parseVEvents: the bot writes the event, Yandex stores
+ * it, and the next sync reads it back under the same UID — which is why the
+ * UID generated here is also stored as the local `remote_event_id`.
+ */
+export function buildVCalendar(event: VEventInput, now: Date = new Date()): string {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//onitask//Telegram Bot//RU',
+    'CALSCALE:GREGORIAN',
+    'BEGIN:VEVENT',
+    `UID:${event.uid}`,
+    `DTSTAMP:${formatICalUtc(now.toISOString())}`,
+    `DTSTART:${formatICalUtc(event.startAt)}`,
+    `DTEND:${formatICalUtc(event.endAt)}`,
+    `SUMMARY:${escapeICalText(event.title)}`,
+  ];
+  if (event.description) {
+    lines.push(`DESCRIPTION:${escapeICalText(event.description)}`);
+  }
+  lines.push('END:VEVENT', 'END:VCALENDAR');
+
+  return lines.map(foldICalLine).join('\r\n') + '\r\n';
+}
+
 const FALLBACK_TITLE = 'Без названия';
 
 export function parseVEvents(xml: string): ParsedEvent[] {

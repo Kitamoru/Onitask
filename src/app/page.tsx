@@ -71,7 +71,13 @@ export default function HomePage() {
         ? `/flowboard?open_task_id=${encodeURIComponent(launch.task_id)}${launch.subtask_id ? `&subtask_id=${encodeURIComponent(launch.subtask_id)}` : ''}${launch.tab === 'comments' ? '&tab=comments' : ''}`
         : launch?.kind === 'flow'
           ? `/flowboard?workspace_id=${encodeURIComponent(launch.workspace_id)}`
-          : preferredTarget;
+          : launch?.kind === 'event'
+            // Событие календаря: открываем календарь и подсвечиваем его.
+            ? `/calendar?event_id=${encodeURIComponent(launch.event_id)}`
+            : launch?.kind === 'calendar'
+              // Экран календаря: кнопка «Подключить календарь» в отписке /event.
+              ? '/calendar'
+              : preferredTarget;
       router.replace(target);
     }
     // If error or no data, stay on this page and show error below

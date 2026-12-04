@@ -35,6 +35,7 @@
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { parseVEvents, type ParsedEvent } from './ical.ts';
+import { createProviderEvent, deleteProviderEvent } from './event-write.ts';
 
 interface CalendarConnection {
   id: string;
@@ -503,7 +504,7 @@ serve(async (req: Request) => {
     }
     
     const body = await req.json();
-    const { profile_id, provider, action = 'sync' } = body as { profile_id?: string; provider?: 'yandex'; action?: 'sync' | 'connect' | 'disconnect' | 'set_password' };
+    const { profile_id, provider, action = 'sync' } = body as { profile_id?: string; provider?: 'yandex'; action?: 'sync' | 'connect' | 'disconnect' | 'set_password' | 'create_event' | 'delete_event' };
     console.log('calendar_sync: action=', action, 'profile_id=', profile_id, 'provider=', provider);
     
     if (!profile_id) return new Response(JSON.stringify({ error: 'profile_id is required' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
@@ -735,6 +736,163 @@ serve(async (req: Request) => {
       }
 
       return new Response(JSON.stringify({ message: 'CalDAV password saved' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    // ═══ Create event (Telegram /event) ═══
+    if (action === 'create_event') {
+      const { connection_id: createTargetId, event } = body as {
+        connection_id?: string;
+        event?: {
+          title?: string;
+          description?: string | null;
+          start_at?: string;
+          end_at?: string;
+          reminder_minutes_before?: number | null;
+          participants?: Array<{ name: string; telegram_id?: number; email?: string }>;
+          telemost_link?: string | null;
+        };
+      };
+
+      if (!createTargetId) {
+        return new Response(JSON.stringify({ error: 'missing_connection_id' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (!event?.title || !event.start_at || !event.end_at) {
+        return new Response(JSON.stringify({ error: 'missing_event_fields' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const { data: createConnection, error: createConnErr } = await loadOwnedConnection(supabase, createTargetId, profile_id);
+      if (createConnErr === 'not_owner') {
+        return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (createConnErr || !createConnection) {
+        return new Response(JSON.stringify({ error: createConnErr ? 'connection_fetch_failed' : 'no_connection' }), { status: createConnErr ? 500 : 404, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      // CalDAV работает только по app password (CAL-07): OAuth-токен сервер не
+      // принимает. Нет пароля — писать нечем, и сказать об этом надо прямо.
+      if (!createConnection.caldav_password_b64) {
+        return new Response(JSON.stringify({
+          error: 'caldav_password_required',
+          hint: 'Add a Yandex app password (Yandex ID -> App passwords -> Calendar).',
+        }), { status: 428, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      let createPassword: string;
+      try {
+        createPassword = await decryptSecret(createConnection.caldav_password_b64, encryptionKey);
+      } catch (pwErr) {
+        console.error('calendar_sync: caldav password decryption failed', pwErr);
+        return new Response(JSON.stringify({
+          error: 'caldav_password_undecryptable',
+          hint: 'Re-enter the Yandex app password.',
+        }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const created = await createProviderEvent(supabase, {
+        profileId: profile_id,
+        connectionId: createTargetId,
+        provider: 'yandex',
+        login: createConnection.provider_account_email,
+        caldavPassword: createPassword,
+        event: {
+          title: event.title,
+          description: event.description ?? null,
+          startAt: event.start_at,
+          endAt: event.end_at,
+          reminderMinutesBefore: event.reminder_minutes_before ?? null,
+          participants: event.participants ?? [],
+          telemostLink: event.telemost_link ?? null,
+        },
+      });
+
+      if (!created.ok) {
+        console.error('calendar_sync: create_event failed', created.error);
+        return new Response(JSON.stringify({ error: created.error, hint: created.hint }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      return new Response(JSON.stringify({
+        ok: true,
+        event_id: created.result.eventId,
+        remote_event_id: created.result.remoteEventId,
+        calendar_name: created.result.calendarName,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    // ═══ Delete event (Telegram /event delete button) ═══
+    if (action === 'delete_event') {
+      const { event_id: deleteEventId } = body as { event_id?: string };
+      if (!deleteEventId) {
+        return new Response(JSON.stringify({ error: 'missing_event_id' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      // Локальное зеркало: в нём лежит UID события у провайдера и аккаунт.
+      const { data: mirrorRow, error: mirrorErr } = await supabase
+        .from('calendar_events')
+        .select('id, provider, remote_event_id, connection_id')
+        .eq('id', deleteEventId)
+        .eq('profile_id', profile_id)
+        .maybeSingle();
+
+      if (mirrorErr) {
+        return new Response(JSON.stringify({ error: 'event_fetch_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (!mirrorRow) {
+        return new Response(JSON.stringify({ error: 'event_not_found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const row = mirrorRow as {
+        id: string;
+        provider: string;
+        remote_event_id: string;
+        connection_id: string | null;
+      };
+
+      // Удаление у провайдера нужно, только если событие там есть. У всех
+      // событий в зеркале есть connection_id (локальных событий больше нет),
+      // но проверка остаётся: connection_id NULL у строк, созданных до
+      // миграции 129, и для них удалять у провайдера нечего.
+      if (row.connection_id) {
+        const { data: delConnection, error: delConnErr } = await loadOwnedConnection(supabase, row.connection_id, profile_id);
+        if (delConnErr === 'not_owner') {
+          return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (delConnErr || !delConnection) {
+          return new Response(JSON.stringify({ error: 'connection_fetch_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (delConnection.caldav_password_b64) {
+          let delPassword: string;
+          try {
+            delPassword = await decryptSecret(delConnection.caldav_password_b64, encryptionKey);
+          } catch (pwErr) {
+            console.error('calendar_sync: caldav password decryption failed on delete', pwErr);
+            return new Response(JSON.stringify({ error: 'caldav_password_undecryptable' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+          }
+
+          const removed = await deleteProviderEvent(supabase, {
+            login: delConnection.provider_account_email,
+            caldavPassword: delPassword,
+            remoteEventId: row.remote_event_id,
+          });
+          if (!removed.ok) {
+            console.error('calendar_sync: delete_event failed', removed.error);
+            return new Response(JSON.stringify({ error: removed.error }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+          }
+        }
+      }
+
+      // Локальную строку убираем в любом случае: иначе она осталась бы
+      // висеть в приложении событием, которого в календаре уже нет.
+      const { error: localDelErr } = await supabase
+        .from('calendar_events')
+        .delete()
+        .eq('id', row.id);
+
+      if (localDelErr) {
+        console.error('calendar_sync: local event delete failed', localDelErr);
+        return new Response(JSON.stringify({ error: 'event_delete_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
     // ═══ Sync action ═══

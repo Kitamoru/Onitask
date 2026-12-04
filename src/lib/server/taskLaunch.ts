@@ -90,3 +90,26 @@ export async function resolveFlowLaunchTarget(
     ? { kind: 'flow', workspaceId: workspace.id, workspaceSlug: workspace.slug }
     : null;
 }
+
+/**
+ * Resolve a calendar event deep link (`event_<uuid>`) to an authorized target.
+ *
+ * The event belongs to a PROFILE, not to a workspace: the check is that the
+ * event's profile_id is the profile we authenticated. A link to somebody
+ * else's event resolves to null and never opens.
+ */
+export async function resolveEventLaunchTarget(
+  supabase: SupabaseLike,
+  profileId: string,
+  eventId: string,
+): Promise<{ kind: 'event'; eventId: string } | null> {
+  const { data: event, error } = await supabase
+    .from('calendar_events')
+    .select('id')
+    .eq('id', eventId)
+    .eq('profile_id', profileId)
+    .maybeSingle();
+
+  if (error || !event?.id) return null;
+  return { kind: 'event', eventId: event.id };
+}

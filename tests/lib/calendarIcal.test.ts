@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Regression cover for the Yandex CalDAV iCal parsing.
  *
  * The TZID bug these guard against was live in production: DTSTART's property
@@ -23,6 +23,7 @@ import {
   timeZoneOffsetMs,
   unfoldIcalText,
   parseVEvents,
+  buildVCalendar,
 } from '../../supabase/functions/calendar-sync/ical';
 
 /** The instant a wall-clock reading in `zone` corresponds to, any runner TZ. */
@@ -277,5 +278,106 @@ describe('all-day detection', () => {
   it('still stores an all-day marker as UTC midnight', () => {
     const [ev] = parseVEvents(ics(vevent('UID:d5@yandex.ru', 'DTSTART;VALUE=DATE:20260820')));
     expect(ev.startAt).toBe('2026-08-20T00:00:00.000Z');
+  });
+});
+
+// ═══════════════════════════════════════════════════════════
+// Writing events back: buildVCalendar
+// ═══════════════════════════════════════════════════════════
+//
+// These guard the write path of /event. The body must be a well-formed
+// VCALENDAR: a missing BEGIN:VCALENDAR makes Yandex reject the PUT, and a
+// floating DTSTART (no Z) makes the event appear at the wrong hour.
+//
+// The round-trip matters most: the UID written here is the UID the sync
+// reads back from the provider, so a mismatch silently duplicates events.
+describe('buildVCalendar', () => {
+  const base = {
+    uid: 'abc-123@onitask',
+    title: 'Встреча с Иваном',
+    description: 'Обсудить план',
+    startAt: '2026-12-01T15:00:00.000Z',
+    endAt: '2026-12-01T16:00:00.000Z',
+  };
+
+  it('wraps the event in a VCALENDAR envelope', () => {
+    const ics = buildVCalendar(base, new Date('2026-11-01T10:00:00.000Z'));
+    const lines = ics.split('\r\n');
+
+    expect(lines[0]).toBe('BEGIN:VCALENDAR');
+    expect(lines).toContain('BEGIN:VEVENT');
+    expect(lines).toContain('END:VEVENT');
+    expect(lines[lines.length - 2]).toBe('END:VCALENDAR');
+    expect(ics.endsWith('\r\n')).toBe(true);
+  });
+
+  it('writes DTSTART/DTEND in UTC, not as floating local time', () => {
+    // Floating time is what made events show up hours off (CAL-09).
+    const ics = buildVCalendar(base, new Date('2026-11-01T10:00:00.000Z'));
+    expect(ics).toContain('DTSTART:20261201T150000Z');
+    expect(ics).toContain('DTEND:20261201T160000Z');
+  });
+
+  it('writes the UID the sync reads back', () => {
+    const ics = buildVCalendar(base, new Date('2026-11-01T10:00:00.000Z'));
+    expect(ics).toContain(`UID:${base.uid}`);
+  });
+
+  it('escapes commas, semicolons and newlines in the title', () => {
+    // An unescaped comma would be read as a parameter separator and the
+    // provider would store a different title than the user typed.
+    const ics = buildVCalendar(
+      { ...base, title: 'Обед, чай; и кофе' },
+      new Date('2026-11-01T10:00:00.000Z')
+    );
+    expect(ics).toContain('SUMMARY:Обед\\, чай\\; и кофе');
+  });
+
+  it('escapes a newline so the property stays one line', () => {
+    const ics = buildVCalendar(
+      { ...base, description: 'первая строка\nвторая' },
+      new Date('2026-11-01T10:00:00.000Z')
+    );
+    expect(ics).toContain('DESCRIPTION:первая строка\\nвторая');
+    expect(ics).not.toMatch(/DESCRIPTION:[^\r]*\r?\nвторая/);
+  });
+
+  it('omits DESCRIPTION when there is none', () => {
+    const ics = buildVCalendar(
+      { ...base, description: null },
+      new Date('2026-11-01T10:00:00.000Z')
+    );
+    expect(ics).not.toContain('DESCRIPTION:');
+  });
+
+  it('folds long lines to 75 octets without splitting a character', () => {
+    // The limit is in octets: Russian titles are two bytes per letter.
+    const longTitle = 'Встреча с Иваном и обсуждение очень длинного плана проекта';
+    const ics = buildVCalendar(
+      { ...base, title: longTitle },
+      new Date('2026-11-01T10:00:00.000Z')
+    );
+    const encoder = new TextEncoder();
+    for (const line of ics.split('\r\n')) {
+      expect(encoder.encode(line).length).toBeLessThanOrEqual(75);
+    }
+    // A folded line continues with a leading space and reassembles to the title.
+    const summary = ics
+      .split('\r\n')
+      .filter((l) => l.startsWith('SUMMARY:') || l.startsWith(' '))
+      .map((l) => (l.startsWith(' ') ? l.slice(1) : l.slice('SUMMARY:'.length)))
+      .join('');
+    expect(summary).toBe(longTitle);
+  });
+
+  it('round-trips through parseVEvents with the same UID and instants', () => {
+    const ics = buildVCalendar(base, new Date('2026-11-01T10:00:00.000Z'));
+    const parsed = parseVEvents(ics);
+
+    expect(parsed).toHaveLength(1);
+    expect(parsed[0].uid).toBe(base.uid);
+    expect(parsed[0].title).toBe(base.title);
+    expect(parsed[0].startAt).toBe(base.startAt);
+    expect(parsed[0].endAt).toBe(base.endAt);
   });
 });

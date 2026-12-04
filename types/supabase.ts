@@ -677,6 +677,10 @@ export type Database = {
           title: string
           updated_at: string
           updated_by: string | null
+          /** Ссылка на созвон в Яндекс Телемосте (миграция 145/147). */
+          telemost_link: string | null
+          /** Участники события jsonb (миграция 145/147). */
+          participants: unknown
         }
         Insert: {
           created_at?: string
@@ -695,6 +699,8 @@ export type Database = {
           title: string
           updated_at?: string
           updated_by?: string | null
+          telemost_link?: string | null
+          participants?: unknown
         }
         Update: {
           created_at?: string

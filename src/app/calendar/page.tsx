@@ -1,6 +1,7 @@
 'use client';
 
 import React, { Suspense, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { CalendarTabs } from '@/components/calendar/CalendarTabs';
 import { DayView } from '@/components/calendar/DayView';
 import { MonthView } from '@/components/calendar/MonthView';
@@ -42,6 +43,9 @@ const AUTO_SYNC_STALE_MS = 15 * 60_000;
 function CalendarContent() {
   const { isLoading: authLoading, data: authData, initData } = useTelegramAuth();
   const { state, loadBoardsData } = useData();
+  // Deep link `event_<uuid>` из Telegram: событие надо открыть сразу.
+  const searchParams = useSearchParams();
+  const openEventId = searchParams.get('event_id');
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [connections, setConnections] = useState<CalendarConnection[]>([]);
   // Distinguishes "loaded and there is none" from "not loaded yet / failed" —
@@ -84,6 +88,9 @@ function CalendarContent() {
   const loadedProfileRef = useRef<string | null>(null);
   // Auto-sync fires at most once per open; the manual button is unaffected.
   const autoSyncRef = useRef(false);
+  // Deep link: событие открывается один раз, иначе возврат на экран
+  // переоткрывал бы шторку поверх того, что юзер уже закрыл.
+  const openedDeepLinkEventRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!authLoading && !workspaceId) {
@@ -147,6 +154,19 @@ function CalendarContent() {
       void handleSync(connection, { silent: true });
     }
   }, [connections, connectionsLoaded, isLoading]);
+
+  /**
+   * Открывает событие из deep link, когда данные уже загружены.
+   * Ждём загрузки: иначе события ещё нет в списке и подсветить нечего.
+   */
+  useEffect(() => {
+    if (!openEventId || openedDeepLinkEventRef.current === openEventId) return;
+    const match = events.find((e) => e.id === openEventId);
+    if (!match) return;
+    openedDeepLinkEventRef.current = openEventId;
+    setSelectedDate(new Date(match.start_at));
+    setSelectedEvent(match);
+  }, [events, openEventId]);
 
   /**
    * Loads connections + events.

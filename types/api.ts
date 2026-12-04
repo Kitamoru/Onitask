@@ -100,6 +100,16 @@ export interface InitResponse {
     kind: 'flow';
     workspace_id: string;
     workspace_slug: string;
+  } | {
+    /** Calendar screen: where the user connects their calendar. */
+    kind: 'calendar';
+    workspace_id: string | null;
+  } | {
+    /** Calendar event created via the bot. Belongs to the profile, not a board. */
+    kind: 'event';
+    event_id: string;
+    /** Board to open next to the event (calendar is profile-scoped). */
+    workspace_id: string | null;
   };
   launch_error?: 'task_not_found' | 'task_forbidden';
 }

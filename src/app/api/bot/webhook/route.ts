@@ -26,11 +26,7 @@ import {
 } from '../../../../../lib/bot';
 import { handleStartCommand } from '../../../../../src/lib/bot/onboarding';
 import { handleCommand } from '../../../../../src/lib/bot/commands';
-import {
-  handleTextEvent,
-  handleVoiceEvent,
-  deleteEvent,
-} from '../../../../../src/lib/bot/eventHandler';
+import { deleteEvent, handlePendingEvent } from '../../../../../src/lib/bot/eventHandler';
 import {
   resolveWorkspace,
   getUserAvailableWorkspaces,
@@ -40,10 +36,10 @@ import { checkFreemiumBoundary } from '../../../../../src/lib/bot/freemium';
 import { resolveActorId } from '../../../../../src/lib/bot/actor';
 import { extractReplySource } from '../../../../../src/lib/bot/replySource';
 import {
-  setPendingTask,
-  clearPendingTask,
-  isPendingTaskMode,
-} from '../../../../../src/lib/bot/taskDraft';
+  setPendingMode,
+  clearPendingMode,
+  getPendingMode,
+} from '../../../../../src/lib/bot/pendingMode';
 import {
   extractFileFromMessage,
   isAllowedBotFile,
@@ -128,8 +124,10 @@ function normalizeCommand(command: string): string {
   }
 }
 
-const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog', 'event'];
-const WORKSPACE_FREE_COMMANDS = ['start', 'help', 'event'];
+// /event НЕ требует доски: календарь личный (calendar_events.profile_id),
+// поэтому команда обрабатывается до резолва workspace — см. ветку ниже.
+const COMMANDS_REQUIRING_WORKSPACE = ['task', 'backlog'];
+const WORKSPACE_FREE_COMMANDS = ['start', 'help'];
 
 function looksLikeTaskFullId(text: string): boolean {
   return /^[A-Z]{2,6}-\d{1,6}$/i.test(text.trim());
@@ -330,6 +328,10 @@ async function dispatchUpdate(update: any): Promise<void> {
     const [rawCmd, args] = parsedCommand;
     parsedCommand = [normalizeCommand(rawCmd), args];
     console.log('[Bot Webhook] parsedCommand=', parsedCommand[0], 'args=', args);
+    // Явная команда отменяет ожидание: иначе /task во время ожидания
+    // описания события оставил бы маркер висеть, и следующее сообщение
+    // ушло бы в календарь вместо задачи.
+    await clearPendingMode(chatId);
   }
 
   // ── Миграция 051: текст в DM при незавершённом запросе причины = причина ──
@@ -385,6 +387,28 @@ async function dispatchUpdate(update: any): Promise<void> {
       });
     }
     return;
+  }
+
+  // ── /event — создание события в календаре (доска не нужна) ──
+  // Текст команды может прийти в caption: у голосового сообщения message.text
+  // пуст, а сам /event — в подписи. Поэтому источник текста выбирается здесь,
+  // а не берётся из message.text.
+  {
+    const source = message.text || message.caption || '';
+    const eventCmd = source.trim().startsWith('/')
+      ? parseCommand(source)
+      : null;
+    if (eventCmd && normalizeCommand(eventCmd[0]) === 'event') {
+      let eventArgs = eventCmd[1];
+      if (chatType !== 'private') {
+        const resolvedUsername = await getBotUsername();
+        if (resolvedUsername) {
+          eventArgs = stripBotMentionFromArgs(eventArgs, resolvedUsername);
+        }
+      }
+      await handleCommand(message, 'event', eventArgs, '');
+      return;
+    }
   }
 
   // Step 2: Resolve workspace
@@ -445,25 +469,6 @@ async function dispatchUpdate(update: any): Promise<void> {
       return;
     }
 
-    if (command === 'event') {
-      const text = message?.text || '';
-      const args = parsedCommand ? parsedCommand[1] : '';
-      const fullText = args ? `${text} ${args}` : text;
-      if (message?.voice || message?.audio) {
-        await handleVoiceEvent(message as any, workspaceId);
-      } else if (fullText.trim().length > 0) {
-        await handleTextEvent(message as any, fullText.trim(), workspaceId);
-      } else {
-        await sendMessage(BOT_TOKEN, {
-          chat_id: chatId,
-          text:
-            '📝 Для создания события пришлите текст или голосовое сообщение.\n\n' +
-
-        });
-      }
-      return;
-    }
-
     // unknown with workspace
     await sendMessage(BOT_TOKEN, { chat_id: chatId, text: HELP_TEXT });
     return;
@@ -518,13 +523,23 @@ async function dispatchUpdate(update: any): Promise<void> {
     return;
   }
 
-  // Step 4: Pending task mode
-  const pendingActive = await isPendingTaskMode(chatId);
+  // Step 4: Pending mode — ждём от пользователя текст или голос.
+  //
+  // Режим ОДИН на чат: /event и /task не могут ждать одновременно, иначе
+  // описание события уезжало бы в черновик задачи и бот предлагал выбрать
+  // доску. Проверка идёт до ветки черновиков задачи.
+  const pendingMode = await getPendingMode(chatId);
 
-  if (pendingActive) {
+  if (pendingMode === 'event') {
+    await clearPendingMode(chatId);
+    await handlePendingEvent(message);
+    return;
+  }
+
+  if (pendingMode === 'task') {
     const profileId = await resolveProfileId(effectiveUserId);
     if (!profileId) {
-      await clearPendingTask(chatId);
+      await clearPendingMode(chatId);
       await sendMessage(BOT_TOKEN, {
         chat_id: chatId,
         text: '⚠️ Профиль не найден. Начните с /start.',
@@ -610,7 +625,7 @@ async function dispatchUpdate(update: any): Promise<void> {
     }
 
     if (taskText.length > 0) {
-      await clearPendingTask(chatId);
+      await clearPendingMode(chatId);
 
       const { data: draftResult, error: draftError } = await supabase.rpc(
         'create_bot_task_draft',
@@ -806,7 +821,7 @@ async function handleCommandRequiringWorkspace(
           '📝 Для создания задачи пришлите текст или голосовое сообщение.\n\n' +
           'Бот сохранит черновик и создаст задачу.',
       });
-      await setPendingTask(chatId, profileId);
+      await setPendingMode(chatId, profileId, 'task');
       return;
     }
 
@@ -848,7 +863,7 @@ async function handleCommandRequiringWorkspace(
         '📝 Для создания задачи пришлите текст или голосовое сообщение.\n\n' +
         'Бот сохранит черновик и предложит выбрать доску.',
     });
-    await setPendingTask(chatId, profileId);
+    await setPendingMode(chatId, profileId, 'task');
     return;
   }
 

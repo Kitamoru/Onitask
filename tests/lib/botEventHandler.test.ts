@@ -1,0 +1,233 @@
+// Тесты хендлера /event — реальный вызов, без сети.
+//
+// Регрессии, которые этот файл ловит:
+//   1. Без подключённого календаря событие НЕ создаётся: хендлер обязан
+//      сказать «подключите календарь» и не создать локальную запись. Раньше
+//      создавалась запись provider='manual' — событие, которого нет ни в одном
+//      календаре;
+//   2. Нажатие кнопки /event без текста включает режим ожидания описания
+//      события, и следующее сообщение уходит в календарь, а не в черновик
+//      задачи с предложением выбрать доску;
+//   3. Подтверждение содержит ссылку на событие в приложении.
+//
+// Моки: eventHandler создаёт Supabase-клиент на уровне модуля, поэтому без
+// мока '@supabase/supabase-js' импорт падает.
+
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+
+const mockSendRichMessage = vi.hoisted(() => vi.fn<any[], any>());
+const mockSendChatAction = vi.hoisted(() => vi.fn<any[], any>());
+const mockSetMessageReaction = vi.hoisted(() => vi.fn<any[], any>());
+const mockParseEventFromText = vi.hoisted(() => vi.fn<any[], any>());
+const mockCreateCalendarEvent = vi.hoisted(() => vi.fn<any[], any>());
+const mockDeleteCalendarEvent = vi.hoisted(() => vi.fn<any[], any>());
+const mockFindActiveCalendarConnection = vi.hoisted(() => vi.fn<any[], any>());
+const mockSetPendingMode = vi.hoisted(() => vi.fn<any[], any>());
+const mockTranscribeTelegramVoice = vi.hoisted(() => vi.fn<any[], any>());
+
+vi.mock('@supabase/supabase-js', () => ({
+  createClient: () => ({
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            limit: async () => ({ data: [], error: null }),
+          }),
+        }),
+      }),
+      insert: () => ({
+        select: () => ({
+          single: async () => ({
+            data: { id: 'evt-1' },
+            error: null,
+          }),
+        }),
+      }),
+    }),
+  }),
+}));
+
+vi.mock('../../lib/bot', () => ({
+  sendRichMessage: (token: any, options: any) =>
+    mockSendRichMessage(token, options) ?? Promise.resolve(undefined),
+  sendChatAction: (token: any, options: any) =>
+    mockSendChatAction(token, options) ?? Promise.resolve(undefined),
+  setMessageReaction: (token: any, chatId: any, messageId: any, reaction: any) =>
+    mockSetMessageReaction(token, chatId, messageId, reaction) ??
+    Promise.resolve(undefined),
+  escapeHtml: (str: string) =>
+    str
+      .replace(/&/g, '\x26amp\x3B')
+      .replace(/</g, '\x26lt\x3B')
+      .replace(/>/g, '\x26gt\x3B'),
+  miniAppDeepLink: (startParam?: string) =>
+    startParam
+      ? `https://t.me/onitaskbot/onitask?startapp=${startParam}`
+      : 'https://t.me/onitaskbot/onitask',
+  buildInlineKeyboard: (buttons: any[]) => ({ inline_keyboard: [buttons] }),
+}));
+
+vi.mock('../../src/lib/bot/eventParser', () => ({
+  parseEventFromText: (input: any) => mockParseEventFromText(input),
+}));
+
+vi.mock('../../src/lib/bot/telemost', () => ({
+  generateTelemostLink: async () => null,
+}));
+
+vi.mock('../../src/lib/bot/workspaceResolver', () => ({
+  resolveProfileId: async () => 'profile-uuid',
+}));
+
+vi.mock('../../src/lib/bot/calendarEvents', () => ({
+  createCalendarEvent: (params: any) => mockCreateCalendarEvent(params),
+  deleteCalendarEvent: (params: any) => mockDeleteCalendarEvent(params),
+  findActiveCalendarConnection: (profileId: string) =>
+    mockFindActiveCalendarConnection(profileId),
+}));
+
+vi.mock('../../src/lib/bot/voiceTranscribe', () => ({
+  transcribeTelegramVoice: (fileId: string) => mockTranscribeTelegramVoice(fileId),
+}));
+
+vi.mock('../../src/lib/bot/pendingMode', () => ({
+  setPendingMode: (chatId: number, userId: string, mode: string) =>
+    mockSetPendingMode(chatId, userId, mode),
+}));
+
+import { handleEventCommand, handlePendingEvent } from '../../src/lib/bot/eventHandler';
+import type { Message } from '../../types/telegram';
+
+const textMsg = {
+  message_id: 1,
+  date: 0,
+  chat: { id: 42, type: 'private' },
+  from: { id: 7, is_bot: false, first_name: 'Test' },
+  text: 'Встреча с Иваном',
+} as unknown as Message;
+
+const voiceMsg = {
+  message_id: 2,
+  date: 0,
+  chat: { id: 42, type: 'private' },
+  from: { id: 7, is_bot: false, first_name: 'Test' },
+  voice: { file_id: 'voice-1', duration: 5 },
+} as unknown as Message;
+
+function lastHtml(): string {
+  const calls = mockSendRichMessage.mock.calls;
+  const last = calls[calls.length - 1];
+  return last?.[1]?.rich_message?.html ?? '';
+}
+
+const parsedEvent = {
+  title: 'Встреча с Иваном',
+  description: null,
+  start_at: '2026-12-01T15:00:00.000Z',
+  end_at: '2026-12-01T16:00:00.000Z',
+  reminder_minutes_before: 30,
+  participants: [],
+  create_telemost: false,
+};
+
+function resetMocks() {
+  vi.clearAllMocks();
+  mockParseEventFromText.mockResolvedValue(parsedEvent);
+  mockCreateCalendarEvent.mockResolvedValue({ ok: true, event_id: 'evt-1' });
+  mockFindActiveCalendarConnection.mockResolvedValue({
+    id: 'conn-1',
+    provider: 'yandex',
+    account: 'user@example.com',
+  });
+}
+
+describe('handleEventCommand: календарь обязателен', () => {
+  beforeEach(resetMocks);
+
+  it('без подключённого календаря событие НЕ создаётся', async () => {
+    // Ключевое требование: без интеграции нет ни локальной записи, ни
+    // события. Раньше здесь создавалась запись provider='manual'.
+    mockFindActiveCalendarConnection.mockResolvedValue(null);
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(mockCreateCalendarEvent).not.toHaveBeenCalled();
+    expect(mockParseEventFromText).not.toHaveBeenCalled();
+    expect(lastHtml()).toContain('подключите календарь');
+  });
+
+  it('событие уходит в подключённый календарь', async () => {
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+    expect(mockCreateCalendarEvent.mock.calls[0][0]).toMatchObject({
+      profileId: 'profile-uuid',
+      connectionId: 'conn-1',
+    });
+    expect(lastHtml()).toContain('✅ Событие создано');
+  });
+
+  it('ссылка «Посмотреть в приложении» ведёт на namespace event_', async () => {
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    const calls = mockSendRichMessage.mock.calls;
+    const last = calls[calls.length - 1];
+    const url = last?.[1]?.reply_markup?.inline_keyboard?.[0]?.[0]?.url;
+    expect(url).toBe('https://t.me/onitaskbot/onitask?startapp=event_evt-1');
+  });
+
+  it('голос распознаётся и уходит в календарь', async () => {
+    mockTranscribeTelegramVoice.mockResolvedValue('Встреча с Иваном завтра');
+
+    await handleEventCommand(voiceMsg, '');
+
+    expect(mockTranscribeTelegramVoice).toHaveBeenCalledWith('voice-1');
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('напоминание null = «без напоминания»', async () => {
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      reminder_minutes_before: null,
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+    expect(lastHtml()).toContain('без напоминания');
+  });
+
+  it('успех подтверждается реакцией ✅', async () => {
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+    // setMessageReaction(token, chat_id, message_id, reaction) — эмодзи 4-й.
+    const reactions = mockSetMessageReaction.mock.calls.map((c) => c[3]);
+    expect(reactions).toContain('✅');
+  });
+});
+
+describe('handleEventCommand: режим ожидания описания', () => {
+  beforeEach(resetMocks);
+
+  it('/event без текста включает режим ожидания события', async () => {
+    await handleEventCommand(textMsg, '');
+
+    expect(mockSetPendingMode).toHaveBeenCalledWith(42, 'profile-uuid', 'event');
+    expect(mockCreateCalendarEvent).not.toHaveBeenCalled();
+    expect(lastHtml()).toContain('пришлите текст или голосовое');
+  });
+
+  it('следующее сообщение уходит в календарь, а не в задачу', async () => {
+    // Регрессия: описание события уезжало в черновик задачи, и бот
+    // предлагал «Выберите доску».
+    await handlePendingEvent(textMsg);
+
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+    expect(mockSetPendingMode).not.toHaveBeenCalled();
+  });
+
+  it('голос в режиме ожидания распознаётся', async () => {
+    mockTranscribeTelegramVoice.mockResolvedValue('Встреча завтра');
+
+    await handlePendingEvent(voiceMsg);
+
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+  });
+});

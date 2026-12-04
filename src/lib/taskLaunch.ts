@@ -22,6 +22,22 @@ export type StartParam =
       slug: string;
     }
   | {
+      /**
+       * Экран календаря. Открывается кнопкой «Подключить календарь» в отписке
+       * /event: без календаря событие создать некуда.
+       */
+      kind: 'calendar';
+    }
+  | {
+      /**
+       * Событие личного календаря (`/event` в Telegram). Отдельный namespace:
+       * `event_<uuid>` не должен уезжать в invite-redemption — иначе
+       * приложение открывалось бы с ошибкой вместо события.
+       */
+      kind: 'event';
+      eventId: string;
+    }
+  | {
       kind: 'invite';
       code: string;
     };
@@ -69,11 +85,22 @@ export function parseStartParam(param: string | null | undefined): StartParam | 
   const flowMatch = param.match(/^flow_([a-z0-9-]+)$/);
   if (flowMatch) return { kind: 'flow', slug: flowMatch[1] };
 
+  // Экран календаря: сюда ведёт кнопка «Подключить календарь» в отписке
+  // /event. Без namespace такой start_param уехал бы в invite-redemption.
+  if (param === 'calendar') return { kind: 'calendar' };
+
+  // Calendar event created via the bot. UUID в [A-Za-z0-9-] — Telegram
+  // допускает эти символы в start_param.
+  const eventMatch = param.match(/^event_([0-9a-fA-F-]{36})$/);
+  if (eventMatch) return { kind: 'event', eventId: eventMatch[1].toLowerCase() };
+
   // Reserved namespaces are not legacy invite codes.
   if (
     param.startsWith('task_') ||
     param.startsWith('subtask_') ||
-    param.startsWith('flow_')
+    param.startsWith('flow_') ||
+    param.startsWith('event_') ||
+    param === 'calendar'
   ) {
     return null;
   }

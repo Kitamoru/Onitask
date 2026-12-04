@@ -65,6 +65,23 @@ describe('parseStartParam', () => {
     expect(parseStartParam('flow_acme')).toEqual({ kind: 'flow', slug: 'acme' });
   });
 
+  it('event_<uuid> → событие календаря', () => {
+    // Deep link кнопки «Посмотреть в приложении». Без этого namespace
+    // ссылка уехала бы в invite-redemption, и приложение открылось бы
+    // с ошибкой вместо события — та же ловушка, что была с subtask_.
+    expect(
+      parseStartParam('event_550e8400-e29b-41d4-a716-446655440000'),
+    ).toEqual({
+      kind: 'event',
+      eventId: '550e8400-e29b-41d4-a716-446655440000',
+    });
+  });
+
+  it('битый event_ не становится invite-кодом', () => {
+    expect(parseStartParam('event_не-uuid')).toBeNull();
+    expect(parseStartParam('event_')).toBeNull();
+  });
+
   it('builds namespaced invite links and keeps base configurable', () => {
     expect(inviteDeepLink('abc123')).toBe(
       'https://t.me/onitaskbot/onitask?startapp=invite_abc123',
