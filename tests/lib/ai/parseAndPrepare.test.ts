@@ -48,15 +48,30 @@ export const VALID_PARSE: ParseResponseV2 = {
 export function makeDb(opts: {
   settings?: { data: unknown; error: unknown };
   workers?: { data: unknown; error: unknown };
+  /**
+   * Применять .eq()-фильтры к workers.data (как делает Postgres).
+   * Нужно для проверки, что неактивные воркеры отсекаются на уровне запроса,
+   * а не «случайно не попали» в мок.
+   */
+  applyFilters?: boolean;
 } = {}) {
-  const calls = { from: [] as string[], insert: [] as string[] };
+  const calls = {
+    from: [] as string[],
+    insert: [] as string[],
+    eq: [] as [string, unknown][],
+  };
   const db = {
     calls,
     from: vi.fn((table: string) => {
       calls.from.push(table);
+      const filters: [string, unknown][] = [];
       const chain: Record<string, unknown> = {
         select: vi.fn(() => chain),
-        eq: vi.fn(() => chain),
+        eq: vi.fn((col: string, val: unknown) => {
+          filters.push([col, val]);
+          calls.eq.push([col, val]);
+          return chain;
+        }),
         insert: vi.fn(() => {
           calls.insert.push(table);
           return chain;
@@ -66,8 +81,19 @@ export function makeDb(opts: {
         ),
         then: (
           res: (v: { data: unknown; error: unknown }) => unknown,
-        ) =>
-          Promise.resolve(opts.workers ?? { data: [], error: null }).then(res),
+        ) => {
+          const source = opts.workers ?? { data: [], error: null };
+          if (opts.applyFilters && Array.isArray(source.data)) {
+            const rows = source.data as Record<string, unknown>[];
+            return Promise.resolve({
+              ...source,
+              data: rows.filter((row) =>
+                filters.every(([col, val]) => row[col] === val),
+              ),
+            }).then(res);
+          }
+          return Promise.resolve(source).then(res);
+        },
       };
       return chain;
     }),
@@ -139,6 +165,37 @@ describe('prepareTaskDraft — two-phase draft (ai_.md §3.6a)', () => {
     });
     const result = await prepareTaskDraft(db, 'ws-1', 'x');
     expect(result).toEqual({ ok: false, error: 'Не удалось загрузить команду', status: 500 });
+  });
+
+  it('пул: неактивные воркеры не попадают в draft — иначе задача уходит мёртвому агенту', async () => {
+    vi.mocked(parseWithFallback).mockResolvedValue({
+      parsed: VALID_PARSE,
+      provider_used: 'neuraldeep',
+      chain: [],
+      attempts_ms: 1,
+    });
+    const db = makeDb({
+      settings: { data: null, error: null },
+      workers: {
+        data: [
+          { id: 'w1', display_name: 'Vadim', type: 'human', is_active: true, workspace_id: 'ws-1' },
+          { id: 'a-dead', display_name: 'Drift', type: 'agent', is_active: false, workspace_id: 'ws-1' },
+          { id: 'a-live', display_name: 'Дрифт', type: 'agent', is_active: true, workspace_id: 'ws-1' },
+        ],
+        error: null,
+      },
+      applyFilters: true,
+    });
+
+    const result = await prepareTaskDraft(db, 'ws-1', 'x');
+
+    expect(result.ok).toBe(true);
+    const workers = result.ok ? result.draft.workers : [];
+    // Мок применяет .eq() как Postgres, поэтому отсев происходит запросом.
+    expect(workers.map((w) => w.display_name)).toEqual(['Vadim', 'Дрифт']);
+    // Отозванный агент не может быть назначен — matchAssignee его не найдёт.
+    expect(matchAssignee(workers, { ...VALID_PARSE, assignee: 'Drift' })).toBeNull();
+    expect(matchAssignee(workers, { ...VALID_PARSE, assignee: 'Дрифт' })).toBe('a-live');
   });
 });
 

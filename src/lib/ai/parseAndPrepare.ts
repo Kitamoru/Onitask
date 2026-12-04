@@ -152,7 +152,13 @@ export async function loadDraftContext(
     // не обогащается (ADR-2026-09-29), а без type это выяснилось бы только
     // после INSERT — обогащение уже в очереди.
     .select('id, display_name, type')
-    .eq('workspace_id', workspaceId);
+    .eq('workspace_id', workspaceId)
+    // Только активные. trg_dispatch_outbox_on_assign берёт воркера по
+    // `is_active = true`, поэтому задача, назначенная на отозванного агента,
+    // молча не доходит до рантайма: агент не срабатывает, а пользователь видит
+    // «задача создана». Неактивный воркер не должен попадать ни в промпт
+    // (LLM выберет его и вернёт в assignee), ни в matchAssignee.
+    .eq('is_active', true);
 
   if (workersError) {
     return { error: 'Не удалось загрузить команду', status: 500 };
