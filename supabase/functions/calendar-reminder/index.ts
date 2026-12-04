@@ -4,9 +4,10 @@
  * Модуль «Календарь» v0.14.0 — обработка отложенных напоминаний.
  *
  * Архитектура:
- * - Читает pending job из enrichment_queue (type='bot_notify', alert_type='calendar_reminder')
+ * - Читает pending job из enrichment_queue (type='calendar_reminder')
+ * - Авторизация: Bearer против секрета из Vault (RPC get_calendar_reminder_cron_secret)
  * - Перечитывает calendar_events (чтобы текст был актуальным при гонке)
- * - Резолвит target_worker_id → workers.source_id → profiles.telegram_id
+ * - Берёт получателя из calendar_events.profile_id → profiles.telegram_id
  * - Отправляет sendMessage в личный Telegram-чат
  *
  * Master Spec §6.19, onitask_calendar_.md §5, bot.md §6.5.1
@@ -28,12 +29,12 @@ interface ReminderJob {
     workspace_id: string;
     alert_type: 'calendar_reminder';
     event_id: string;
-    target_worker_id: string;
   };
 }
 
 interface CalendarEvent {
   id: string;
+  profile_id: string | null;
   title: string;
   description: string | null;
   start_at: string;
@@ -55,6 +56,20 @@ const RETRY_DELAYS = [2000, 10000, 30000]; // ms for Telegram 429 backoff
 // Helpers
 // ═══════════════════════════════════════════════════════
 
+const BOT_USERNAME = Deno.env.get('TELEGRAM_BOT_USERNAME') ?? 'onitaskbot';
+const MINI_APP_SHORT_NAME = 'onitask';
+
+/**
+ * Direct Link Mini App обычной url-кнопкой (onitask_bot.md §6.2d).
+ *
+ * `web_app` с ссылкой на t.me Telegram отклоняет (BUTTON_URL_INVALID), поэтому
+ * кнопка — обычный `url`, как в карточках бота и bot-notify.
+ */
+function miniAppDeepLink(startParam?: string): string {
+  const base = `https://t.me/${BOT_USERNAME}/${MINI_APP_SHORT_NAME}`;
+  return startParam ? `${base}?startapp=${startParam}` : base;
+}
+
 /**
  * Sends a message via Telegram Bot API with retry/backoff.
  */
@@ -62,7 +77,7 @@ async function sendTelegramMessage(
   botToken: string,
   chatId: bigint | number,
   text: string,
-  parseMode: 'HTML' = 'HTML'
+  startParam: string
 ): Promise<{ ok: boolean; messageId?: number; error?: string }> {
   for (let attempt = 0; attempt < RETRY_DELAYS.length; attempt++) {
     try {
@@ -74,13 +89,13 @@ async function sendTelegramMessage(
           body: JSON.stringify({
             chat_id: Number(chatId),
             text,
-            parse_mode: parseMode,
+            parse_mode: 'HTML',
             reply_markup: JSON.stringify({
               inline_keyboard: [
                 [
                   {
-                    text: 'Открыть в TWA →',
-                    web_app: { url: 'https://t.me/onitask_bot/app' },
+                    text: 'Открыть в приложении',
+                    url: miniAppDeepLink(startParam),
                   },
                 ],
               ],
@@ -138,6 +153,32 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
+ * Timing-safe сравнение строк (INV-06, как в bot-notify).
+ */
+function timingSafeCompare(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const bufA = enc.encode(a);
+  const bufB = enc.encode(b);
+  if (bufA.length !== bufB.length) return false;
+  let diff = 0;
+  for (let i = 0; i < bufA.length; i++) diff |= bufA[i] ^ bufB[i];
+  return diff === 0;
+}
+
+/**
+ * Проверка Bearer-токена против секрета 'calendar_reminder_cron_secret' из Vault
+ * через SECURITY DEFINER RPC (паттерн bot-notify / agent-runtime).
+ */
+async function isAuthorized(req: Request, supabase: any): Promise<boolean> {
+  const authHeader = req.headers.get('Authorization');
+  if (!authHeader?.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice('Bearer '.length);
+  const { data, error } = await supabase.rpc('get_calendar_reminder_cron_secret');
+  if (error || !data) return false;
+  return timingSafeCompare(provided, data as string);
+}
+
+/**
  * Builds the reminder message text from event data.
  *
  * Текст собирается в чистом модуле ./message.ts — там же экранирование и
@@ -151,8 +192,9 @@ function sleep(ms: number): Promise<void> {
 serve(async (req: Request) => {
   try {
     // ── 1. Initialize Supabase client (service role) ────────
-    const supabaseUrl = Deno.env.get('SB_URL') || '';
-    const supabaseKey = Deno.env.get('SB_SERVICE_ROLE_KEY') || '';
+    const supabaseUrl = Deno.env.get('SUPABASE_URL') || Deno.env.get('SB_URL') || '';
+    const supabaseKey =
+      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SB_SERVICE_ROLE_KEY') || '';
     const telegramBotToken = Deno.env.get('TELEGRAM_BOT_TOKEN') || '';
 
     if (!supabaseUrl || !supabaseKey) {
@@ -172,10 +214,8 @@ serve(async (req: Request) => {
     const supabase = createClient(supabaseUrl, supabaseKey);
 
     // ── 2. Authenticate request ────────────────────────────
-    const authHeader = req.headers.get('Authorization') || '';
-    const serviceKey = Deno.env.get('SUPABASE_SERVICE_KEY') || '';
-
-    if (!(serviceKey && authHeader.startsWith(`Bearer ${serviceKey}`))) {
+    // Секрет лежит в Vault и читается через RPC — в env функции его нет.
+    if (!(await isAuthorized(req, supabase))) {
       return new Response(
         JSON.stringify({ error: 'Unauthorized' }),
         { status: 401, headers: { 'Content-Type': 'application/json' } }
@@ -186,9 +226,8 @@ serve(async (req: Request) => {
     const { data: jobs, error: jobsError } = await supabase
       .from('enrichment_queue')
       .select('*')
-      .eq('type', 'bot_notify')
+      .eq('type', 'calendar_reminder')
       .eq('status', 'pending')
-      .filter('payload->>alert_type', 'eq', 'calendar_reminder')
       .lte('scheduled_at', new Date().toISOString())
       .order('scheduled_at', { ascending: true })
       .limit(20)
@@ -221,7 +260,7 @@ serve(async (req: Request) => {
           .update({ status: 'processing', locked_at: new Date().toISOString() })
           .eq('id', job.id);
 
-        const { event_id, target_worker_id } = job.payload;
+        const { event_id } = job.payload;
 
         // ── 4a. Re-read calendar_event (race condition protection) ──
         // If event was deleted/changed between scheduling and processing,
@@ -246,6 +285,16 @@ serve(async (req: Request) => {
           continue;
         }
 
+        // Напоминание могли выключить уже после планирования job'а.
+        if (!event.reminder_minutes_before) {
+          await supabase
+            .from('enrichment_queue')
+            .update({ status: 'done', processed_at: new Date().toISOString() })
+            .eq('id', job.id);
+          processed++;
+          continue;
+        }
+
         // Check if reminder is still valid (event hasn't started yet)
         if (new Date(event.start_at) <= new Date()) {
           // Event already started or passed — skip reminder
@@ -257,28 +306,19 @@ serve(async (req: Request) => {
           continue;
         }
 
-        // ── 4b. Resolve target_worker_id → telegram_id ────────
-        const { data: profile, error: profileError } = await supabase
-          .from('workers')
-          .select(`
-            source_id
-          `)
-          .eq('id', target_worker_id)
-          .eq('is_active', true)
-          .maybeSingle() as { data: { source_id: string } | null; error: unknown };
-
-        if (profileError || !profile) {
-          throw new Error(`worker_not_found: worker_id=${target_worker_id}`);
+        // ── 4b. Получатель = владелец события (profile_id → telegram_id) ────────
+        if (!event.profile_id) {
+          throw new Error(`event_without_profile: event_id=${event_id}`);
         }
 
         const { data: telegramProfile, error: tgError } = await supabase
           .from('profiles')
           .select('telegram_id')
-          .eq('id', profile.source_id)
+          .eq('id', event.profile_id)
           .maybeSingle() as { data: WorkerProfile | null; error: unknown };
 
         if (tgError || !telegramProfile) {
-          throw new Error(`profile_not_found: source_id=${profile.source_id}`);
+          throw new Error(`profile_not_found: profile_id=${event.profile_id}`);
         }
 
         // ── 4c. Build and send reminder message ───────────────
@@ -286,7 +326,8 @@ serve(async (req: Request) => {
         const result = await sendTelegramMessage(
           telegramBotToken,
           telegramProfile.telegram_id,
-          messageText
+          messageText,
+          `event_${event_id}`
         );
 
         if (!result.ok) {

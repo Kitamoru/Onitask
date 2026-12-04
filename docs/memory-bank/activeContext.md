@@ -1,3 +1,51 @@
+## FIX: сквозная цепочка календарных напоминаний (2026-12-04) ✅
+
+**Запрос владельца:** напоминания о событиях календаря не приходили никогда — восстановить цепочку
+событие → триггер → очередь → cron → Edge Function → Telegram и проверить на реальном событии.
+
+**Что было сломано (прод):**
+- триггеров на `calendar_events` не было: функция `trg_schedule_calendar_reminder` из миграции 121
+  лежала не прикреплённой (в её комментарии — «триггер пока не установлен»);
+- cron-задачи `calendar-reminder` не было; в `enrichment_queue` — ни одного job'а за всю историю;
+- Edge Function `calendar-reminder` отсутствовала в проекте до 2026-12-04;
+- секрета `SUPABASE_SERVICE_KEY` в проекте нет → любой вызов отвечал 401.
+
+**Что сделано:**
+- `supabase/migrations/149_calendar_reminder_schedule.sql` (применена): отдельный тип очереди
+  `calendar_reminder` (CHECK расширен), уникальный частичный индекс на pending-job по событию,
+  переписанная `trg_schedule_calendar_reminder` (отмена старого job'а через DELETE — статуса
+  `cancelled` в CHECK нет; `workspace_id` с фолбэком на `profiles.last_active_workspace_id`),
+  `trg_cancel_calendar_reminder`, триггеры `AFTER INSERT OR UPDATE OF start_at, reminder_minutes_before`
+  и `AFTER DELETE`, секрет в Vault + RPC `get_calendar_reminder_cron_secret()`, cron
+  `calendar-reminder-worker` (`* * * * *`, jobid 39), бэкфилл будущих событий.
+- `supabase/functions/calendar-reminder/index.ts`: авторизация через RPC-секрет (timing-safe, паттерн
+  bot-notify/092) вместо несуществующего env; очередь по `type='calendar_reminder'`; получатель —
+  `calendar_events.profile_id → profiles.telegram_id` напрямую; пропуск job'а, если напоминание
+  выключили; кнопка — обычный `url` с Direct Link Mini App (был `web_app` на `t.me` → Telegram
+  отвечал `BUTTON_URL_INVALID`, job уходил в failed).
+- `supabase/config.toml`: `[functions.calendar-reminder] verify_jwt = false`.
+
+**Почему отдельный тип очереди, а не `bot_notify`:** `bot-notify` забирает все pending-job'ы
+`type='bot_notify'` без фильтра по `scheduled_at` и для незнакомого `alert_type` уходит в broadcast
+по чатам доски — напоминание было бы съедено за минуту и разослано мусорной карточкой.
+
+**Смоук-тест (прод, 20:42 UTC):** событие «Совещание» сдвинуто на now()+16 мин → триггер переставил
+job (старый удалён, дублей нет) → cron вызвал функцию → `{"processed":1,"total":1}`, job `done`.
+Холостые тики: `200 {"message":"No pending calendar_reminder jobs"}`; без токена — `401
+{"error":"Unauthorized"}` (своя авторизация, не шлюз). Событие возвращено на 2026-12-05 13:00 UTC,
+4 pending-job'а на завтрашние события.
+
+**Известная особенность (не правил):** время в тексте напоминания форматируется в TZ рантайма (UTC),
+как и в карточке `/event` — для МСК выглядит сдвинутым на 3 часа. Решение владельца: переводить ли
+`message.ts` на Europe/Moscow.
+
+**Доступ:** MCP Supabase отдавал `Unauthorized` (PAT отозван) — миграция применена через
+`supabase db query --linked -f` (в проде `schema_migrations` она не числится, как и остальные),
+деплой и секреты — через CLI.
+
+**Проверки:** type-check ✅, lint ✅ (0 ошибок), vitest 802/802.
+
+
 ## FEAT: описание события в карточке бота (2026-12-04) ✅
 
 **Запрос владельца:** пользователи пишут в описании события «зачем оно нужно»
