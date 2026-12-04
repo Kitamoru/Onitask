@@ -296,6 +296,56 @@ describe('handleEventCommand: календарь обязателен', () => {
     expect(lastHtml()).toContain('без напоминания');
   });
 
+  it('описание события выводится под названием', async () => {
+    // Пользователи диктуют «зачем это событие» — описание уже уходит в
+    // календарь, но в карточке бота его не было.
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      description: 'Обсудить смету и сроки',
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    const lines = lastHtml().split('\n');
+    expect(lines[1]).toContain('Встреча с Иваном');
+    expect(lines[2]).toBe('Обсудить смету и сроки');
+  });
+
+  it('описание экранируется: HTML из текста не должен ломать разметку', async () => {
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      description: 'Смета <b>важна</b> & сроки',
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(lastHtml()).toContain('Смета &lt;b&gt;важна&lt;/b&gt; &amp; сроки');
+  });
+
+  it('без описания лишней пустой строки нет', async () => {
+    // parsedEvent.description = null — карточка обязана остаться прежней.
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    const lines = lastHtml().split('\n');
+    expect(lines[2]).not.toBe('');
+    expect(lines[2]).toContain('—');
+  });
+
+  it('длинное описание обрезается, чтобы карточка не упёрлась в лимит Telegram', async () => {
+    // sendRichMessage режет HTML по 4096 символов: без обрезки длинное
+    // описание срезало бы карточку посреди тега, и Telegram отклонил бы её.
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      description: 'я'.repeat(2000),
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    const descriptionLine = lastHtml().split('\n')[2];
+    expect(descriptionLine.length).toBeLessThanOrEqual(1000);
+    expect(descriptionLine.endsWith('…')).toBe(true);
+  });
+
   it('успех подтверждается реакцией ✅', async () => {
     await handleEventCommand(textMsg, 'Встреча с Иваном');
     // setMessageReaction(token, chat_id, message_id, reaction) — эмодзи 4-й.

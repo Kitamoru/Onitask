@@ -304,6 +304,28 @@ function buildDescription(
   return parts.length > 0 ? parts.join('\n\n') : null;
 }
 
+/**
+ * Сколько символов описания показываем в карточке.
+ *
+ * Ограничение не косметическое: `sendRichMessage` режет HTML по 4096 символов
+ * (`lib/bot.ts`), и длинное описание обрезало бы карточку посреди тега —
+ * Telegram отклонил бы сообщение целиком, и пользователь не увидел бы даже
+ * подтверждения. В календаре при этом остаётся полный текст (до 5000).
+ */
+const MAX_CARD_DESCRIPTION = 1000;
+
+/**
+ * Обрезает описание для карточки.
+ *
+ * Режется сырой текст, экранирование — после: иначе срез мог бы прийтись
+ * посреди `&amp;` и оставить в сообщении битую сущность.
+ */
+function clipCardDescription(text: string): string {
+  return text.length > MAX_CARD_DESCRIPTION
+    ? `${text.slice(0, MAX_CARD_DESCRIPTION - 1)}…`
+    : text;
+}
+
 /** Отписка об успешном создании события. */
 async function sendConfirmation(
   msg: Message,
@@ -334,6 +356,14 @@ async function sendConfirmation(
   const lines: string[] = [];
   lines.push('✅ Событие создано');
   lines.push(`📅 <b>${escapeHtml(parsed.title)}</b>`);
+
+  // Описание — сразу под названием: именно там пользователь ищет «зачем это
+  // событие». В календарь уходит полный текст, в карточке — обрезанный.
+  const description = (parsed.description ?? '').trim();
+  if (description) {
+    lines.push(escapeHtml(clipCardDescription(description)));
+  }
+
   lines.push(`${startFormatted} — ${endFormatted}`);
   lines.push(`🔔 Напомнить: ${reminderText}`);
 

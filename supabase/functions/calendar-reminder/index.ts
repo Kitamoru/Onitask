@@ -15,6 +15,7 @@
 // @ts-nocheck — Supabase Edge Function uses Deno runtime, not Node.js
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { buildReminderMessage } from './message.ts';
 
 // ═══════════════════════════════════════════════════════
 // Types
@@ -53,35 +54,6 @@ const RETRY_DELAYS = [2000, 10000, 30000]; // ms for Telegram 429 backoff
 // ═══════════════════════════════════════════════════════
 // Helpers
 // ═══════════════════════════════════════════════════════
-
-/**
- * Formats a date to localized time string (HH:MM).
- */
-function formatTime(isoString: string): string {
-  const date = new Date(isoString);
-  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-}
-
-/**
- * Calculates duration between two dates in human-readable format.
- */
-function formatDuration(startAt: string, endAt: string): string {
-  const start = new Date(startAt);
-  const end = new Date(endAt);
-  const diffMinutes = Math.round((end.getTime() - start.getTime()) / 60000);
-
-  if (diffMinutes < 60) {
-    return `${diffMinutes} мин`;
-  } else if (diffMinutes < 1440) {
-    const hours = Math.floor(diffMinutes / 60);
-    const mins = diffMinutes % 60;
-    return mins > 0 ? `${hours}ч ${mins}мин` : `${hours}ч`;
-  } else {
-    const days = Math.floor(diffMinutes / 1440);
-    const hours = Math.floor((diffMinutes % 1440) / 60);
-    return hours > 0 ? `${days}д ${hours}ч` : `${days}д`;
-  }
-}
 
 /**
  * Sends a message via Telegram Bot API with retry/backoff.
@@ -167,25 +139,10 @@ function sleep(ms: number): Promise<void> {
 
 /**
  * Builds the reminder message text from event data.
+ *
+ * Текст собирается в чистом модуле ./message.ts — там же экранирование и
+ * обрезка описания. Здесь остаётся только отправка.
  */
-function buildReminderMessage(event: CalendarEvent): string {
-  const startFormatted = formatTime(event.start_at);
-  const durationFormatted = formatDuration(event.start_at, event.end_at);
-
-  return `<b>📅 Напоминание: «${escapeHtml(event.title)}»</b>
-⏰ Начало: ${startFormatted}
-📍 Длительность: ${durationFormatted}`;
-}
-
-/**
- * Escapes HTML special characters for safe Telegram HTML formatting.
- */
-function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&')
-    .replace(/</g, '<')
-    .replace(/>/g, '>');
-}
 
 // ═══════════════════════════════════════════════════════
 // Main Handler
