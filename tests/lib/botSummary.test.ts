@@ -93,12 +93,35 @@ describe('isAllDayOnDate', () => {
 });
 
 describe('formatSummary', () => {
-  it('пустая сводка: и событий, и задач нет', () => {
+  it('нет ни событий, ни задач — одна строка «ничего не запланировано»', () => {
     const html = formatSummary({ now: NOW, events: [], assigned: [], others: [] });
-    expect(html).toContain('Событий нет');
-    expect(html).toContain('Задач с дедлайном сегодня нет');
-    // Пустую вторую секцию не печатаем.
+    expect(html).toContain('Сегодня ничего не запланировано.');
+    expect(html).not.toContain('События');
+    expect(html).not.toContain('Мои задачи');
     expect(html).not.toContain('Постановщик / ревьюер');
+  });
+
+  it('событий нет, но задачи есть — «События отсутствуют» без заголовка секции', () => {
+    const html = formatSummary({ now: NOW, events: [], assigned: [task()], others: [] });
+    expect(html).toContain('События отсутствуют');
+    expect(html).not.toContain('📅');
+  });
+
+  it('нет назначенных задач — секции «Мои задачи» не будет', () => {
+    const html = formatSummary({
+      now: NOW,
+      events: [event()],
+      assigned: [],
+      others: [task({ roles: ['ревьюер'] })],
+    });
+    expect(html).not.toContain('Мои задачи');
+    expect(html).toContain('Постановщик / ревьюер');
+  });
+
+  it('нет задач постановщика/ревьюера — второй секции не будет', () => {
+    const html = formatSummary({ now: NOW, events: [], assigned: [task()], others: [] });
+    expect(html).not.toContain('Постановщик / ревьюер');
+    expect(html).toContain('Мои задачи');
   });
 
   it('события идут по времени, время — московское', () => {

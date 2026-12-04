@@ -16,6 +16,7 @@ import {
   escapeHtml,
   miniAppDeepLink,
   buildInlineKeyboard,
+  buildMultiRowInlineKeyboard,
 } from '../../../lib/bot';
 import { parseEventFromText, type ParsedEvent } from './eventParser';
 import { generateTelemostLink } from './telemost';
@@ -345,15 +346,21 @@ async function sendConfirmation(
   await sendRichMessage(BOT_TOKEN!, {
     chat_id: chatId,
     rich_message: { html: lines.join('\n') },
-    reply_markup: buildInlineKeyboard([
-      {
-        text: '📱 Посмотреть в приложении',
-        url: miniAppDeepLink(`event_${eventId}`),
-      },
-      {
-        text: '🗑 Удалить событие',
-        callback_data: `event_delete:${eventId}`,
-      },
+    // Две полноценные строки: в одном ряду Telegram ужимает «Посмотреть в
+    // приложении» до нечитаемого «Посмотреть в при…».
+    reply_markup: buildMultiRowInlineKeyboard([
+      [
+        {
+          text: 'Посмотреть в приложении',
+          url: miniAppDeepLink(`event_${eventId}`),
+        },
+      ],
+      [
+        {
+          text: 'Удалить событие',
+          callback_data: `event_delete:${eventId}`,
+        },
+      ],
     ]),
   });
 }

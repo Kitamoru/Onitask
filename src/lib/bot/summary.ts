@@ -192,17 +192,8 @@ function groupByBoard(tasks: SummaryTaskInput[]): BoardGroup[] {
   return groups;
 }
 
-function tasksSection(
-  header: string,
-  tasks: SummaryTaskInput[],
-  emptyText: string,
-  withRoles: boolean
-): string[] {
+function tasksSection(header: string, tasks: SummaryTaskInput[], withRoles: boolean): string[] {
   const lines = [`<b>${header}</b>`];
-  if (tasks.length === 0) {
-    lines.push(emptyText);
-    return lines;
-  }
 
   const shown = tasks.slice(0, SUMMARY_MAX_ITEMS);
   for (const group of groupByBoard(shown)) {
@@ -231,29 +222,39 @@ export function moscowDayLabel(now: Date): string {
 export function formatSummary(input: SummaryInput): string {
   const lines: string[] = [];
   lines.push(`🗓 <b>Сегодня: ${escapeHtml(moscowDayLabel(input.now))}</b> · МСК`);
-  lines.push('');
 
-  lines.push('📅 <b>События</b>');
+  // Пустые секции не печатаем: заголовок «Мои задачи» без задач — шум.
+  // Отдельная строка нужна только там, где без неё непонятно, что произошло.
+  if (
+    input.events.length === 0 &&
+    input.assigned.length === 0 &&
+    input.others.length === 0
+  ) {
+    lines.push('');
+    lines.push('Сегодня ничего не запланировано.');
+    return lines.join('\n').slice(0, SUMMARY_MAX_LENGTH);
+  }
+
+  lines.push('');
   if (input.events.length === 0) {
-    lines.push('Событий нет');
+    lines.push('События отсутствуют');
   } else {
+    lines.push('📅 <b>События</b>');
     const sorted = [...input.events].sort((a, b) => a.start_at.localeCompare(b.start_at));
     const shown = sorted.slice(0, SUMMARY_MAX_ITEMS);
     for (const event of shown) lines.push(eventLine(event));
     const hidden = sorted.length - shown.length;
     if (hidden > 0) lines.push(`…и ещё ${hidden}`);
   }
-  lines.push('');
 
-  lines.push(
-    ...tasksSection('✅ Мои задачи', input.assigned, 'Задач с дедлайном сегодня нет', false)
-  );
+  if (input.assigned.length > 0) {
+    lines.push('');
+    lines.push(...tasksSection('✅ Мои задачи', input.assigned, false));
+  }
 
-  // Вторую секцию показываем только когда в ней что-то есть: пустая строка
-  // «Постановщик / ревьюер» в сводке — шум.
   if (input.others.length > 0) {
     lines.push('');
-    lines.push(...tasksSection('👀 Постановщик / ревьюер', input.others, '', true));
+    lines.push(...tasksSection('👀 Постановщик / ревьюер', input.others, true));
   }
 
   return lines.join('\n').slice(0, SUMMARY_MAX_LENGTH);

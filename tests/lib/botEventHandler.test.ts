@@ -65,6 +65,7 @@ vi.mock('../../lib/bot', () => ({
       ? `https://t.me/onitaskbot/onitask?startapp=${startParam}`
       : 'https://t.me/onitaskbot/onitask',
   buildInlineKeyboard: (buttons: any[]) => ({ inline_keyboard: [buttons] }),
+  buildMultiRowInlineKeyboard: (rows: any[][]) => ({ inline_keyboard: rows }),
 }));
 
 vi.mock('../../src/lib/bot/eventParser', () => ({
@@ -174,6 +175,28 @@ describe('handleEventCommand: календарь обязателен', () => {
     const last = calls[calls.length - 1];
     const url = last?.[1]?.reply_markup?.inline_keyboard?.[0]?.[0]?.url;
     expect(url).toBe('https://t.me/onitaskbot/onitask?startapp=event_evt-1');
+  });
+
+  it('кнопки подтверждения — два полных ряда, без эмодзи', async () => {
+    // В одном ряду Telegram сжимал «Посмотреть в приложении» до нечитаемого
+    // «Посмотреть в при…», а эмодзи выбивались из остальных кнопок бота.
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    const calls = mockSendRichMessage.mock.calls;
+    const keyboard = calls[calls.length - 1]?.[1]?.reply_markup?.inline_keyboard;
+
+    expect(keyboard).toHaveLength(2);
+    expect(keyboard[0]).toHaveLength(1);
+    expect(keyboard[1]).toHaveLength(1);
+    expect(keyboard[0][0].text).toBe('Посмотреть в приложении');
+    expect(keyboard[1][0].text).toBe('Удалить событие');
+    expect(keyboard[1][0].callback_data).toBe('event_delete:evt-1');
+
+    for (const row of keyboard) {
+      for (const button of row) {
+        expect(/\p{Extended_Pictographic}/u.test(button.text)).toBe(false);
+      }
+    }
   });
 
   it('голос распознаётся и уходит в календарь', async () => {
