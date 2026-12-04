@@ -194,3 +194,58 @@ export async function chatCompletionQwen(options: QwenChatOptions): Promise<stri
     throw err;
   }
 }
+
+// ─── Chat (openai/gpt-oss-120b, direct fetch) ─────────────────────────────────
+// Резервный путь парсинга события (/event), когда NeuralDeep недоступен.
+//
+// Прямой fetch (без groq-sdk): groq-sdk 0.9.0 не знает reasoning-параметры
+// и не типизирует openai/gpt-oss-*.
+//
+// temperature и max_tokens НЕ передаём: gpt-oss — reasoning-модель, и лишние
+// сэмплинг-параметры рискуют вернуть 400. Объём ответа ограничен JSON-схемой
+// в промпте, а «рассуждения» приходят в отдельном поле message.reasoning.
+export interface GptOssChatOptions {
+  /** System/user prompt content */
+  prompt: string;
+}
+
+export async function chatCompletionGptOss(options: GptOssChatOptions): Promise<string> {
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey) {
+    throw new Error('GROQ_API_KEY is not set');
+  }
+
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'openai/gpt-oss-120b',
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Respond ONLY with valid JSON. No markdown, no explanations, no code fences.',
+          },
+          { role: 'user', content: options.prompt },
+        ],
+        response_format: { type: 'json_object' }, // mandatory (LLM-1, security §1.1)
+        reasoning_effort: 'low', // hot path: без длинных рассуждений
+      }),
+    });
+
+    if (!res.ok) {
+      const errBody = await res.text();
+      throw new Error(`Groq gpt-oss error ${res.status}: ${errBody}`);
+    }
+
+    const json = await res.json();
+    return json.choices?.[0]?.message?.content ?? '';
+  } catch (err) {
+    console.error('[groq] chatCompletionGptOss failed:', err);
+    throw err;
+  }
+}

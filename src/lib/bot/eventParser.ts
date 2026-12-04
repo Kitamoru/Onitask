@@ -1,9 +1,17 @@
 // src/lib/bot/eventParser.ts — Парсинг события из текста/голоса для команды /event
 // Системный промт убирает речевой мусор, извлекает структуру события.
-// Использует Groq llama-3.3-70b-versatile (Hot Path, JSON mode).
+//
+// Цепочка провайдеров (обе в JSON mode):
+//   1. NeuralDeep qwen3.6-35b-a3b-noreason — primary
+//   2. Groq openai/gpt-oss-120b — fallback, если primary упал или вернул мусор
+//
+// Раньше здесь был прямой вызов Groq llama-3.3-70b-versatile. Модель удалена из
+// поддержки Groq 2025-08-16 (см. шапку src/lib/ai/groq.ts), API отвечал 404,
+// parseEventFromText возвращал null — и /event всегда отвечал «не удалось
+// распознать событие». Тесты этого не ловили: сетевой вызов был замокан.
 
-const GROQ_API_KEY = process.env.GROQ_API_KEY;
-const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+import { chatCompletion as chatNeuralDeep } from '../ai/neuralDeepHub';
+import { chatCompletionGptOss } from '../ai/groq';
 
 export interface ParsedEvent {
   title: string;
@@ -129,50 +137,95 @@ export function normalizeParsedEvent(raw: unknown): ParsedEvent | null {
   };
 }
 
+/** Провайдеры цепочки парсинга события, в порядке попыток. */
+export type EventParseProvider = 'neuraldeep' | 'groq';
+
+interface ChainStep {
+  provider: EventParseProvider;
+  status: 'success' | 'error';
+  error?: string;
+}
+
+/** Порядок попыток: primary → fallback. */
+const PROVIDER_CHAIN: readonly EventParseProvider[] = ['neuraldeep', 'groq'];
+
 /**
- * Парсит текст события через LLM (Groq).
- * Возвращает ParsedEvent или null при ошибке.
+ * Разбирает ответ модели как JSON.
+ * Снимает markdown-обёртку: JSON mode её не гарантирует, а потерять событие
+ * из-за ```json вокруг валидного объекта было бы обидно.
+ */
+function parseJsonContent(raw: string): unknown {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/```\s*$/, '')
+    .trim();
+  return JSON.parse(cleaned);
+}
+
+/**
+ * Одна попытка парсинга у конкретного провайдера.
+ * Ошибка сети/провайдера и невалидный ответ модели различаются только текстом
+ * ошибки — в обоих случаях пробуем следующего провайдера.
+ */
+async function tryProvider(
+  provider: EventParseProvider,
+  prompt: string,
+): Promise<{ parsed: ParsedEvent | null; error?: string }> {
+  try {
+    const raw =
+      provider === 'neuraldeep'
+        ? await chatNeuralDeep({ prompt, temperature: 0.1, max_tokens: 800 })
+        : await chatCompletionGptOss({ prompt });
+
+    if (!raw.trim()) {
+      return { parsed: null, error: 'empty response' };
+    }
+
+    const parsed = normalizeParsedEvent(parseJsonContent(raw));
+    return parsed
+      ? { parsed }
+      : { parsed: null, error: 'response is not a valid event' };
+  } catch (err) {
+    return { parsed: null, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * Парсит текст события через LLM.
+ *
+ * Возвращает ParsedEvent или null, если ни один провайдер не дал валидного
+ * события. null — это не «событие не распознано», а «не справились обе модели»:
+ * хендлер в этом случае просит переформулировать.
  */
 export async function parseEventFromText(
   userInput: string
 ): Promise<ParsedEvent | null> {
-  if (!GROQ_API_KEY) {
-    console.error('[EventParser] GROQ_API_KEY not configured');
-    return null;
-  }
-
   const prompt = buildEventParsePrompt(userInput);
+  const startedAt = performance.now();
+  const chain: ChainStep[] = [];
 
-  try {
-    const resp = await fetch(GROQ_API_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${GROQ_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'llama-3.3-70b-versatile',
-        messages: [
-          { role: 'system', content: prompt },
-          { role: 'user', content: userInput },
-        ],
-        temperature: 0.1,
-        response_format: { type: 'json_object' },
-      }),
-    });
+  for (const provider of PROVIDER_CHAIN) {
+    const { parsed, error } = await tryProvider(provider, prompt);
 
-    if (!resp.ok) {
-      console.error('[EventParser] Groq API error:', resp.status);
-      return null;
+    if (parsed) {
+      chain.push({ provider, status: 'success' });
+      console.log(
+        `[EventParser] provider_used: ${provider}, attempts_ms: ${Math.round(
+          performance.now() - startedAt,
+        )}, chain: ${chain.map((s) => `${s.provider}:${s.status}`).join(',')}`,
+      );
+      return parsed;
     }
 
-    const data = await resp.json();
-    const content = data.choices?.[0]?.message?.content;
-    if (!content) return null;
-
-    return normalizeParsedEvent(JSON.parse(content));
-  } catch (err) {
-    console.error('[EventParser] Parse error:', err);
-    return null;
+    chain.push({ provider, status: 'error', error });
+    console.error(`[EventParser] ${provider} failed:`, error);
   }
+
+  console.error(
+    `[EventParser] all providers failed, attempts_ms: ${Math.round(
+      performance.now() - startedAt,
+    )}, chain: ${chain.map((s) => `${s.provider}:${s.status}`).join(',')}`,
+  );
+  return null;
 }

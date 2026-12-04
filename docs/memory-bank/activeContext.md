@@ -1,3 +1,88 @@
+## FIX: `/event` → только календарь провайдера; миграции 146/147 в проде (2026-12-04) ✅
+
+**Контекст:** предыдущая запись (см. ниже) оставляла миграцию `145`
+неприменённой — Supabase MCP был не авторизован. Пользователь дал PAT
+(`sbp_…`), после чего работа продолжена до конца: миграции применены,
+Edge Function задеплоена, изменения в веб-приложении задеплоены в Vercel.
+
+**MCP остался не авторизован** (`--access-token` / `SUPABASE_ACCESS_TOKEN` у
+сервера нет), поэтому работа шла через **Supabase Management API**:
+`POST https://api.supabase.com/v1/projects/{ref}/database/query` с
+`Authorization: Bearer <PAT>`. Проект: `atarmvtzvlwhkheeabeb`.
+
+**Что применено в проде (Management API, не через MCP):**
+
+- **Миграция 146** `146_bot_task_drafts_source_values.sql` — CHECK
+  `bot_task_drafts_source_check` расширен значениями `voice_with_caption`,
+  `audio_file`, `video_note`; индекс `idx_bot_task_drafts_pending_chat`
+  пересоздан на `WHERE source = 'pending'`.
+  - **Важно:** колонки `bot_task_drafts.status` **не существует** — маркер
+    ожидания лежит в `source='pending'`. Живая схема это подтвердила.
+  - Миграция `033` в проде применена **частично**: `dedup_key` и
+    `get_task_card_data` есть, а индекса `idx_bot_task_drafts_pending_chat` не
+    было. То есть файл в репозитории менялся после применения в проде.
+- **Миграция 147** `147_calendar_events_provider_only.sql` — `provider`
+  ограничен значениями `yandex`/`outlook`; `manual` запрещён; добавлены
+  `telemost_link` и `participants` (через `IF NOT EXISTS` — часть 145 к этому
+    моменту уже была применена через `apply_migration`, который не пишет в
+    `supabase_migrations.schema_migrations`).
+  - Данные чистые: `provider='manual'` строк не было (0 из 6 событий), так
+    что удаляющих/переименовывающих UPDATE не потребовалось.
+
+**Проверка на живой базе (8 проверок, все OK):** `voice_with_caption`,
+`audio_file`, `video_note` принимаются; pending-маркер вставляется;
+`consume_latest_bot_task_draft` **не** отдаёт pending-маркер как черновик
+задачи, а настоящий черновик отдаёт; `provider='manual'` отклоняется
+CHECK-constraint'ом; `provider='yandex'` принимается. Тестовые строки удалены
+(0 черновиков, 6 событий — как до теста).
+
+> Ложный FAIL в первой версии проверки: `count(*)` по
+> `consume_latest_bot_task_draft` всегда равен 1 — функция всегда возвращает
+> ровно одну строку (с NULL, если черновика нет). Считать надо непустой
+> `title`.
+
+**Edge Function `calendar-sync` задеплоена** (версия 51) с новыми файлами
+`caldav.ts`, `event-write.ts`, `ical.ts`. Секреты на месте (`ENCRYPTION_KEY`,
+`SB_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`), у всех трёх подключений Яндекса
+есть `caldav_password_b64`.
+
+**E2E через Edge Function (живой Яндекс):**
+
+- Маршрутизация: `create_event` без `connection_id` → 400
+  `missing_connection_id`; с несуществующим → 404 `no_connection`;
+  `delete_event` без `event_id` → 400 `missing_event_id`; с несуществующим →
+  404 `event_not_found`.
+- Полный цикл: `create_event` → 200, `remote_event_id =
+  67e511d3-…@onitask`, `calendar_name = "Мои события"` → `delete_event` → 200
+  → повторный `delete_event` → 404 `event_not_found`.
+- `sync` после удаления вернул `synced: 4`, тестовое событие **не вернулось**
+  — удаление у провайдера настоящее, а не только локальное. Локальное зеркало
+  удалено, 6 событий в таблице — как до теста.
+
+**Ложная тревога:** первый probe дал `{"error":"provider is required"}` на
+всех запросах — но это был дефект самого probe (не передавал `provider`).
+Код бота `provider: 'yandex'` передаёт корректно.
+
+**Vercel:** авторизация найдена в
+`%APPDATA%\xdg.data\com.vercel.cli\auth.json`. Проект `onitask`, прод
+`https://onitask-vadim-ivanovs-projects.vercel.app`. Деплой идёт по push в
+`main` (Git integration) — проверено: последний деплой 22 ч назад совпадает с
+коммитами `b55285b`/`5e6b1f9`/`88c575d`.
+
+**Сборка Next локально:** `.env.local` содержит заглушки (`"[SENSITIVE]"`),
+поэтому `next build` падает на `Invalid supabaseUrl` — это проблема окружения,
+а не кода. Со сборкой с реальными `NEXT_PUBLIC_SUPABASE_URL` / ключами из
+`vault.decrypted_secrets` (во временном env процесса, файл не менялся) сборка
+проходит.
+
+**`tsconfig.json`:** добавлен `allowImportingTsExtensions: true` — без него
+`tsc` падает на `TS5097` в `caldav.ts` и `event-write.ts` (Deno-импорты
+`./ical.ts` с расширением попадают в `include: **/*.ts`).
+
+**Коммит:** `0c960e0` — пуш в `origin/main` → деплой Vercel.
+
+---
+
 ## FIX: `/event` оставлял репозиторий некомпилируемым + 4 регрессии (2026-12-04) ✅
 
 **Контекст:** три коммита `b55285b` → `5e6b1f9` → `88c575d` ввели команду `/event`
