@@ -18,6 +18,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockSendRichMessage = vi.hoisted(() => vi.fn<any[], any>());
 const mockSendChatAction = vi.hoisted(() => vi.fn<any[], any>());
 const mockSetMessageReaction = vi.hoisted(() => vi.fn<any[], any>());
+const mockSendMessage = vi.hoisted(() => vi.fn<any[], any>());
+const mockEditMessageText = vi.hoisted(() => vi.fn<any[], any>());
+const mockDeleteMessage = vi.hoisted(() => vi.fn<any[], any>());
 const mockParseEventFromText = vi.hoisted(() => vi.fn<any[], any>());
 const mockCreateCalendarEvent = vi.hoisted(() => vi.fn<any[], any>());
 const mockDeleteCalendarEvent = vi.hoisted(() => vi.fn<any[], any>());
@@ -66,6 +69,13 @@ vi.mock('../../lib/bot', () => ({
       : 'https://t.me/onitaskbot/onitask',
   buildInlineKeyboard: (buttons: any[]) => ({ inline_keyboard: [buttons] }),
   buildMultiRowInlineKeyboard: (rows: any[][]) => ({ inline_keyboard: rows }),
+  // confirmEventDeletion ждёт промисы: `.then(...).catch(...)` на undefined упал бы.
+  sendMessage: (token: any, params: any) =>
+    mockSendMessage(token, params) ?? Promise.resolve({}),
+  editMessageText: (token: any, params: any) =>
+    mockEditMessageText(token, params) ?? Promise.resolve({}),
+  deleteMessage: (token: any, params: any) =>
+    mockDeleteMessage(token, params) ?? Promise.resolve(true),
 }));
 
 vi.mock('../../src/lib/bot/eventParser', () => ({
@@ -96,7 +106,11 @@ vi.mock('../../src/lib/bot/pendingMode', () => ({
     mockSetPendingMode(chatId, userId, mode),
 }));
 
-import { handleEventCommand, handlePendingEvent } from '../../src/lib/bot/eventHandler';
+import {
+  handleEventCommand,
+  handlePendingEvent,
+  confirmEventDeletion,
+} from '../../src/lib/bot/eventHandler';
 import type { Message } from '../../types/telegram';
 
 const textMsg = {
@@ -141,6 +155,70 @@ function resetMocks() {
     account: 'user@example.com',
   });
 }
+
+describe('confirmEventDeletion', () => {
+  const OK = { ok: true, message: '✅ Событие удалено.' };
+  const FAIL = { ok: false, message: '⚠️ Не удалось удалить событие.' };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockDeleteMessage.mockResolvedValue(true);
+    mockEditMessageText.mockResolvedValue({});
+    mockSendMessage.mockResolvedValue({});
+  });
+
+  it('удаляет карточку события и оставляет в чате только подтверждение', async () => {
+    await confirmEventDeletion({ chatId: 42, messageId: 100, result: OK });
+
+    // Токен в тестах не задан (undefined), поэтому проверяем только параметры.
+    expect(mockDeleteMessage.mock.calls[0][1]).toEqual({
+      chat_id: 42,
+      message_id: 100,
+    });
+    expect(mockSendMessage.mock.calls[0][1]).toEqual({
+      chat_id: 42,
+      text: OK.message,
+    });
+    expect(mockEditMessageText).not.toHaveBeenCalled();
+  });
+
+  it('если удалить нельзя (сообщение старше 48 ч) — снимает кнопки и пишет подтверждение в карточку', async () => {
+    mockDeleteMessage.mockRejectedValue(new Error("message can't be deleted"));
+
+    await confirmEventDeletion({ chatId: 42, messageId: 100, result: OK });
+
+    expect(mockEditMessageText).toHaveBeenCalledTimes(1);
+    const params = mockEditMessageText.mock.calls[0][1];
+    expect(params.message_id).toBe(100);
+    expect(params.text).toBe(OK.message);
+    // Кнопку «Удалить событие» нельзя оставлять на уже удалённом событии.
+    expect(params.reply_markup).toEqual({ inline_keyboard: [] });
+    expect(mockSendMessage).not.toHaveBeenCalled();
+  });
+
+  it('если и удалить, и отредактировать не вышло — подтверждение всё равно уходит', async () => {
+    mockDeleteMessage.mockRejectedValue(new Error('x'));
+    mockEditMessageText.mockRejectedValue(new Error('y'));
+
+    await confirmEventDeletion({ chatId: 42, messageId: 100, result: OK });
+
+    expect(mockSendMessage.mock.calls[0][1]).toEqual({
+      chat_id: 42,
+      text: OK.message,
+    });
+  });
+
+  it('событие удалить не удалось — карточка с кнопками остаётся для повтора', async () => {
+    await confirmEventDeletion({ chatId: 42, messageId: 100, result: FAIL });
+
+    expect(mockDeleteMessage).not.toHaveBeenCalled();
+    expect(mockEditMessageText).not.toHaveBeenCalled();
+    expect(mockSendMessage.mock.calls[0][1]).toEqual({
+      chat_id: 42,
+      text: FAIL.message,
+    });
+  });
+});
 
 describe('handleEventCommand: календарь обязателен', () => {
   beforeEach(resetMocks);

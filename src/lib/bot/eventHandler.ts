@@ -11,6 +11,9 @@
 import type { Message } from '../../../types/telegram';
 import {
   sendRichMessage,
+  sendMessage,
+  editMessageText,
+  deleteMessage,
   sendChatAction,
   setMessageReaction,
   escapeHtml,
@@ -363,6 +366,59 @@ async function sendConfirmation(
       ],
     ]),
   });
+}
+
+/**
+ * Подтверждение удаления события.
+ *
+ * Карточка «Событие создано» с кнопками после удаления не нужна: удаляем её,
+ * чтобы в чате осталось только подтверждение. Удалить сообщение можно не
+ * всегда — Telegram не даёт удалять сообщения старше 48 часов, — поэтому
+ * запасной путь: заменить текст и снять кнопки. Если и это не вышло,
+ * подтверждение всё равно уходит отдельным сообщением: молчать после
+ * удаления события нельзя.
+ */
+export async function confirmEventDeletion(params: {
+  chatId: number;
+  messageId?: number;
+  result: { ok: boolean; message: string };
+}): Promise<void> {
+  const { chatId, messageId, result } = params;
+
+  if (result.ok && messageId) {
+    const removed = await deleteMessage(BOT_TOKEN!, {
+      chat_id: chatId,
+      message_id: messageId,
+    })
+      .then(() => true)
+      .catch((err) => {
+        console.warn('[EventHandler] deleteMessage failed:', err);
+        return false;
+      });
+
+    if (removed) {
+      await sendMessage(BOT_TOKEN!, { chat_id: chatId, text: result.message }).catch(() => {});
+      return;
+    }
+
+    const edited = await editMessageText(BOT_TOKEN!, {
+      chat_id: chatId,
+      message_id: messageId,
+      text: result.message,
+      // Явно пустая клавиатура: кнопку «Удалить событие» нельзя оставлять на
+      // уже удалённом событии.
+      reply_markup: { inline_keyboard: [] },
+    })
+      .then(() => true)
+      .catch((err) => {
+        console.warn('[EventHandler] editMessageText failed:', err);
+        return false;
+      });
+
+    if (edited) return;
+  }
+
+  await sendMessage(BOT_TOKEN!, { chat_id: chatId, text: result.message }).catch(() => {});
 }
 
 /**

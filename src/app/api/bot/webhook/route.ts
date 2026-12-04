@@ -28,7 +28,7 @@ import {
 } from '../../../../../lib/bot';
 import { handleStartCommand } from '../../../../../src/lib/bot/onboarding';
 import { handleCommand } from '../../../../../src/lib/bot/commands';
-import { deleteEvent, handlePendingEvent } from '../../../../../src/lib/bot/eventHandler';
+import { deleteEvent, handlePendingEvent, confirmEventDeletion } from '../../../../../src/lib/bot/eventHandler';
 import {
   resolveWorkspace,
   getUserAvailableWorkspaces,
@@ -1309,10 +1309,9 @@ async function handleCallbackQuery(callbackQuery: any): Promise<void> {
     await answer();
     const eventId = data.substring('event_delete:'.length);
     const result = await deleteEvent(eventId, userId, chatId);
-    await sendMessage(BOT_TOKEN, {
-      chat_id: chatId,
-      text: result.message,
-    }).catch(() => {});
+    // Карточка события удаляется вместе с кнопками — в чате остаётся только
+    // подтверждение.
+    await confirmEventDeletion({ chatId, messageId, result });
     return;
   }
 
