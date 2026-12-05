@@ -47,9 +47,22 @@
 `calendar_events` со своим `profile_id`, поэтому триггер `trg_schedule_calendar_reminder`
 планирует job, а `calendar-reminder` шлёт его владельцу строки.
 
-**Проверки:** 860/860 тестов (было 837), `npm run type-check` чистый, lint 0 ошибок
-(18 pre-existing warning'ов). Мутация-чек: отключение строки участников роняет 3 теста
-напоминания, снятие фильтра `not_found` роняет тест «не попадает в календарь».
+**Задеплоено 2026-12-05:** коммит `662ddd8` запушен в `main` (Vercel собирается по пушу);
+Edge Functions `calendar-sync` (v52) и `calendar-reminder` (v5) — ACTIVE. В проде подтверждено:
+колонки `participants` + `source_event_id`, FK `calendar_events_source_event_id_fkey` с
+`ON DELETE SET NULL` (`confdeltype='n'`), индекс `idx_calendar_events_source_event`.
+
+**Особенность репозитория:** миграции 145–150 названы числовыми префиксами и **не записаны**
+в `supabase_migrations.schema_migrations` (там 171 запись, все с 14-значными таймштампами,
+`numeric_recorded = 0`). Так сделано и до нас: 145–149 тоже применены вручную и не учтены.
+Значит, на чистой базе (новая ветка/reset) их нужно применять вручную — `db push` их не увидит.
+
+**Проверки:** 861/861 тестов, `npm run type-check` чистый, lint 0 ошибок (18 pre-existing
+warning'ов). Мутация-чек: отключение строки участников роняет 3 теста напоминания, снятие
+фильтра `not_found` роняет тест «не попадает в календарь».
+
+**Осталось:** живая проверка на реальном событии — участник с календарём, участник без
+календаря, несуществующее имя.
 
 **Требует деплоя:** Edge Functions `calendar-sync` и `calendar-reminder`; веб-приложение
 (Vercel, по push в `main`). Миграция уже в проде.
