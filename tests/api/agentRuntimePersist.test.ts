@@ -17,6 +17,8 @@ interface CallLog {
   uploads: string[];
   inserts: string[];
   removed: string[];
+  /** Байты, которые реально ушли в Storage — проверяем доставку, а не манифест. */
+  uploadedBytes: Uint8Array[];
 }
 
 /**
@@ -27,13 +29,14 @@ function makeClient(opts: { existing?: string[] } = {}): {
   client: unknown;
   log: CallLog;
 } {
-  const log: CallLog = { uploads: [], inserts: [], removed: [] };
+  const log: CallLog = { uploads: [], inserts: [], removed: [], uploadedBytes: [] };
   const stored = new Set(opts.existing ?? []);
 
   const storage = {
     from: () => ({
-      upload: async (path: string) => {
+      upload: async (path: string, bytes: Uint8Array) => {
         log.uploads.push(path);
+        log.uploadedBytes.push(bytes);
         return { error: null };
       },
       remove: async (paths: string[]) => {
@@ -134,12 +137,13 @@ describe('persistRunAttachments: дедуп по имени файла', () => {
 
   it('ошибка вставки откатывает объект из Storage', async () => {
     // Стерно-тест на откат: без remove() в Storage остаётся сирота.
-    const log: CallLog = { uploads: [], inserts: [], removed: [] };
+    const log: CallLog = { uploads: [], inserts: [], removed: [], uploadedBytes: [] };
     const client = {
       storage: {
         from: () => ({
-          upload: async (path: string) => {
+          upload: async (path: string, bytes: Uint8Array) => {
             log.uploads.push(path);
+            log.uploadedBytes.push(bytes);
             return { error: null };
           },
           remove: async (paths: string[]) => {
@@ -338,5 +342,37 @@ describe('persistRunAttachments: забор по source_path', () => {
     expect(called).toBe(false);
     expect(result.manifest).toEqual([]);
     expect(result.rejected[0].reason).toMatch(/relative workspace path/);
+  });
+});
+
+describe('persistRunAttachments: текстовый канал (content_text)', () => {
+  it('текст кладётся в Storage как UTF-8, без base64', async () => {
+    const { client, log } = makeClient();
+    const csv = 'Система;Цена\nADE Orca;100';
+
+    const result = await persistRunAttachments(client, {
+      ...baseOpts,
+      raw: [{ filename: 'compare.csv', content_text: csv }],
+    });
+
+    expect(result.failed).toEqual([]);
+    expect(result.rejected).toEqual([]);
+    expect(result.manifest[0]).toMatchObject({ filename: 'compare.csv', mime_type: 'text/csv' });
+    // Байты доехали именно как UTF-8 текст: base64-декодер тут не при чём.
+    expect(log.uploadedBytes).toHaveLength(1);
+    expect(Buffer.from(log.uploadedBytes[0]).toString('utf8')).toBe(csv);
+  });
+
+  it('текст для бинарного расширения до Storage не доходит', async () => {
+    const { client, log } = makeClient();
+
+    const result = await persistRunAttachments(client, {
+      ...baseOpts,
+      raw: [{ filename: 'report.xlsx', content_text: 'a;b' }],
+    });
+
+    expect(result.manifest).toEqual([]);
+    expect(log.uploads).toEqual([]);
+    expect(result.rejected[0].reason).toMatch(/only allowed for csv, txt, md/);
   });
 });

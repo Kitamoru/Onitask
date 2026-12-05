@@ -14,6 +14,7 @@ import {
   extensionOf,
   reviewAttachments,
   sniffMatches,
+  textToBytes,
   type RuntimeAttachmentMeta,
 } from './attachments.ts';
 
@@ -189,6 +190,9 @@ export async function persistRunAttachments(
         });
         continue;
       }
+    } else if (attachment.content_text) {
+      // Текстовый канал: байты получаем из строки, без base64.
+      bytes = textToBytes(attachment.content_text);
     } else {
       bytes = base64ToBytes(attachment.content_base64);
     }

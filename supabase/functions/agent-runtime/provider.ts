@@ -27,6 +27,10 @@ export type RunOutcome = 'review' | 'escalate' | 'handoff';
  *   · content_base64 — байты прямо в ответе. Работает, но упирается в потолок
  *     ответа (замер: 1.4…6.9 КБ против 25…71 КБ у агента с файловыми
  *     инструментами) и поэтому в промте больше не запрашивается.
+ *   · content_text — содержимое текстом, только csv/txt/md. Канал для агентов
+ *     без файловых инструментов (обычный чат-эндпоинт вроде MiniMax): настоящий
+ *     xlsx они создать не могут, а CSV отдать могут. base64 для текста втрое
+ *     дороже по токенам и портится на длинных значениях.
  *
  * storage_path (файл якобы уже в нашем бакете) удалён 2026-09-29: незащищённый
  * канал без легитимного producer'а, см. persistAttachments.ts.
@@ -34,6 +38,7 @@ export type RunOutcome = 'review' | 'escalate' | 'handoff';
 export interface AgentAttachment {
   filename: string;
   content_base64?: string;
+  content_text?: string;
   source_path?: string;
   caption?: string;
 }
@@ -165,11 +170,16 @@ const OUTCOME_ALIASES: Record<string, RunOutcome> = {
   delegated: 'handoff',
 };
 
-/** Потолок ответа модели. Байты в ответе НЕ едут: агент отдаёт путь, а файл
- * мы забираем сами, поэтому ответ — это summary + details + пути, и 8k
- * токенов заведомо хватает. Явное значение нужно, потому что дефолт
- * провайдера неизвестен, а с ним мы не можем честно считать лимиты. */
-const MAX_COMPLETION_TOKENS = 8_000;
+/**
+ * Потолок ответа модели.
+ *
+ * Раньше 8k хватало, потому что байты в ответе не ехали: агент отдавал путь,
+ * а файл мы забирали сами. С текстовым каналом CSV едет прямо в ответе, а у
+ * моделей с постоянным thinking (MiniMax-M3.1-Flash) часть бюджета съедает
+ * размышление — поэтому 16k. Явное значение нужно, потому что дефолт
+ * провайдера неизвестен, а с ним мы не можем честно считать лимиты.
+ */
+const MAX_COMPLETION_TOKENS = 16_000;
 
 const CONTRACT_EXTENSIONS =
   'png, jpg, jpeg, webp, gif, pdf, doc, docx, xls, xlsx, ppt, pptx, csv, txt, md, zip, ogg, mp3';
@@ -211,6 +221,8 @@ export function buildMessages(request: RunRequest): { role: string; content: str
     'attachments: массив объектов вида {filename, source_path, caption?}. filename обязателен, caption по желанию. Файлов нет — пустой массив [].',
     '⚠️ ВАЖНО: сначала СОЗДАЙ файл своим встроенным инструментом (write_file, run_command, generate_image), затем верни путь к нему в source_path.',
     'source_path — это путь файла в ТВОЁМ текущем workspace, ровно тот, который ты передал инструменту. Не URL, не путь в Onitask, не выдуманное имя. Байты в ответе не нужны.',
+    'Если файлового инструмента у тебя НЕТ (в запросе не переданы tools) — не вызывай write_file/run_command: таких инструментов не существует, вызов не выполнится, а прогон упадёт. Тогда отдай содержимое текстом: attachments: [{filename: "отчёт.csv", content_text: "<текст файла>"}]. content_text допустим только для csv, txt и md.',
+    'Если задача просит таблицу, презентацию или документ, а файлового инструмента нет — отдай CSV-эквивалент в content_text и прямо напиши в details, что формат заменён и почему.',
     'Формат: подходящий по контексту задачи или требуемый в ней. Если формат не указан: таблицы → xlsx, документы → docx, pdf — когда нужен фиксированный вид для печати или отправки.',
     'Подменять формат молча нельзя: сдав csv вместо запрошенного xlsx, ты сделаешь не то, и результат уйдёт в брак.',
     'Лимиты: до 5 файлов за один прогон.',
@@ -398,6 +410,28 @@ export function extractJson(content: string): unknown {
   }
 }
 
+/**
+ * Служебные маркеры провайдера в тексте ответа.
+ *
+ * MiniMax при interleaved thinking подмешивает в content маркеры вида
+ * `]<]minimax[>[` (с невидимыми символами внутри) — вперемешку с кусками
+ * tool_call. Сами по себе они не мешают JSON.parse, но ломают разбор, когда
+ * маркер попадает ВНУТРЬ контракта: остаётся слово `minimax`, и JSON
+ * становится невалидным. Поэтому режем маркер целиком, до извлечения JSON.
+ */
+export function stripProviderMarkers(text: string): string {
+  return text
+    // Полный маркер: `]<]` + невидимые символы + `minimax` + `[>[`.
+    .replace(/\]<\][\u200B-\u200D\uFEFF]*minimax\[>\[/gi, '')
+    // Невидимые символы и одиночные служебные токены.
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\]<\]/g, '')
+    .replace(/\[>\[/g, '');
+}
+
+/** Ответ выглядит как вызов инструмента, которого в запросе не было. */
+const TOOL_MARKUP_RE = /tool_call|<invoke\b|\]<\]|\[>\[/i;
+
 function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -513,6 +547,19 @@ export function collectArtifacts(record: Record<string, unknown>, nested: Record
         caption
           ? { filename, content_base64: contentBase64, caption }
           : { filename, content_base64: contentBase64 },
+      );
+      return;
+    }
+
+    // Текстовый канал: агент без файловых инструментов отдаёт содержимое
+    // текстом (только csv/txt/md — валидация в attachments.ts).
+    const contentText = asString(element.content_text);
+    if (filename && contentText) {
+      const caption = asString(element.caption);
+      attachments.push(
+        caption
+          ? { filename, content_text: contentText, caption }
+          : { filename, content_text: contentText },
       );
       return;
     }
@@ -695,30 +742,78 @@ export async function runAgent(
       total_tokens: typeof usageRaw?.total_tokens === 'number' ? usageRaw.total_tokens : null,
     };
 
-    const choices = Array.isArray(payload.choices) ? payload.choices : [];
-    const first = (choices[0] ?? null) as Record<string, unknown> | null;
-    const message = (first?.message ?? null) as Record<string, unknown> | null;
-    const content = contentToText(message?.content);
-    const providerRunId = typeof payload.id === 'string' ? payload.id : null;
-
-    if (!content) {
+    // MiniMax сообщает о логических ошибках в base_resp при HTTP 200: без этой
+    // проверки «недостаточно средств» или «неверная модель» выглядят как
+    // «Пустой ответ агента» — так и было в прогонах 2026-12-05.
+    const baseResp = asRecord(payload.base_resp);
+    const baseStatus = baseResp.status_code;
+    if (typeof baseStatus === 'number' && baseStatus !== 0) {
       return {
         ok: false,
         code: 'bad_response',
-        message: 'Пустой ответ агента.',
+        message: `Провайдер вернул ошибку ${baseStatus}: ${asString(baseResp.status_msg) ?? 'без описания'}.`,
         usage,
         rawPreview: '',
         observedKeys: topLevelKeys(payload),
       };
     }
 
-    const parsedJson = extractJson(content);
-    const result = normalizeResult(parsedJson);
-    if (!result) {
+    const choices = Array.isArray(payload.choices) ? payload.choices : [];
+    const first = (choices[0] ?? null) as Record<string, unknown> | null;
+    const message = (first?.message ?? null) as Record<string, unknown> | null;
+    const content = contentToText(message?.content);
+    const providerRunId = typeof payload.id === 'string' ? payload.id : null;
+    const finishReason = typeof first?.finish_reason === 'string' ? first.finish_reason : null;
+    const toolCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+    const reasoning =
+      typeof message?.reasoning_content === 'string' ? message.reasoning_content : '';
+
+    if (!content) {
+      // Модель без инструментов отвечает «вызовом инструмента», который никто
+      // не выполнял. Раньше это выглядело как «Пустой ответ агента», и по логам
+      // было не понять, что она пыталась сделать.
+      if (toolCalls.length > 0) {
+        const names = toolCalls
+          .map((call) => asString(asRecord(asRecord(call).function).name))
+          .filter((name): name is string => Boolean(name))
+          .slice(0, 5);
+        return {
+          ok: false,
+          code: 'bad_response',
+          message: `Модель попыталась вызвать инструменты (${names.join(', ') || 'без имени'}), но в запросе инструментов нет.`,
+          usage,
+          rawPreview: previewOf(reasoning),
+          observedKeys: topLevelKeys(payload),
+        };
+      }
       return {
         ok: false,
         code: 'bad_response',
-        message: 'Агент вернул не JSON-контракт (нужны outcome и summary).',
+        message: reasoning
+          ? 'Ответ пустой: модель вернула только размышление (reasoning_content).'
+          : 'Пустой ответ агента.',
+        usage,
+        rawPreview: previewOf(reasoning),
+        observedKeys: topLevelKeys(payload),
+      };
+    }
+
+    const cleaned = stripProviderMarkers(content);
+    const parsedJson = extractJson(cleaned);
+    const result = normalizeResult(parsedJson);
+    if (!result) {
+      let failureMessage = 'Агент вернул не JSON-контракт (нужны outcome и summary).';
+      if (TOOL_MARKUP_RE.test(cleaned)) {
+        failureMessage =
+          'Модель вернула вызов инструмента текстом (tool_call), а не результат: инструменты в запросе не передаются.';
+      } else if (finishReason === 'length') {
+        failureMessage =
+          'Ответ обрезан по лимиту токенов (finish_reason=length) — контракт не дошёл целиком.';
+      }
+      return {
+        ok: false,
+        code: 'bad_response',
+        message: failureMessage,
         usage,
         rawPreview: previewOf(content),
         observedKeys: topLevelKeys(parsedJson ?? payload),

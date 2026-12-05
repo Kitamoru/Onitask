@@ -1,10 +1,12 @@
 // Tests for agent-runtime provider contract: summary/details/attachments are separate.
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   buildMessages,
   formatHumanDetails,
   normalizeResult,
   rawPreviewOf,
+  runAgent,
+  stripProviderMarkers,
 } from '../../supabase/functions/agent-runtime/provider';
 
 const makeRequest = () => ({
@@ -329,5 +331,190 @@ describe('превью сырого ответа на успехе', () => {
   });
 });
 
+});
+
+// ============================================================================
+// Текстовый канал доставки и разбор ответа провайдера (B).
+//
+// Кейс MiniMax 2026-12-05: все 4 прогона упали в bad_response, и по логам было
+// не понять почему — «Пустой ответ агента» и «не JSON-контракт» скрывали, что
+// модель отвечала вызовом несуществующего инструмента либо только размышлением.
+// Проверяем РЕАЛЬНЫЙ вызов runAgent с подменённым fetch: утверждение на текст
+// исходника не увидело бы выключенную ветку (AGENTS.md §5).
+// ============================================================================
+
+function chatResponse(payload: unknown): Response {
+  return new Response(JSON.stringify(payload), {
+    status: 200,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('текстовый канал доставки (content_text)', () => {
+  it('csv текстом попадает в attachments, а не в claimedFiles', () => {
+    const result = normalizeResult({
+      outcome: 'review',
+      summary: 'Таблица готова',
+      details: 'Сравнение ADE Orca и GetBB',
+      attachments: [{ filename: 'compare.csv', content_text: 'Система;Цена\nADE Orca;100' }],
+    });
+
+    expect(result?.attachments).toEqual([
+      { filename: 'compare.csv', content_text: 'Система;Цена\nADE Orca;100' },
+    ]);
+    expect(result?.claimedFiles).toEqual([]);
+  });
+
+  it('промпт описывает текстовый канал и запрет вызывать несуществующие инструменты', () => {
+    const user = buildMessages(makeRequest())[1].content;
+
+    expect(user).toContain('content_text');
+    expect(user).toContain('не вызывай write_file/run_command');
+    expect(user).toContain('формат заменён');
+  });
+
+  it('маркеры провайдера вырезаются целиком, обычный текст не трогается', () => {
+    // Именно целиком: если оставить слово `minimax`, маркер внутри JSON
+    // сделает контракт невалидным.
+    expect(stripProviderMarkers(']<]\u200Bminimax[>[{"a":1}')).toBe('{"a":1}');
+    expect(stripProviderMarkers('обычный текст [1] <2>')).toBe('обычный текст [1] <2>');
+  });
+});
+
+describe('разбор ответа провайдера: причина провала названа прямо', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('tool_calls при пустом content — видно имя инструмента, а не «Пустой ответ агента»', async () => {
+    vi.stubGlobal('fetch', async () =>
+      chatResponse({
+        id: 'run-1',
+        model: 'MiniMax-M3.1-Flash',
+        usage: { prompt_tokens: 10, completion_tokens: 87 },
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              content: null,
+              tool_calls: [
+                { type: 'function', function: { name: 'run_command', arguments: '{}' } },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    const outcome = await runAgent(makeRequest(), { timeoutMs: 5_000 });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toContain('run_command');
+    expect(outcome.message).toContain('инструментов нет');
+  });
+
+  it('логическая ошибка в base_resp не выглядит как пустой ответ', async () => {
+    vi.stubGlobal('fetch', async () =>
+      chatResponse({
+        base_resp: { status_code: 1002, status_msg: 'rate limit exceeded' },
+        choices: [{ message: { content: '' } }],
+      }),
+    );
+
+    const outcome = await runAgent(makeRequest(), { timeoutMs: 5_000 });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toContain('1002');
+    expect(outcome.message).toContain('rate limit exceeded');
+  });
+
+  it('обрезанный по токенам ответ назван причиной', async () => {
+    vi.stubGlobal('fetch', async () =>
+      chatResponse({
+        choices: [
+          {
+            finish_reason: 'length',
+            message: { content: '{"outcome": "review", "summary": "начал' },
+          },
+        ],
+      }),
+    );
+
+    const outcome = await runAgent(makeRequest(), { timeoutMs: 5_000 });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toContain('finish_reason=length');
+  });
+
+  it('ответ только в reasoning_content назван прямо и виден в превью', async () => {
+    vi.stubGlobal('fetch', async () =>
+      chatResponse({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: null, reasoning_content: 'думаю над таблицей' },
+          },
+        ],
+      }),
+    );
+
+    const outcome = await runAgent(makeRequest(), { timeoutMs: 5_000 });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toContain('reasoning_content');
+    expect(outcome.rawPreview).toContain('думаю над таблицей');
+  });
+
+  it('маркеры interleaved thinking не мешают достать контракт', async () => {
+    // Маркер ВНУТРИ JSON: без stripProviderMarkers его не возьмёт ни
+    // JSON.parse, ни balancedObjects (кандидат целиком невалиден), и прогон
+    // упадёт. Тест на маркер перед JSON прошёл бы и при отключённой чистке —
+    // то есть был бы ложно-зелёным (AGENTS.md §5).
+    const contract =
+      '{"outcome":"review","summary":"Таблица готова",]<]\u200Bminimax[>["details":"Сравнение по 8 метрикам"}';
+    vi.stubGlobal('fetch', async () =>
+      chatResponse({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: `]<]\u200Bminimax[>[<tool_call> ${contract}` },
+          },
+        ],
+      }),
+    );
+
+    const outcome = await runAgent(makeRequest(), { timeoutMs: 5_000 });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.result.summary).toBe('Таблица готова');
+    expect(outcome.result.details).toContain('8 метрикам');
+  });
+
+  it('tool_call текстом без контракта — назван прямо', async () => {
+    vi.stubGlobal('fetch', async () =>
+      chatResponse({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              content:
+                ']<]\u200Bminimax[>[<tool_call> ]<]\u200Bminimax[>[<invoke name="run_command">ls</invoke>',
+            },
+          },
+        ],
+      }),
+    );
+
+    const outcome = await runAgent(makeRequest(), { timeoutMs: 5_000 });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.message).toContain('tool_call');
+  });
 });
 

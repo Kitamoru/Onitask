@@ -7,6 +7,7 @@ import {
   reviewAttachments,
   MAX_ATTACHMENTS,
   MAX_ONE_BASE64_LENGTH,
+  MAX_ONE_TEXT_LENGTH,
 } from '../../supabase/functions/agent-runtime/attachments';
 
 const bytesB64 = (bytes: number[]) =>
@@ -60,7 +61,9 @@ describe('agent-runtime attachments: каналы доставки', () => {
       { filename: 'otchet.xlsx', storage_path: 'ws-11111111-2222-3333-4444-555555555555/task-1/x' },
     ]);
     expect(review.accepted).toEqual([]);
-    expect(review.rejected[0].reason).toBe('neither source_path nor content_base64');
+    expect(review.rejected[0].reason).toBe(
+      'neither source_path, content_base64 nor content_text',
+    );
   });
 
   it('source_path принимается без байт', () => {
@@ -121,7 +124,7 @@ describe('agent-runtime attachments: отбраковка отдельного �
       { filename: 'binary.txt', content_base64: bytesB64([0x61, 0x00, 0x62]) },
     ]);
     expect(review.rejected.map((r) => r.reason)).toEqual([
-      'neither source_path nor content_base64',
+      'neither source_path, content_base64 nor content_text',
       'content does not match declared type: txt',
     ]);
   });
@@ -156,5 +159,69 @@ describe('agent-runtime attachments: отбраковка отдельного �
     ]);
     expect(review.accepted.map((a) => a.filename)).toEqual(['good.pdf']);
     expect(review.rejected).toHaveLength(1);
+  });
+});
+
+describe('agent-runtime attachments: текстовый канал (content_text)', () => {
+  // Канал для агентов без файловых инструментов (обычный чат-эндпоинт):
+  // настоящий xlsx они создать не могут, а CSV отдать текстом — могут.
+  // base64 для текста втрое дороже по токенам и портится на длинных строках.
+  it('csv/txt/md текстом принимаются без base64', () => {
+    const review = reviewAttachments([
+      { filename: 'compare.csv', content_text: 'Система;Цена\nADE Orca;100' },
+      { filename: 'notes.md', content_text: '# Заголовок' },
+    ]);
+
+    expect(review.rejected).toEqual([]);
+    expect(review.accepted).toEqual([
+      { filename: 'compare.csv', content_text: 'Система;Цена\nADE Orca;100' },
+      { filename: 'notes.md', content_text: '# Заголовок' },
+    ]);
+  });
+
+  it('текст для бинарного типа отклоняется с понятной причиной', () => {
+    // «Текстовый xlsx» — это битый файл с доверенным именем: xlsx текстом не
+    // бывает, поэтому отказ, а не молчаливая запись в манифест.
+    const review = reviewAttachments([{ filename: 'report.xlsx', content_text: 'a;b' }]);
+
+    expect(review.accepted).toEqual([]);
+    expect(review.rejected[0].reason).toBe(
+      'content_text is only allowed for csv, txt, md (got xlsx)',
+    );
+  });
+
+  it('NUL в тексте отклоняется той же проверкой, что и base64', () => {
+    const review = reviewAttachments([{ filename: 'x.csv', content_text: 'a\u0000b' }]);
+
+    expect(review.accepted).toEqual([]);
+    expect(review.rejected[0].reason).toBe('content does not match declared type: csv');
+  });
+
+  it('пустой content_text не считается файлом', () => {
+    const review = reviewAttachments([{ filename: 'x.csv', content_text: '   ' }]);
+
+    expect(review.accepted).toEqual([]);
+    expect(review.rejected[0].reason).toBe(
+      'neither source_path, content_base64 nor content_text',
+    );
+  });
+
+  it('текст длиннее потолка отклоняется', () => {
+    const review = reviewAttachments([
+      { filename: 'big.csv', content_text: 'a'.repeat(MAX_ONE_TEXT_LENGTH + 1) },
+    ]);
+
+    expect(review.accepted).toEqual([]);
+    expect(review.rejected[0].reason).toMatch(/too large/);
+  });
+
+  it('source_path по-прежнему важнее текста', () => {
+    const review = reviewAttachments([
+      { filename: 'report.xlsx', source_path: 'out/report.xlsx', content_text: 'a;b' },
+    ]);
+
+    expect(review.accepted).toEqual([
+      { filename: 'report.xlsx', source_path: 'out/report.xlsx' },
+    ]);
   });
 });

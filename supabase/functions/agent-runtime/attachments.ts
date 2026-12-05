@@ -18,6 +18,11 @@ export interface RuntimeAttachmentInput {
   filename: string;
   /** Фолбэк: байты пришли прямо в ответе агента. */
   content_base64?: string;
+  /**
+   * Текстовое содержимое файла (только csv/txt/md). Канал для агентов без
+   * файловых инструментов: файл они создать не могут, а текст — запросто.
+   */
+  content_text?: string;
   /** Путь файла в workspace агента: забираем сами с хоста коннектора. */
   source_path?: string;
   caption?: string;
@@ -46,6 +51,21 @@ export const MAX_TOTAL_BASE64_LENGTH = 3 * 1024 * 1024; // 3MB base64 сумма
 export const MAX_FILENAME_LENGTH = 120;
 /** Разумный потолок длины source_path — защита от абсурдно длинной строки. */
 export const MAX_SOURCE_PATH_LENGTH = 512;
+
+/**
+ * Текстовый канал: потолок в символах (дешёвая проверка до кодирования) и в
+ * байтах (лимит бакета task-attachments), плюс суммарный потолок на пачку.
+ */
+export const MAX_ONE_TEXT_LENGTH = 1024 * 1024;
+export const MAX_ONE_TEXT_BYTES = 2 * 1024 * 1024;
+export const MAX_TOTAL_TEXT_BYTES = 3 * 1024 * 1024;
+
+/**
+ * Расширения, для которых текст — валидное содержимое файла. xlsx/docx/pdf
+ * текстом не бывают: это контейнеры, и «текстовый xlsx» означал бы битый файл
+ * с доверенным именем.
+ */
+export const TEXT_EXTENSIONS = new Set(['csv', 'txt', 'md']);
 
 export const ALLOWED_EXTENSIONS = new Set([
   'png', 'jpg', 'jpeg', 'webp', 'gif',
@@ -102,6 +122,11 @@ export function base64ToBytes(contentBase64: string): Uint8Array {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   return bytes;
+}
+
+/** UTF-8 байты текстового файла: content_text не проходит через base64. */
+export function textToBytes(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
 }
 
 /**
@@ -195,6 +220,7 @@ export function reviewAttachments(raw: unknown): RuntimeAttachmentReview {
   }
 
   let totalBase64 = 0;
+  let totalTextBytes = 0;
 
   raw.forEach((item, index) => {
     const label = `#${index + 1}`;
@@ -207,6 +233,7 @@ export function reviewAttachments(raw: unknown): RuntimeAttachmentReview {
     const rawName = String(record.filename ?? '').trim();
     const filename = sanitizeFilename(rawName);
     const contentBase64 = String(record.content_base64 ?? '').trim();
+    const contentText = String(record.content_text ?? '');
     const sourcePath = String(record.source_path ?? '').trim();
 
     if (accepted.length >= MAX_ATTACHMENTS) {
@@ -250,42 +277,91 @@ export function reviewAttachments(raw: unknown): RuntimeAttachmentReview {
       return;
     }
 
-    if (!contentBase64) {
-      rejected.push({ filename, reason: 'neither source_path nor content_base64' });
-      return;
-    }
-    if (contentBase64.length > MAX_ONE_BASE64_LENGTH) {
-      rejected.push({ filename, reason: 'file too large (base64 > 2MB)' });
-      return;
-    }
-    if (totalBase64 + contentBase64.length > MAX_TOTAL_BASE64_LENGTH) {
-      rejected.push({ filename, reason: 'total attachments size exceeds 3MB (base64)' });
+    // Канал base64: байты прямо в ответе (агент без файловых инструментов, но
+    // с готовым бинарником). Текстовый канал — ниже, он для csv/txt/md.
+    if (contentBase64) {
+      if (contentBase64.length > MAX_ONE_BASE64_LENGTH) {
+        rejected.push({ filename, reason: 'file too large (base64 > 2MB)' });
+        return;
+      }
+      if (totalBase64 + contentBase64.length > MAX_TOTAL_BASE64_LENGTH) {
+        rejected.push({ filename, reason: 'total attachments size exceeds 3MB (base64)' });
+        return;
+      }
+
+      let bytes: Uint8Array;
+      try {
+        bytes = base64ToBytes(contentBase64);
+      } catch {
+        rejected.push({ filename, reason: 'invalid base64' });
+        return;
+      }
+      if (bytes.length === 0) {
+        rejected.push({ filename, reason: 'decoded file is empty' });
+        return;
+      }
+      if (!sniffMatches(mime, bytes)) {
+        rejected.push({ filename, reason: `content does not match declared type: ${ext}` });
+        return;
+      }
+
+      totalBase64 += contentBase64.length;
+      const caption = record.caption ? String(record.caption).slice(0, 1024) : undefined;
+      accepted.push(
+        caption
+          ? { filename, content_base64: contentBase64, caption }
+          : { filename, content_base64: contentBase64 },
+      );
       return;
     }
 
-    let bytes: Uint8Array;
-    try {
-      bytes = base64ToBytes(contentBase64);
-    } catch {
-      rejected.push({ filename, reason: 'invalid base64' });
-      return;
-    }
-    if (bytes.length === 0) {
-      rejected.push({ filename, reason: 'decoded file is empty' });
-      return;
-    }
-    if (!sniffMatches(mime, bytes)) {
-      rejected.push({ filename, reason: `content does not match declared type: ${ext}` });
+    // Канал content_text: содержимое текстом, без base64. Нужен агентам, у
+    // которых нет файловых инструментов (обычный чат-эндпоинт): файл они
+    // создать не могут, а CSV/текст — запросто. base64 для текста был бы и
+    // втрое дороже по токенам (раздувание + плохая токенизация), и ненадёжен:
+    // модель портит длинный base64, и файл приезжает битым.
+    if (contentText.trim()) {
+      if (!TEXT_EXTENSIONS.has(ext)) {
+        rejected.push({
+          filename,
+          reason: `content_text is only allowed for csv, txt, md (got ${ext})`,
+        });
+        return;
+      }
+      if (contentText.length > MAX_ONE_TEXT_LENGTH) {
+        rejected.push({ filename, reason: 'file too large (text > 1MB)' });
+        return;
+      }
+      const textBytes = textToBytes(contentText);
+      if (textBytes.length > MAX_ONE_TEXT_BYTES) {
+        rejected.push({ filename, reason: 'file too large (text > 2MB)' });
+        return;
+      }
+      if (totalTextBytes + textBytes.length > MAX_TOTAL_TEXT_BYTES) {
+        rejected.push({ filename, reason: 'total attachments size exceeds 3MB (text)' });
+        return;
+      }
+      // Та же проверка, что у base64: NUL в текстовом файле означает, что это
+      // не текст, и под именем .csv приехал бы бинарник.
+      if (!sniffMatches(mime, textBytes)) {
+        rejected.push({ filename, reason: `content does not match declared type: ${ext}` });
+        return;
+      }
+
+      totalTextBytes += textBytes.length;
+      const caption = record.caption ? String(record.caption).slice(0, 1024) : undefined;
+      accepted.push(
+        caption
+          ? { filename, content_text: contentText, caption }
+          : { filename, content_text: contentText },
+      );
       return;
     }
 
-    totalBase64 += contentBase64.length;
-    const caption = record.caption ? String(record.caption).slice(0, 1024) : undefined;
-    accepted.push(
-      caption
-        ? { filename, content_base64: contentBase64, caption }
-        : { filename, content_base64: contentBase64 },
-    );
+    rejected.push({
+      filename,
+      reason: 'neither source_path, content_base64 nor content_text',
+    });
   });
 
   return { accepted, rejected };

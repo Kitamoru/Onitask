@@ -18,6 +18,7 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { runAgent, type RunRequest } from './provider.ts';
 import { persistRunAttachments } from './persistAttachments.ts';
+import { buildDeliveryNote, withDeliveryNote } from './deliveryNote.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -419,6 +420,17 @@ async function handleJob(
     // ленту задачи ради того, что уже видно в agent_runs.
     const claimed = outcome.result.claimedFiles;
 
+    // Файл просили, а он не доехал → причина уходит в комментарий задачи, а не
+    // только в agent_runs: до сих пор потеря была видна лишь в метаданных
+    // прогона, которые никто не читает (deliveryNote.ts).
+    const deliveryNote = buildDeliveryNote({
+      manifestCount: files.manifest.length,
+      claimed,
+      rejected: files.rejected,
+      failed: files.failed,
+    });
+    const details = withDeliveryNote(outcome.result.details, deliveryNote);
+
     const { data: terminalData, error: terminalError } = await supabase.rpc('ops_terminal', {
       p_execution_id: leaseJob.execution_id,
       p_runtime_id: runtimeId,
@@ -428,9 +440,7 @@ async function handleJob(
       p_summary: outcome.result.summary,
       p_metadata: {
         ...outcome.result.metadata,
-        ...(outcome.result.details
-          ? { details: outcome.result.details }
-          : {}),
+        ...(details ? { details } : {}),
         ...(outcome.result.recommendation
           ? { recommendation: outcome.result.recommendation }
           : {}),
