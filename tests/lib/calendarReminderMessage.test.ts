@@ -9,7 +9,11 @@
 //   4. Длинное описание обрезается: sendTelegramMessage не режет текст, а
 //      Telegram отклоняет сообщения длиннее 4096 символов.
 
-import { describe, it, expect } from 'vitest';
+// Зону рантайма закрепить нельзя: присваивание `process.env.TZ` внутри воркера
+// vitest не меняет зону V8 (проверено пробой). Поэтому проверка времени ниже
+// смотрит на аргумент форматирования, а не только на готовую строку.
+
+import { describe, it, expect, vi } from 'vitest';
 import {
   buildReminderMessage,
   escapeHtml,
@@ -32,6 +36,27 @@ describe('escapeHtml', () => {
   it('& заменяется первым: &lt; не превращается в &amp;lt;', () => {
     expect(escapeHtml('<')).toBe('&lt;');
     expect(escapeHtml('&lt;')).toBe('&amp;lt;');
+  });
+});
+
+describe('время напоминания — московское', () => {
+  it('форматируется с явной зоной Europe/Moscow', () => {
+    // На московской машине сломанный код тоже отдал бы 18:00, поэтому ловим
+    // по аргументу вызова: зона обязана быть передана явно.
+    const spy = vi.spyOn(Date.prototype, 'toLocaleTimeString');
+
+    buildReminderMessage(event);
+
+    const options = spy.mock.calls[0][1] as Intl.DateTimeFormatOptions;
+    expect(options.timeZone).toBe('Europe/Moscow');
+    spy.mockRestore();
+  });
+
+  it('показывает московское время: 15:00 UTC = 18:00 МСК', () => {
+    const text = buildReminderMessage(event);
+
+    expect(text).toContain('18:00');
+    expect(text).not.toContain('15:00');
   });
 });
 

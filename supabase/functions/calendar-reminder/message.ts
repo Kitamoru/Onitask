@@ -36,10 +36,24 @@ export function escapeHtml(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+/**
+ * Часовой пояс пользователя. Решение владельца: все пользователи в Москве,
+ * смещение фиксированное — UTC+03:00 (перехода на летнее время нет с 2014
+ * года, поэтому зона и смещение совпадают для любых дат).
+ *
+ * Без явной зоны `toLocaleTimeString` брал зону рантайма (UTC на Edge
+ * Functions), и напоминание о событии на 18:00 МСК писало «Начало: 15:00» —
+ * цифру, которая выглядит правдоподобно, но на три часа раньше реального
+ * начала. Само напоминание при этом приходило вовремя: в тексте врало только
+ * время.
+ */
+export const REMINDER_TIME_ZONE = 'Europe/Moscow';
+
 function formatTime(isoString: string): string {
   return new Date(isoString).toLocaleTimeString('ru-RU', {
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: REMINDER_TIME_ZONE,
   });
 }
 

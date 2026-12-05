@@ -13,6 +13,10 @@
 // Моки: eventHandler создаёт Supabase-клиент на уровне модуля, поэтому без
 // мока '@supabase/supabase-js' импорт падает.
 
+// Зону рантайма закрепить нельзя: присваивание `process.env.TZ` внутри воркера
+// vitest не меняет зону V8 (проверено пробой). Поэтому проверка времени в
+// карточке смотрит на аргумент форматирования, а не только на готовую строку.
+
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockSendRichMessage = vi.hoisted(() => vi.fn<any[], any>());
@@ -80,6 +84,9 @@ vi.mock('../../lib/bot', () => ({
 
 vi.mock('../../src/lib/bot/eventParser', () => ({
   parseEventFromText: (input: any) => mockParseEventFromText(input),
+  // Константа зоны приходит из того же модуля — без неё карточка форматировала
+  // бы время с timeZone: undefined, то есть в зоне рантайма.
+  USER_TIME_ZONE: 'Europe/Moscow',
 }));
 
 vi.mock('../../src/lib/bot/telemost', () => ({
@@ -351,6 +358,24 @@ describe('handleEventCommand: календарь обязателен', () => {
     // setMessageReaction(token, chat_id, message_id, reaction) — эмодзи 4-й.
     const reactions = mockSetMessageReaction.mock.calls.map((c) => c[3]);
     expect(reactions).toContain('✅');
+  });
+
+  it('время в карточке форматируется с явной зоной Europe/Moscow', async () => {
+    // На московской машине сломанный код тоже показал бы 18:00, поэтому ловим
+    // по аргументу вызова: зона обязана быть передана явно.
+    const spy = vi.spyOn(Date.prototype, 'toLocaleString');
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    const options = spy.mock.calls[0][1] as Intl.DateTimeFormatOptions;
+    expect(options.timeZone).toBe('Europe/Moscow');
+    spy.mockRestore();
+  });
+
+  it('в карточке время московское: 15:00 UTC = 18:00 МСК', async () => {
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(lastHtml()).toContain('18:00');
   });
 });
 

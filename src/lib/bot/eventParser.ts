@@ -31,22 +31,61 @@ const DEFAULT_REMINDER_MINUTES = 15;
 const DEFAULT_DURATION_MS = 60 * 60 * 1000;
 
 /**
+ * Часовой пояс пользователя. Решение владельца: все пользователи в Москве,
+ * поэтому смещение фиксированное — UTC+03:00. В Москве нет перехода на летнее
+ * время с 2014 года, так что зона и фиксированное смещение совпадают.
+ */
+export const USER_TIME_ZONE = 'Europe/Moscow';
+const MSK_OFFSET = '+03:00';
+const MSK_OFFSET_MS = 3 * 60 * 60 * 1000;
+
+/** Строка уже содержит смещение (`Z`, `+03:00`, `-0500`) — значит, это инстант. */
+const HAS_OFFSET = /(?:Z|[+-]\d{2}:?\d{2})$/i;
+
+/**
+ * Время от модели → инстант.
+ *
+ * Модель отдаёт «наивное» время (`2026-12-05T15:00:00`): формат в промпте
+ * описан как `YYYY-MM-DDTHH:mm:ss`, без смещения. `Date.parse` на такой строке
+ * берёт локальную зону рантайма, а на Vercel это UTC — из-за чего «в 3 часа
+ * дня» превращалось в 15:00 UTC, то есть в 18:00 по Москве: событие вставало
+ * на три часа позже, и напоминание приходило в 17:45 вместо 14:45.
+ *
+ * Строку без смещения считаем московской. Смещение в строке не трогаем —
+ * это уже готовый инстант, и сдвигать его второй раз нельзя.
+ */
+export function toInstantMs(raw: string): number {
+  const value = raw.trim().replace(' ', 'T');
+  if (HAS_OFFSET.test(value)) return Date.parse(value);
+  // Дата без времени — полночь по Москве, а не по UTC.
+  const withTime = value.includes('T') ? value : `${value}T00:00:00`;
+  return Date.parse(`${withTime}${MSK_OFFSET}`);
+}
+
+/** Текущее время в Москве строкой ISO со смещением — для промпта. */
+function moscowNowIso(now: Date = new Date()): string {
+  return new Date(now.getTime() + MSK_OFFSET_MS).toISOString().replace('Z', MSK_OFFSET);
+}
+
+/**
  * Системный промт для парсинга события.
  * Убирает речевые заполнители, извлекает дату/времени/участников/напоминание/телемост.
  */
 function buildEventParsePrompt(userInput: string): string {
+  const moscowNow = moscowNowIso();
   return `
 <role>
 Ты — ассистент onitask. Преобразуй ввод пользователя в структурированное событие календаря.
 Отвечай ТОЛЬКО valid JSON без markdown, без пояснений.
-Today: ${new Date().toISOString().split('T')[0]}.
-Current time: ${new Date().toISOString()}.
+Today: ${moscowNow.split('T')[0]}.
+Current time: ${moscowNow}.
+Часовой пояс пользователя: ${USER_TIME_ZONE} (UTC${MSK_OFFSET}). Все времена, которые называет пользователь, — московские.
 </role>
 
 <instructions>
 1. title: краткое название события в именительном или nominative forme (например, «Встреча с Иваном», «Звонок с клиентом»).
-2. start_at: ISO 8601 дата и время начала (YYYY-MM-DDTHH:mm:ss). Если указано только «завтра» без времени — Assume 09:00. Если указано время без даты — сегодня.
-3. end_at: ISO 8601 дата и время окончания. По умолчанию = start_at + 1 час, если не указано иное.
+2. start_at: ISO 8601 дата и время начала со смещением ${MSK_OFFSET} (YYYY-MM-DDTHH:mm:ss${MSK_OFFSET}). Если указано только «завтра» без времени — Assume 09:00. Если указано время без даты — сегодня.
+3. end_at: ISO 8601 дата и время окончания со смещением ${MSK_OFFSET}. По умолчанию = start_at + 1 час, если не указано иное.
 4. reminder_minutes_before: извлеки из слов «за X минут», «за X часов», «за день», «напомни». Допустимые значения: 5, 10, 15, 30, 60, 1440. Если напоминание не названо — 15. Если пользователь ЯВНО сказал «без напоминания» / «не напоминай» — 0 (ноль, не null!).
 5. participants: извлеки упомянутых людей (имена, @username, email). Если не указаны — пустой массив [].
 6. create_telemost: true если в тексте есть слова «телемост», «созвон», «видеоконференция», «звонок», «видеозвонок», «online-встреча». Иначе false.
@@ -96,11 +135,11 @@ export function normalizeParsedEvent(raw: unknown): ParsedEvent | null {
   const endRaw = typeof r.end_at === 'string' ? r.end_at : '';
   if (!title || !startRaw || !endRaw) return null;
 
-  const startMs = Date.parse(startRaw);
+  const startMs = toInstantMs(startRaw);
   if (!Number.isFinite(startMs)) return null;
 
   // Конец позже начала: иначе INSERT упадёт на триггере БД.
-  let endMs = Date.parse(endRaw);
+  let endMs = toInstantMs(endRaw);
   if (!Number.isFinite(endMs) || endMs <= startMs) {
     endMs = startMs + DEFAULT_DURATION_MS;
   }

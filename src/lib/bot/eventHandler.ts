@@ -21,7 +21,7 @@ import {
   buildInlineKeyboard,
   buildMultiRowInlineKeyboard,
 } from '../../../lib/bot';
-import { parseEventFromText, type ParsedEvent } from './eventParser';
+import { parseEventFromText, USER_TIME_ZONE, type ParsedEvent } from './eventParser';
 import { generateTelemostLink } from './telemost';
 import { resolveProfileId } from './workspaceResolver';
 import {
@@ -335,15 +335,20 @@ async function sendConfirmation(
 ): Promise<void> {
   const chatId = msg.chat.id;
 
+  // Время — московское: без явной зоны `toLocaleString` берёт зону рантайма
+  // (UTC на Vercel), и карточка показывала бы на три часа меньше, чем событие
+  // стоит в календаре.
   const startFormatted = new Date(parsed.start_at).toLocaleString('ru-RU', {
     day: 'numeric',
     month: 'long',
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: USER_TIME_ZONE,
   });
   const endFormatted = new Date(parsed.end_at).toLocaleTimeString('ru-RU', {
     hour: '2-digit',
     minute: '2-digit',
+    timeZone: USER_TIME_ZONE,
   });
 
   const reminderText =
