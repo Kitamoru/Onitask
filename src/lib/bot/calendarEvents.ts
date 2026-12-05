@@ -136,3 +136,75 @@ export async function deleteCalendarEvent(params: {
 
   return { ok: true };
 }
+
+/**
+ * Удаляет событие создателя вместе с копиями у участников.
+ *
+ * Копии лежат в чужих календарях, поэтому удалить их через `delete_event`
+ * нельзя: тот требует, чтобы подключение принадлежало вызывающему. Каскад
+ * делает Edge Function по связи `source_event_id`, а владение проверяет по
+ * исходному событию — чужое событие так удалить нельзя.
+ */
+export async function deleteCalendarEventCascade(params: {
+  profileId: string;
+  eventId: string;
+}): Promise<DeleteEventResult> {
+  const { data, status } = await callCalendarSync('delete_event_cascade', {
+    profile_id: params.profileId,
+    provider: 'yandex',
+    event_id: params.eventId,
+  });
+
+  if (status >= 400 || !data?.ok) {
+    return {
+      ok: false,
+      error: String(data?.error ?? 'calendar_event_delete_failed'),
+      hint: data?.hint ? String(data.hint) : undefined,
+    };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Отображаемое имя профиля — для текста «X добавил вас в событие».
+ *
+ * При ошибке возвращаем «Коллега»: уведомление участнику важнее точного имени,
+ * а без имени оно было бы безличным.
+ */
+export async function getProfileDisplayName(profileId: string): Promise<string> {
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('display_name')
+    .eq('id', profileId)
+    .maybeSingle();
+
+  if (error || !data) return 'Коллега';
+
+  const name = (data as { display_name: string | null }).display_name?.trim();
+  return name || 'Коллега';
+}
+
+/**
+ * Помечает созданное событие как копию исходного.
+ *
+ * Вызывается сразу после создания копии в календаре участника. Ошибка здесь
+ * опаснее обычной: событие у участника уже создано, а без связи его нельзя
+ * будет удалить вместе с исходником — оно останется в его календаре навсегда.
+ * Поэтому результат возвращается, а не глотается.
+ */
+export async function linkEventCopy(params: {
+  copyEventId: string;
+  sourceEventId: string;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { error } = await supabase
+    .from('calendar_events')
+    .update({ source_event_id: params.sourceEventId })
+    .eq('id', params.copyEventId);
+
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+
+  return { ok: true };
+}

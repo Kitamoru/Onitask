@@ -12,6 +12,10 @@
 
 import { chatCompletion as chatNeuralDeep } from '../ai/neuralDeepHub';
 import { chatCompletionGptOss } from '../ai/groq';
+import {
+  buildRosterPromptBlock,
+  type EventRoster,
+} from './eventParticipants';
 
 export interface ParsedEvent {
   title: string;
@@ -71,8 +75,9 @@ function moscowNowIso(now: Date = new Date()): string {
  * Системный промт для парсинга события.
  * Убирает речевые заполнители, извлекает дату/времени/участников/напоминание/телемост.
  */
-function buildEventParsePrompt(userInput: string): string {
+function buildEventParsePrompt(userInput: string, roster: EventRoster): string {
   const moscowNow = moscowNowIso();
+  const rosterBlock = buildRosterPromptBlock(roster);
   return `
 <role>
 Ты — ассистент onitask. Преобразуй ввод пользователя в структурированное событие календаря.
@@ -82,12 +87,13 @@ Current time: ${moscowNow}.
 Часовой пояс пользователя: ${USER_TIME_ZONE} (UTC${MSK_OFFSET}). Все времена, которые называет пользователь, — московские.
 </role>
 
+${rosterBlock ? `<context>\n${rosterBlock}\n</context>\n` : ''}
 <instructions>
 1. title: краткое название события в именительном или nominative forme (например, «Встреча с Иваном», «Звонок с клиентом»).
 2. start_at: ISO 8601 дата и время начала со смещением ${MSK_OFFSET} (YYYY-MM-DDTHH:mm:ss${MSK_OFFSET}). Если указано только «завтра» без времени — Assume 09:00. Если указано время без даты — сегодня.
 3. end_at: ISO 8601 дата и время окончания со смещением ${MSK_OFFSET}. По умолчанию = start_at + 1 час, если не указано иное.
 4. reminder_minutes_before: извлеки из слов «за X минут», «за X часов», «за день», «напомни». Допустимые значения: 5, 10, 15, 30, 60, 1440. Если напоминание не названо — 15. Если пользователь ЯВНО сказал «без напоминания» / «не напоминай» — 0 (ноль, не null!).
-5. participants: извлеки упомянутых людей (имена, @username, email). Если не указаны — пустой массив [].
+5. participants: извлеки упомянутых людей. Если человек есть в списке УЧАСТНИКИ — верни его display_name ТОЧНО как в списке, даже если пользователь назвал его иначе («Булат» → "truebulat"). Если человека в списке нет — верни имя так, как услышал. Если никто не упомянут — пустой массив [].
 6. create_telemost: true если в тексте есть слова «телемост», «созвон», «видеоконференция», «звонок», «видеозвонок», «online-встреча». Иначе false.
 7. description: краткое описание события или null.
 
@@ -233,14 +239,19 @@ async function tryProvider(
 /**
  * Парсит текст события через LLM.
  *
+ * `roster` — список людей из досок пользователя и описания этих досок. Без
+ * него промпт остаётся прежним: модель вернёт имена как услышала, и они
+ * честно попадут в «участник не найден».
+ *
  * Возвращает ParsedEvent или null, если ни один провайдер не дал валидного
  * события. null — это не «событие не распознано», а «не справились обе модели»:
  * хендлер в этом случае просит переформулировать.
  */
 export async function parseEventFromText(
-  userInput: string
+  userInput: string,
+  roster: EventRoster = { people: [], contexts: [] },
 ): Promise<ParsedEvent | null> {
-  const prompt = buildEventParsePrompt(userInput);
+  const prompt = buildEventParsePrompt(userInput, roster);
   const startedAt = performance.now();
   const chain: ChainStep[] = [];
 

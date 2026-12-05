@@ -22,12 +22,20 @@ import {
   buildMultiRowInlineKeyboard,
 } from '../../../lib/bot';
 import { parseEventFromText, USER_TIME_ZONE, type ParsedEvent } from './eventParser';
+import { loadEventRoster } from './eventRoster';
+import {
+  resolveParticipants,
+  type EventRoster,
+  type ParticipantOutcome,
+} from './eventParticipants';
 import { generateTelemostLink } from './telemost';
 import { resolveProfileId } from './workspaceResolver';
 import {
   createCalendarEvent,
-  deleteCalendarEvent,
+  deleteCalendarEventCascade,
   findActiveCalendarConnection,
+  getProfileDisplayName,
+  linkEventCopy,
 } from './calendarEvents';
 import { transcribeTelegramVoice } from './voiceTranscribe';
 import { setPendingMode } from './pendingMode';
@@ -173,10 +181,14 @@ export async function handlePendingEvent(msg: Message): Promise<void> {
 }
 
 /**
- * Общее для обоих входов: профиль пользователя и его календарь.
+ * Общее для обоих входов: профиль пользователя, его календарь и список людей.
  *
  * Календарь проверяется ДО разбора текста: без подключения событие создавать
  * некуда, и парсить текст впустую незачем.
+ *
+ * Список людей и описания досок грузятся здесь же: без них модель не знает,
+ * кто есть кто, и вернёт «Булат» вместо `truebulat` — а сервер сверяет имена
+ * точно и такого участника не найдёт.
  */
 async function prepareEventContext(
   msg: Message
@@ -184,6 +196,8 @@ async function prepareEventContext(
   | {
       profileId: string;
       connection: { id: string; provider: string; account: string };
+      roster: EventRoster;
+      creatorName: string;
     }
   | null
 > {
@@ -219,11 +233,20 @@ async function prepareEventContext(
     return null;
   }
 
-  return { profileId, connection };
+  const [roster, creatorName] = await Promise.all([
+    loadEventRoster(profileId),
+    getProfileDisplayName(profileId),
+  ]);
+
+  return { profileId, connection, roster, creatorName };
 }
 
 /**
  * Разбирает текст и записывает событие в календарь.
+ *
+ * Событие создаётся ВСЕГДА, если оно распознано, — независимо от того, удалось
+ * ли добавить участников. Участники добавляются после, и каждый исход
+ * попадает в карточку: добавлен / нет календаря / не найден / ошибка записи.
  */
 async function submitEvent(
   msg: Message,
@@ -231,12 +254,14 @@ async function submitEvent(
   context: {
     profileId: string;
     connection: { id: string; provider: string; account: string };
+    roster: EventRoster;
+    creatorName: string;
   }
 ): Promise<void> {
   const chatId = msg.chat.id;
   const messageId = msg.message_id;
 
-  const parsed = await parseEventFromText(text);
+  const parsed = await parseEventFromText(text, context.roster);
   if (!parsed) {
     await sendRichMessage(BOT_TOKEN!, {
       chat_id: chatId,
@@ -254,6 +279,24 @@ async function submitEvent(
 
   const description = buildDescription(parsed, telemostLink);
 
+  const outcomes = resolveParticipants(
+    context.roster,
+    parsed.participants.map((p) => p.name),
+  );
+
+  // В календарь и в напоминание попадают только те, кого сервер опознал как
+  // коллегу, плюс сам создатель. Нераспознанные имена не сохраняются нигде
+  // (решение владельца): о них честно сказано в карточке, а выдумывать
+  // участника нельзя.
+  //
+  // Создатель в списке обязателен: без него участник получает напоминание
+  // «Участники: truebulat» и не знает, кто его позвал. Копия получает тот же
+  // список, поэтому каждый видит всю встречу целиком.
+  const participants = [
+    { name: context.creatorName },
+    ...outcomes.filter((o) => o.kind !== 'not_found').map((o) => ({ name: o.name })),
+  ];
+
   const result = await createCalendarEvent({
     profileId: context.profileId,
     connectionId: context.connection.id,
@@ -263,7 +306,7 @@ async function submitEvent(
       start_at: parsed.start_at,
       end_at: parsed.end_at,
       reminder_minutes_before: parsed.reminder_minutes_before,
-      participants: parsed.participants,
+      participants,
       telemost_link: telemostLink,
     },
   });
@@ -281,15 +324,135 @@ async function submitEvent(
     return;
   }
 
-  await sendConfirmation(msg, parsed, result.event_id, telemostLink);
+  const reports = await addParticipantsToEvent({
+    sourceEventId: result.event_id,
+    parsed,
+    description,
+    telemostLink,
+    participants,
+    outcomes,
+    creatorName: context.creatorName,
+  });
+
+  await sendConfirmation(msg, parsed, result.event_id, telemostLink, reports);
   await setMessageReaction(BOT_TOKEN!, chatId, messageId, '✅').catch(() => {});
+}
+
+/**
+ * Что произошло с каждым упомянутым человеком — ровно то, что покажет карточка.
+ */
+type ParticipantReport =
+  | { kind: 'added'; name: string; notified: boolean }
+  | { kind: 'failed'; name: string; reason: string }
+  | { kind: 'no_calendar'; name: string }
+  | { kind: 'not_found'; name: string };
+
+/**
+ * Создаёт копию события в календаре каждого участника и уведомляет его.
+ *
+ * Копия — полноценное событие в календаре участника, поэтому напоминание
+ * придёт ему само: триггер планирует job по каждой строке calendar_events.
+ *
+ * Ошибка одного участника не останавливает остальных: иначе один сбойный
+ * календарь лишал бы создателя события целиком.
+ */
+async function addParticipantsToEvent(params: {
+  sourceEventId: string;
+  parsed: ParsedEvent;
+  description: string | null;
+  telemostLink: string | null;
+  participants: Array<{ name: string }>;
+  outcomes: ParticipantOutcome[];
+  creatorName: string;
+}): Promise<ParticipantReport[]> {
+  const {
+    sourceEventId,
+    parsed,
+    description,
+    telemostLink,
+    participants,
+    outcomes,
+    creatorName,
+  } = params;
+
+  const reports: ParticipantReport[] = [];
+
+  for (const outcome of outcomes) {
+    if (outcome.kind === 'not_found') {
+      reports.push({ kind: 'not_found', name: outcome.name });
+      continue;
+    }
+    if (outcome.kind === 'no_calendar') {
+      reports.push({ kind: 'no_calendar', name: outcome.name });
+      continue;
+    }
+
+    const person = outcome.person;
+
+    const copy = await createCalendarEvent({
+      profileId: person.profileId,
+      connectionId: person.connectionId!,
+      event: {
+        title: parsed.title,
+        description,
+        start_at: parsed.start_at,
+        end_at: parsed.end_at,
+        reminder_minutes_before: parsed.reminder_minutes_before,
+        participants,
+        telemost_link: telemostLink,
+      },
+    });
+
+    if (!copy.ok) {
+      console.error(
+        `[EventHandler] participant copy failed for ${person.displayName}:`,
+        copy.error,
+      );
+      reports.push({ kind: 'failed', name: outcome.name, reason: copy.error });
+      continue;
+    }
+
+    // Связь обязательна: без неё копию нельзя будет удалить вместе с
+    // исходником, и событие останется в календаре участника навсегда.
+    const linked = await linkEventCopy({
+      copyEventId: copy.event_id,
+      sourceEventId,
+    });
+
+    if (!linked.ok) {
+      console.error(
+        `[EventHandler] link copy failed for ${person.displayName}:`,
+        linked.error,
+      );
+      reports.push({
+        kind: 'failed',
+        name: outcome.name,
+        reason: 'копия создана, но не связана с событием',
+      });
+      continue;
+    }
+
+    const notified = person.telegramId
+      ? await notifyParticipant({
+          telegramId: person.telegramId,
+          creatorName,
+          title: parsed.title,
+          startAt: parsed.start_at,
+        })
+      : false;
+
+    reports.push({ kind: 'added', name: outcome.name, notified });
+  }
+
+  return reports;
 }
 
 /**
  * Описание события для календаря.
  *
- * Участники и ссылка на созвон уходят в описание: в CalDAV их негде хранить
- * иначе, а пользователю они нужны именно там, где он смотрит событие.
+ * Участники сюда больше не попадают: каждый из них получает собственное
+ * событие в своём календаре, а в описании остаётся только то, что сказал
+ * пользователь, и ссылка на созвон.
  */
 function buildDescription(
   parsed: ParsedEvent,
@@ -297,11 +460,51 @@ function buildDescription(
 ): string | null {
   const parts: string[] = [];
   if (parsed.description) parts.push(parsed.description);
-  if (parsed.participants.length > 0) {
-    parts.push(`Участники: ${parsed.participants.map((p) => p.name).join(', ')}`);
-  }
   if (telemostLink) parts.push(`Созвон: ${telemostLink}`);
   return parts.length > 0 ? parts.join('\n\n') : null;
+}
+
+/**
+ * Сообщает участнику, что его добавили в событие.
+ *
+ * Молчание здесь было бы ошибкой: событие появилось в его календаре без его
+ * участия, и узнать об этом он должен от бота, а не случайно.
+ *
+ * `false` — уведомление не доставлено (чаще всего участник ни разу не нажимал
+ * /start, и Telegram отвечает 403). Событие при этом уже создано, поэтому
+ * неудача уведомления не откатывает добавление.
+ */
+async function notifyParticipant(params: {
+  telegramId: number;
+  creatorName: string;
+  title: string;
+  startAt: string;
+}): Promise<boolean> {
+  const when = new Date(params.startAt).toLocaleString('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    hour: '2-digit',
+    minute: '2-digit',
+    timeZone: USER_TIME_ZONE,
+  });
+
+  const text =
+    `👥 <b>${escapeHtml(params.creatorName)}</b> добавил вас в событие ` +
+    `«${escapeHtml(params.title)}»\n\n` +
+    `📅 ${when}\n\n` +
+    'Событие добавлено в ваш календарь.';
+
+  try {
+    await sendMessage(BOT_TOKEN!, {
+      chat_id: params.telegramId,
+      text,
+      parse_mode: 'HTML',
+    });
+    return true;
+  } catch (err) {
+    console.warn('[EventHandler] participant notification failed:', err);
+    return false;
+  }
 }
 
 /**
@@ -326,12 +529,30 @@ function clipCardDescription(text: string): string {
     : text;
 }
 
+/** Строка карточки по одному участнику. */
+function formatParticipantReport(report: ParticipantReport): string {
+  const name = escapeHtml(report.name);
+  switch (report.kind) {
+    case 'added':
+      return report.notified
+        ? `✅ ${name} — добавлен в календарь`
+        : `✅ ${name} — добавлен в календарь, уведомление не доставлено`;
+    case 'no_calendar':
+      return `⚠️ ${name} — у участника нет подключённого календаря`;
+    case 'not_found':
+      return `❌ ${name} — участник не найден`;
+    case 'failed':
+      return `❌ ${name} — не удалось добавить: ${escapeHtml(report.reason)}`;
+  }
+}
+
 /** Отписка об успешном создании события. */
 async function sendConfirmation(
   msg: Message,
   parsed: ParsedEvent,
   eventId: string,
-  telemostLink: string | null
+  telemostLink: string | null,
+  reports: ParticipantReport[]
 ): Promise<void> {
   const chatId = msg.chat.id;
 
@@ -372,10 +593,11 @@ async function sendConfirmation(
   lines.push(`${startFormatted} — ${endFormatted}`);
   lines.push(`🔔 Напомнить: ${reminderText}`);
 
-  if (parsed.participants.length > 0) {
-    lines.push(
-      `👥 Участники: ${escapeHtml(parsed.participants.map((p) => p.name).join(', '))}`
-    );
+  if (reports.length > 0) {
+    lines.push('👥 <b>Участники</b>');
+    for (const report of reports) {
+      lines.push(formatParticipantReport(report));
+    }
   }
   if (telemostLink) {
     lines.push(`🔗 Созвон: ${escapeHtml(telemostLink)}`);
@@ -462,6 +684,9 @@ export async function confirmEventDeletion(params: {
  * Удаление идёт и в календаре, и в локальном зеркале: оставить только
  * зеркало — значит оставить «событие» в приложении, которого в календаре уже
  * нет.
+ *
+ * Каскад удаляет ещё и копии в календарях участников: иначе после удаления
+ * встречи у создателя она осталась бы висеть у каждого, кого он позвал.
  */
 export async function deleteEvent(
   eventId: string,
@@ -473,7 +698,7 @@ export async function deleteEvent(
     return { ok: false, message: '⚠️ Профиль не найден.' };
   }
 
-  const result = await deleteCalendarEvent({ profileId, eventId });
+  const result = await deleteCalendarEventCascade({ profileId, eventId });
   if (!result.ok) {
     console.error('[EventHandler] calendar delete failed:', result.error);
     return {

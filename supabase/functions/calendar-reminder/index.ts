@@ -40,6 +40,8 @@ interface CalendarEvent {
   start_at: string;
   end_at: string;
   reminder_minutes_before: number;
+  /** jsonb; null у событий, созданных до появления колонки. */
+  participants?: Array<{ name?: string | null }> | null;
 }
 
 interface WorkerProfile {

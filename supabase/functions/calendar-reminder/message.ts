@@ -13,6 +13,13 @@ export interface ReminderEventInput {
   description: string | null;
   start_at: string;
   end_at: string;
+  /**
+   * Участники из calendar_events.participants (jsonb).
+   *
+   * Поле опциональное: у событий, созданных до появления участников, колонки
+   * может не быть вовсе, и напоминание должно работать как раньше.
+   */
+  participants?: Array<{ name?: string | null }> | null;
 }
 
 /**
@@ -87,6 +94,10 @@ function clipDescription(text: string): string {
  *
  * Описание идёт сразу под названием: напоминание — это ровно тот момент, когда
  * человек читает «зачем это событие». Пустое описание строки не добавляет.
+ *
+ * Участники идут последней строкой: человеку важно знать, с кем встреча, и
+ * для копии в календаре участника это вообще единственный способ узнать, что
+ * он не один.
  */
 export function buildReminderMessage(event: ReminderEventInput): string {
   const lines = [`<b>📅 Напоминание: «${escapeHtml(event.title)}»</b>`];
@@ -98,6 +109,14 @@ export function buildReminderMessage(event: ReminderEventInput): string {
 
   lines.push(`⏰ Начало: ${formatTime(event.start_at)}`);
   lines.push(`📍 Длительность: ${formatDuration(event.start_at, event.end_at)}`);
+
+  const participants = (event.participants ?? [])
+    .map((p) => (p?.name ?? '').trim())
+    .filter((name) => name.length > 0);
+
+  if (participants.length > 0) {
+    lines.push(`👥 Участники: ${escapeHtml(participants.join(', '))}`);
+  }
 
   return lines.join('\n');
 }

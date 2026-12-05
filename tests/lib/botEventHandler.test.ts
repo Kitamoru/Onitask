@@ -28,7 +28,11 @@ const mockDeleteMessage = vi.hoisted(() => vi.fn<any[], any>());
 const mockParseEventFromText = vi.hoisted(() => vi.fn<any[], any>());
 const mockCreateCalendarEvent = vi.hoisted(() => vi.fn<any[], any>());
 const mockDeleteCalendarEvent = vi.hoisted(() => vi.fn<any[], any>());
+const mockDeleteCalendarEventCascade = vi.hoisted(() => vi.fn<any[], any>());
 const mockFindActiveCalendarConnection = vi.hoisted(() => vi.fn<any[], any>());
+const mockGetProfileDisplayName = vi.hoisted(() => vi.fn<any[], any>());
+const mockLinkEventCopy = vi.hoisted(() => vi.fn<any[], any>());
+const mockLoadEventRoster = vi.hoisted(() => vi.fn<any[], any>());
 const mockSetPendingMode = vi.hoisted(() => vi.fn<any[], any>());
 const mockTranscribeTelegramVoice = vi.hoisted(() => vi.fn<any[], any>());
 
@@ -83,7 +87,8 @@ vi.mock('../../lib/bot', () => ({
 }));
 
 vi.mock('../../src/lib/bot/eventParser', () => ({
-  parseEventFromText: (input: any) => mockParseEventFromText(input),
+  parseEventFromText: (input: any, roster: any) =>
+    mockParseEventFromText(input, roster),
   // Константа зоны приходит из того же модуля — без неё карточка форматировала
   // бы время с timeZone: undefined, то есть в зоне рантайма.
   USER_TIME_ZONE: 'Europe/Moscow',
@@ -97,11 +102,20 @@ vi.mock('../../src/lib/bot/workspaceResolver', () => ({
   resolveProfileId: async () => 'profile-uuid',
 }));
 
+vi.mock('../../src/lib/bot/eventRoster', () => ({
+  loadEventRoster: (profileId: string) => mockLoadEventRoster(profileId),
+}));
+
 vi.mock('../../src/lib/bot/calendarEvents', () => ({
   createCalendarEvent: (params: any) => mockCreateCalendarEvent(params),
   deleteCalendarEvent: (params: any) => mockDeleteCalendarEvent(params),
+  deleteCalendarEventCascade: (params: any) =>
+    mockDeleteCalendarEventCascade(params),
   findActiveCalendarConnection: (profileId: string) =>
     mockFindActiveCalendarConnection(profileId),
+  getProfileDisplayName: (profileId: string) =>
+    mockGetProfileDisplayName(profileId),
+  linkEventCopy: (params: any) => mockLinkEventCopy(params),
 }));
 
 vi.mock('../../src/lib/bot/voiceTranscribe', () => ({
@@ -161,6 +175,12 @@ function resetMocks() {
     provider: 'yandex',
     account: 'user@example.com',
   });
+  // По умолчанию у пользователя нет коллег: старые тесты проверяют карточку
+  // без участников и не должны зависеть от списка людей.
+  mockLoadEventRoster.mockResolvedValue({ people: [], contexts: [] });
+  mockGetProfileDisplayName.mockResolvedValue('kitamoru');
+  mockLinkEventCopy.mockResolvedValue({ ok: true });
+  mockSendMessage.mockResolvedValue({});
 }
 
 describe('confirmEventDeletion', () => {
@@ -405,5 +425,154 @@ describe('handleEventCommand: режим ожидания описания', () 
     await handlePendingEvent(voiceMsg);
 
     expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('handleEventCommand: участники', () => {
+  const bulat = {
+    profileId: 'p-bulat',
+    displayName: 'truebulat',
+    telegramId: 555,
+    connectionId: 'conn-bulat',
+  };
+  const elenaNoCalendar = {
+    profileId: 'p-elena',
+    displayName: 'elena_gordok',
+    telegramId: 777,
+    connectionId: null,
+  };
+
+  beforeEach(resetMocks);
+
+  it('распознанный коллега получает копию в своём календаре и уведомление', async () => {
+    mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      participants: [{ name: 'truebulat' }],
+    });
+    mockCreateCalendarEvent
+      .mockResolvedValueOnce({ ok: true, event_id: 'evt-source' })
+      .mockResolvedValueOnce({ ok: true, event_id: 'evt-copy' });
+
+    await handleEventCommand(textMsg, 'Встреча с Булатом');
+
+    // Событие создателя + копия участника.
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(2);
+    const copyCall = mockCreateCalendarEvent.mock.calls[1][0];
+    expect(copyCall.profileId).toBe('p-bulat');
+    expect(copyCall.connectionId).toBe('conn-bulat');
+
+    // Копия обязана быть связанной с исходником — иначе её не удалить каскадом.
+    expect(mockLinkEventCopy).toHaveBeenCalledWith({
+      copyEventId: 'evt-copy',
+      sourceEventId: 'evt-source',
+    });
+
+    // Участнику уходит уведомление в личный чат.
+    expect(mockSendMessage.mock.calls[0][1].chat_id).toBe(555);
+    expect(mockSendMessage.mock.calls[0][1].text).toContain('добавил вас в событие');
+    expect(lastHtml()).toContain('truebulat — добавлен в календарь');
+  });
+
+  it('в список участников попадает и создатель, и коллеги — одинаково для копии', async () => {
+    // Без создателя участник получал бы напоминание «Участники: truebulat» и
+    // не знал бы, кто его позвал.
+    mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      participants: [{ name: 'truebulat' }],
+    });
+    mockCreateCalendarEvent
+      .mockResolvedValueOnce({ ok: true, event_id: 'evt-source' })
+      .mockResolvedValueOnce({ ok: true, event_id: 'evt-copy' });
+
+    await handleEventCommand(textMsg, 'Встреча с Булатом');
+
+    const expected = [{ name: 'kitamoru' }, { name: 'truebulat' }];
+    expect(mockCreateCalendarEvent.mock.calls[0][0].event.participants).toEqual(expected);
+    expect(mockCreateCalendarEvent.mock.calls[1][0].event.participants).toEqual(expected);
+  });
+
+  it('участник без календаря не добавляется, но событие создаётся', async () => {
+    mockLoadEventRoster.mockResolvedValue({
+      people: [elenaNoCalendar],
+      contexts: [],
+    });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      participants: [{ name: 'elena_gordok' }],
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Еленой');
+
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+    expect(lastHtml()).toContain('у участника нет подключённого календаря');
+  });
+
+  it('нераспознанное имя — «участник не найден», событие всё равно создаётся', async () => {
+    mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      participants: [{ name: 'Иван' }],
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+    expect(lastHtml()).toContain('участник не найден');
+    // В календарь нераспознанное имя не попадает вовсе — там только создатель.
+    expect(mockCreateCalendarEvent.mock.calls[0][0].event.participants).toEqual([
+      { name: 'kitamoru' },
+    ]);
+  });
+
+  it('сбой календаря одного участника не мешает остальным', async () => {
+    mockLoadEventRoster.mockResolvedValue({
+      people: [bulat, { ...elenaNoCalendar, connectionId: 'conn-elena' }],
+      contexts: [],
+    });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      participants: [{ name: 'truebulat' }, { name: 'elena_gordok' }],
+    });
+    mockCreateCalendarEvent
+      .mockResolvedValueOnce({ ok: true, event_id: 'evt-source' })
+      .mockResolvedValueOnce({ ok: false, error: 'caldav_auth_failed_401' })
+      .mockResolvedValueOnce({ ok: true, event_id: 'evt-copy-2' });
+
+    await handleEventCommand(textMsg, 'Встреча с Булатом и Еленой');
+
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(3);
+    expect(lastHtml()).toContain('не удалось добавить');
+    expect(lastHtml()).toContain('elena_gordok — добавлен в календарь');
+  });
+
+  it('участники больше не пишутся в описание события', async () => {
+    // Раньше имена шли в описание, потому что в календарь провайдера их было
+    // некуда записать. Теперь каждый участник получает собственное событие.
+    mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      participants: [{ name: 'truebulat' }],
+    });
+    mockCreateCalendarEvent
+      .mockResolvedValueOnce({ ok: true, event_id: 'evt-source' })
+      .mockResolvedValueOnce({ ok: true, event_id: 'evt-copy' });
+
+    await handleEventCommand(textMsg, 'Встреча с Булатом');
+
+    expect(mockCreateCalendarEvent.mock.calls[0][0].event.description).toBeNull();
+  });
+
+  it('парсер получает список людей и описания досок', async () => {
+    const roster = {
+      people: [bulat],
+      contexts: [{ workspaceName: 'ОниДизайн', context: '@truebulat = Булат' }],
+    };
+    mockLoadEventRoster.mockResolvedValue(roster);
+
+    await handleEventCommand(textMsg, 'Встреча с Булатом');
+
+    expect(mockParseEventFromText.mock.calls[0][1]).toEqual(roster);
   });
 });

@@ -108,3 +108,46 @@ describe('buildReminderMessage', () => {
     expect(descriptionLine.endsWith('…')).toBe(true);
   });
 });
+
+describe('участники в напоминании', () => {
+  it('строка участников идёт последней', () => {
+    const lines = buildReminderMessage({
+      ...event,
+      participants: [{ name: 'truebulat' }, { name: 'elena_gordok' }],
+    }).split('\n');
+
+    expect(lines[lines.length - 1]).toBe(
+      '👥 Участники: truebulat, elena_gordok',
+    );
+  });
+
+  it('без участников сообщение остаётся прежним — три строки', () => {
+    // События, созданные до появления участников, не должны получать пустую
+    // строку «Участники: ».
+    expect(buildReminderMessage(event).split('\n')).toHaveLength(3);
+    expect(
+      buildReminderMessage({ ...event, participants: null }).split('\n'),
+    ).toHaveLength(3);
+    expect(
+      buildReminderMessage({ ...event, participants: [] }).split('\n'),
+    ).toHaveLength(3);
+  });
+
+  it('пустые имена не попадают в строку', () => {
+    const text = buildReminderMessage({
+      ...event,
+      participants: [{ name: 'truebulat' }, { name: '  ' }, { name: null }],
+    });
+
+    expect(text).toContain('👥 Участники: truebulat');
+  });
+
+  it('HTML в именах участников экранируется', () => {
+    const text = buildReminderMessage({
+      ...event,
+      participants: [{ name: '<b>Булат</b> & Ко' }],
+    });
+
+    expect(text).toContain('&lt;b&gt;Булат&lt;/b&gt; &amp; Ко');
+  });
+});

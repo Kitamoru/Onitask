@@ -175,6 +175,70 @@ async function loadOwnedConnection(
   return { data: data as CalendarConnection, error: null };
 }
 
+/**
+ * Удаляет одну строку зеркала: у провайдера и локально.
+ *
+ * Владение подключением здесь НЕ проверяется — вызывающий уже доказал право на
+ * саму строку (для delete_event — совпадением profile_id, для каскада — тем,
+ * что строка связана с исходным событием вызывающего). Проверять ещё и
+ * подключение значило бы запретить удалять копии в чужих календарях, а именно
+ * это и нужно каскаду.
+ */
+async function removeEventRow(
+  supabase: ReturnType<typeof createClient>,
+  encryptionKey: string,
+  row: { id: string; provider: string; remote_event_id: string; connection_id: string | null },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  // Удаление у провайдера нужно, только если событие там есть. У всех событий
+  // в зеркале есть connection_id (локальных событий больше нет), но проверка
+  // остаётся: connection_id NULL у строк, созданных до миграции 129.
+  if (row.connection_id) {
+    const { data: conn, error: connErr } = await supabase
+      .from('calendar_connections')
+      .select('provider_account_email, caldav_password_b64')
+      .eq('id', row.connection_id)
+      .maybeSingle();
+
+    if (connErr) return { ok: false, error: 'connection_fetch_failed' };
+
+    const connection = conn as { provider_account_email: string; caldav_password_b64: string | null } | null;
+
+    if (connection?.caldav_password_b64) {
+      let password: string;
+      try {
+        password = await decryptSecret(connection.caldav_password_b64, encryptionKey);
+      } catch (pwErr) {
+        console.error('calendar_sync: caldav password decryption failed on delete', pwErr);
+        return { ok: false, error: 'caldav_password_undecryptable' };
+      }
+
+      const removed = await deleteProviderEvent(supabase, {
+        login: connection.provider_account_email,
+        caldavPassword: password,
+        remoteEventId: row.remote_event_id,
+      });
+      if (!removed.ok) {
+        console.error('calendar_sync: delete_event failed', removed.error);
+        return { ok: false, error: removed.error };
+      }
+    }
+  }
+
+  // Локальную строку убираем в любом случае: иначе она осталась бы висеть в
+  // приложении событием, которого в календаре уже нет.
+  const { error: localDelErr } = await supabase
+    .from('calendar_events')
+    .delete()
+    .eq('id', row.id);
+
+  if (localDelErr) {
+    console.error('calendar_sync: local event delete failed', localDelErr);
+    return { ok: false, error: 'event_delete_failed' };
+  }
+
+  return { ok: true };
+}
+
 
 function formatDateForQuery(date: Date): string {
   return date.toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -504,7 +568,7 @@ serve(async (req: Request) => {
     }
     
     const body = await req.json();
-    const { profile_id, provider, action = 'sync' } = body as { profile_id?: string; provider?: 'yandex'; action?: 'sync' | 'connect' | 'disconnect' | 'set_password' | 'create_event' | 'delete_event' };
+    const { profile_id, provider, action = 'sync' } = body as { profile_id?: string; provider?: 'yandex'; action?: 'sync' | 'connect' | 'disconnect' | 'set_password' | 'create_event' | 'delete_event' | 'delete_event_cascade' };
     console.log('calendar_sync: action=', action, 'profile_id=', profile_id, 'provider=', provider);
     
     if (!profile_id) return new Response(JSON.stringify({ error: 'profile_id is required' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
@@ -826,6 +890,8 @@ serve(async (req: Request) => {
       }
 
       // Локальное зеркало: в нём лежит UID события у провайдера и аккаунт.
+      // Фильтр по profile_id и есть проверка владения — чужое событие не
+      // удалить.
       const { data: mirrorRow, error: mirrorErr } = await supabase
         .from('calendar_events')
         .select('id, provider, remote_event_id, connection_id')
@@ -840,59 +906,75 @@ serve(async (req: Request) => {
         return new Response(JSON.stringify({ error: 'event_not_found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
       }
 
-      const row = mirrorRow as {
-        id: string;
-        provider: string;
-        remote_event_id: string;
-        connection_id: string | null;
-      };
+      const removed = await removeEventRow(supabase, encryptionKey, mirrorRow as {
+        id: string; provider: string; remote_event_id: string; connection_id: string | null;
+      });
 
-      // Удаление у провайдера нужно, только если событие там есть. У всех
-      // событий в зеркале есть connection_id (локальных событий больше нет),
-      // но проверка остаётся: connection_id NULL у строк, созданных до
-      // миграции 129, и для них удалять у провайдера нечего.
-      if (row.connection_id) {
-        const { data: delConnection, error: delConnErr } = await loadOwnedConnection(supabase, row.connection_id, profile_id);
-        if (delConnErr === 'not_owner') {
-          return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
-        }
-        if (delConnErr || !delConnection) {
-          return new Response(JSON.stringify({ error: 'connection_fetch_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
-        }
-        if (delConnection.caldav_password_b64) {
-          let delPassword: string;
-          try {
-            delPassword = await decryptSecret(delConnection.caldav_password_b64, encryptionKey);
-          } catch (pwErr) {
-            console.error('calendar_sync: caldav password decryption failed on delete', pwErr);
-            return new Response(JSON.stringify({ error: 'caldav_password_undecryptable' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
-          }
-
-          const removed = await deleteProviderEvent(supabase, {
-            login: delConnection.provider_account_email,
-            caldavPassword: delPassword,
-            remoteEventId: row.remote_event_id,
-          });
-          if (!removed.ok) {
-            console.error('calendar_sync: delete_event failed', removed.error);
-            return new Response(JSON.stringify({ error: removed.error }), { status: 502, headers: { 'Content-Type': 'application/json' } });
-          }
-        }
-      }
-
-      // Локальную строку убираем в любом случае: иначе она осталась бы
-      // висеть в приложении событием, которого в календаре уже нет.
-      const { error: localDelErr } = await supabase
-        .from('calendar_events')
-        .delete()
-        .eq('id', row.id);
-
-      if (localDelErr) {
-        console.error('calendar_sync: local event delete failed', localDelErr);
-        return new Response(JSON.stringify({ error: 'event_delete_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      if (!removed.ok) {
+        return new Response(JSON.stringify({ error: removed.error }), { status: 502, headers: { 'Content-Type': 'application/json' } });
       }
 
       return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
+    // ═══ Delete event + copies in participants' calendars ═══
+    // Владение проверяется по ИСХОДНОМУ событию. Копии лежат в чужих
+    // календарях, поэтому их подключения вызывающему не принадлежат — и
+    // проверять это нельзя, иначе каскад не сработает никогда.
+    if (action === 'delete_event_cascade') {
+      const { event_id: sourceEventId } = body as { event_id?: string };
+      if (!sourceEventId) {
+        return new Response(JSON.stringify({ error: 'missing_event_id' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const { data: sourceRow, error: sourceErr } = await supabase
+        .from('calendar_events')
+        .select('id, provider, remote_event_id, connection_id')
+        .eq('id', sourceEventId)
+        .eq('profile_id', profile_id)
+        .maybeSingle();
+
+      if (sourceErr) {
+        return new Response(JSON.stringify({ error: 'event_fetch_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (!sourceRow) {
+        return new Response(JSON.stringify({ error: 'event_not_found' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const { data: copyRows, error: copiesErr } = await supabase
+        .from('calendar_events')
+        .select('id, provider, remote_event_id, connection_id')
+        .eq('source_event_id', sourceEventId);
+
+      if (copiesErr) {
+        return new Response(JSON.stringify({ error: 'event_fetch_failed' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      type MirrorRow = { id: string; provider: string; remote_event_id: string; connection_id: string | null };
+      const copies = (copyRows ?? []) as MirrorRow[];
+
+      // Копии удаляются ДО исходника: если сорвётся удаление у провайдера
+      // участника, его строка останется (FK — SET NULL), и событие не пропадёт
+      // из его календаря бесследно.
+      const failedCopies: string[] = [];
+      for (const copy of copies) {
+        const result = await removeEventRow(supabase, encryptionKey, copy);
+        if (!result.ok) failedCopies.push(`${copy.id}: ${result.error}`);
+      }
+
+      const sourceRemoved = await removeEventRow(supabase, encryptionKey, sourceRow as MirrorRow);
+      if (!sourceRemoved.ok) {
+        return new Response(JSON.stringify({
+          error: sourceRemoved.error,
+          failed_copies: failedCopies.length > 0 ? failedCopies : undefined,
+        }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      return new Response(JSON.stringify({
+        ok: true,
+        removed_copies: copies.length - failedCopies.length,
+        failed_copies: failedCopies.length > 0 ? failedCopies : undefined,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
     // ═══ Sync action ═══
