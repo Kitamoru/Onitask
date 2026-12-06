@@ -66,7 +66,13 @@ export type CreateEventResult =
 
 export type DeleteEventResult = { ok: true } | { ok: false; error: string; hint?: string };
 
-async function callCalendarSync(
+/**
+ * Вызов Edge Function calendar-sync.
+ *
+ * Экспортируется: создание ссылки на созвон (telemost.ts) ходит туда же —
+ * OAuth-токен Яндекса расшифровывается только внутри функции (INV-17).
+ */
+export async function callCalendarSync(
   action: string,
   body: Record<string, unknown>
 ): Promise<{ ok: boolean; status: number; data: Record<string, unknown> }> {

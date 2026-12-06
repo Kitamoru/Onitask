@@ -37,6 +37,7 @@ const mockCreateInvitation = vi.hoisted(() => vi.fn<any[], any>());
 const mockSaveInvitationMessage = vi.hoisted(() => vi.fn<any[], any>());
 const mockSetPendingMode = vi.hoisted(() => vi.fn<any[], any>());
 const mockTranscribeTelegramVoice = vi.hoisted(() => vi.fn<any[], any>());
+const mockCreateTelemostConference = vi.hoisted(() => vi.fn<any[], any>());
 
 vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
@@ -96,9 +97,15 @@ vi.mock('../../src/lib/bot/eventParser', () => ({
   USER_TIME_ZONE: 'Europe/Moscow',
 }));
 
-vi.mock('../../src/lib/bot/telemost', () => ({
-  generateTelemostLink: async () => null,
-}));
+// Мокается только сетевой вызов: тексты причин и признак «нужно
+// переподключение» берутся настоящие, иначе тест проверял бы сам мок.
+vi.mock('../../src/lib/bot/telemost', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../src/lib/bot/telemost')>();
+  return {
+    ...actual,
+    createTelemostConference: (params: any) => mockCreateTelemostConference(params),
+  };
+});
 
 vi.mock('../../src/lib/bot/workspaceResolver', () => ({
   resolveProfileId: async () => 'profile-uuid',
@@ -190,6 +197,10 @@ function resetMocks() {
   mockCreateInvitation.mockResolvedValue({ ok: true, id: 'inv-1' });
   mockSaveInvitationMessage.mockResolvedValue(undefined);
   mockSendMessage.mockResolvedValue({ message_id: 500 });
+  mockCreateTelemostConference.mockResolvedValue({
+    ok: true,
+    join_url: 'https://telemost.yandex.ru/j/test',
+  });
 }
 
 describe('confirmEventDeletion', () => {
@@ -405,6 +416,65 @@ describe('handleEventCommand: календарь обязателен', () => {
     await handleEventCommand(textMsg, 'Встреча с Иваном');
 
     expect(lastHtml()).toContain('18:00');
+  });
+});
+
+describe('handleEventCommand: созвон', () => {
+  beforeEach(resetMocks);
+
+  it('ссылка на созвон попадает и в событие, и в карточку', async () => {
+    mockParseEventFromText.mockResolvedValue({ ...parsedEvent, create_telemost: true });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(mockCreateTelemostConference).toHaveBeenCalledWith({
+      profileId: 'profile-uuid',
+      connectionId: 'conn-1',
+      title: 'Встреча с Иваном',
+    });
+    expect(mockCreateCalendarEvent.mock.calls[0][0].event.telemost_link).toBe(
+      'https://telemost.yandex.ru/j/test'
+    );
+    expect(lastHtml()).toContain('https://telemost.yandex.ru/j/test');
+  });
+
+  it('если созвон не создан — событие всё равно создаётся, а карточка объясняет причину', async () => {
+    // Раньше ссылка молча не создавалась (не был задан токен), и пользователь
+    // видел карточку без ссылки и без объяснения.
+    mockParseEventFromText.mockResolvedValue({ ...parsedEvent, create_telemost: true });
+    mockCreateTelemostConference.mockResolvedValue({
+      ok: false,
+      error: 'telemost_forbidden',
+      status: 502,
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+    expect(mockCreateCalendarEvent.mock.calls[0][0].event.telemost_link).toBeNull();
+    expect(lastHtml()).toContain('Созвон не создан');
+
+    // Не хватает скоупа — значит, нужна кнопка переподключения календаря.
+    const keyboard =
+      mockSendRichMessage.mock.calls.at(-1)?.[1]?.reply_markup?.inline_keyboard;
+    expect(keyboard).toHaveLength(3);
+    expect(keyboard[2][0].url).toContain('startapp=calendar');
+  });
+
+  it('сетевой сбой не отменяет событие и не зовёт переподключаться', async () => {
+    mockParseEventFromText.mockResolvedValue({ ...parsedEvent, create_telemost: true });
+    mockCreateTelemostConference.mockResolvedValue({
+      ok: false,
+      error: 'telemost_request_failed',
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+    expect(lastHtml()).toContain('Созвон не создан');
+    const keyboard =
+      mockSendRichMessage.mock.calls.at(-1)?.[1]?.reply_markup?.inline_keyboard;
+    expect(keyboard).toHaveLength(2);
   });
 });
 

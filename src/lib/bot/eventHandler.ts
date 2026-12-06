@@ -28,7 +28,11 @@ import {
   type EventRoster,
   type ParticipantOutcome,
 } from './eventParticipants';
-import { generateTelemostLink } from './telemost';
+import {
+  createTelemostConference,
+  telemostFailureText,
+  telemostNeedsReauth,
+} from './telemost';
 import { resolveProfileId } from './workspaceResolver';
 import {
   createCalendarEvent,
@@ -278,9 +282,19 @@ async function submitEvent(
     return;
   }
 
-  const telemostLink = parsed.create_telemost
-    ? await generateTelemostLink(parsed.title)
+  // Созвон — отдельный вызов, и его провал не отменяет событие: встреча в
+  // календаре нужна пользователю в любом случае, а причина попадёт в карточку.
+  const telemost = parsed.create_telemost
+    ? await createTelemostConference({
+        profileId: context.profileId,
+        connectionId: context.connection.id,
+        title: parsed.title,
+      })
     : null;
+
+  const telemostLink = telemost?.ok ? telemost.join_url : null;
+  const telemostFailure =
+    telemost && !telemost.ok ? { error: telemost.error, hint: telemost.hint } : null;
 
   const description = buildDescription(parsed, telemostLink);
 
@@ -337,7 +351,7 @@ async function submitEvent(
     creatorName: context.creatorName,
   });
 
-  await sendConfirmation(msg, parsed, result.event_id, telemostLink, reports);
+  await sendConfirmation(msg, parsed, result.event_id, telemostLink, reports, telemostFailure);
   await setMessageReaction(BOT_TOKEN!, chatId, messageId, '✅').catch(() => {});
 }
 
@@ -547,7 +561,8 @@ async function sendConfirmation(
   parsed: ParsedEvent,
   eventId: string,
   telemostLink: string | null,
-  reports: ParticipantReport[]
+  reports: ParticipantReport[],
+  telemostFailure: { error: string; hint?: string } | null
 ): Promise<void> {
   const chatId = msg.chat.id;
 
@@ -596,27 +611,43 @@ async function sendConfirmation(
   }
   if (telemostLink) {
     lines.push(`🔗 Созвон: ${escapeHtml(telemostLink)}`);
+  } else if (telemostFailure) {
+    // Молчать нельзя: пользователь просил созвон, и без объяснения он решит,
+    // что событие создано со ссылкой.
+    lines.push(
+      `⚠️ Созвон не создан: ${escapeHtml(
+        telemostFailureText(telemostFailure.error, telemostFailure.hint)
+      )}`
+    );
+  }
+
+  // Две полноценные строки: в одном ряду Telegram ужимает «Посмотреть в
+  // приложении» до нечитаемого «Посмотреть в при…».
+  const rows: Array<Array<{ text: string; callback_data?: string; url?: string }>> = [
+    [
+      {
+        text: 'Посмотреть в приложении',
+        url: miniAppDeepLink(`event_${eventId}`),
+      },
+    ],
+    [
+      {
+        text: 'Удалить событие',
+        callback_data: `event_delete:${eventId}`,
+      },
+    ],
+  ];
+
+  // Переподключение — единственный способ получить скоуп Телемоста: старый
+  // токен его не добавит, поэтому кнопка нужна прямо в карточке.
+  if (telemostFailure && telemostNeedsReauth(telemostFailure.error)) {
+    rows.push([{ text: '📅 Подключить календарь', url: calendarSettingsUrl() }]);
   }
 
   await sendRichMessage(BOT_TOKEN!, {
     chat_id: chatId,
     rich_message: { html: lines.join('\n') },
-    // Две полноценные строки: в одном ряду Telegram ужимает «Посмотреть в
-    // приложении» до нечитаемого «Посмотреть в при…».
-    reply_markup: buildMultiRowInlineKeyboard([
-      [
-        {
-          text: 'Посмотреть в приложении',
-          url: miniAppDeepLink(`event_${eventId}`),
-        },
-      ],
-      [
-        {
-          text: 'Удалить событие',
-          callback_data: `event_delete:${eventId}`,
-        },
-      ],
-    ]),
+    reply_markup: buildMultiRowInlineKeyboard(rows),
   });
 }
 

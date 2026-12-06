@@ -39,7 +39,7 @@ const YANDEX_VERIFICATION_CODE_URI = 'https://oauth.yandex.ru/verification_code'
 
 // Shown in the client modal after the OAuth window opens.
 const YANDEX_INSTRUCTIONS =
-  '1. Разрешите доступ к календарю на странице Яндекса.\n' +
+  '1. Разрешите доступ к календарю и к Телемосту на странице Яндекса.\n' +
   '2. Яндекс покажет страницу с кодом авторизации — скопируйте его.\n' +
   '3. Вставьте код в поле ниже и нажмите «Подключить».';
 
@@ -47,7 +47,10 @@ function generateYandexOAuthUrl(clientId: string, profileId: string): string {
   const params = new URLSearchParams({
     client_id: clientId,
     response_type: 'code',
-    scope: 'calendar:read_all',
+    // telemost-api:conferences.create — право создавать видеовстречу, чтобы
+    // событие сразу получало ссылку на созвон. Старые подключения этого скоупа
+    // не имеют: refresh_token его не добавляет, нужно переподключить календарь.
+    scope: 'calendar:read_all telemost-api:conferences.create',
     redirect_uri: YANDEX_VERIFICATION_CODE_URI,
     // Signed, expiring state. The raw profile_id used to go here, which let
     // anyone forge a callback URL and write their own calendar into someone

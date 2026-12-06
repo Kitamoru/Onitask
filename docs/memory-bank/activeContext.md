@@ -4616,3 +4616,44 @@ NEW.version := OLD.version + 1;   -- ни одного условия
 Не сделано / открыто: живой тест с Булатом; ротация Supabase-токена, который
 был в чате.
 
+
+---
+
+## Ссылка на созвон: API Телемоста вместо статического токена (2026-12-06)
+
+Причина, почему ссылок не было: `src/lib/bot/telemost.ts` ждал
+`YANDEX_TELEMOST_OAUTH_TOKEN`, которого нет ни в Vercel, ни в `.env.local`, —
+запрос к API не выполнялся вовсе, а хендлер молча получал `null`. Права
+OAuth-приложения тут ни при чём: нужен конкретный токен пользователя.
+
+Сделано:
+- `supabase/functions/calendar-sync/index.ts` — действие
+  `create_telemost_conference`: проверка владения подключением, расшифровка
+  OAuth-токенов (INV-17, наружу не отдаются), refresh при истечении,
+  `POST https://cloud-api.yandex.net/v1/telemost-api/conferences`,
+  наружу `join_url` либо код + тело ответа Яндекса. Задеплоено
+  (`supabase functions deploy calendar-sync`, проект `atarmvtzvlwhkheeabeb`).
+- `src/app/api/calendar/connect/[provider]/route.ts` — скоуп
+  `calendar:read_all telemost-api:conferences.create`.
+- `src/lib/bot/telemost.ts` — вместо env-токена вызов Edge Function через
+  экспортированный `callCalendarSync`; ошибка возвращается наружу, сетевой
+  сбой не бросается (событие создаётся в любом случае).
+- `src/lib/bot/eventHandler.ts` — при провале карточка пишет причину и, если
+  нужна переавторизация, добавляет кнопку «Подключить календарь».
+- Тесты: `tests/lib/telemost.test.ts` (новый), обновлён мок в
+  `tests/lib/botEventHandler.test.ts`.
+
+Проверки: `npx vitest run` — 882 passed; `npm run type-check` — чисто;
+`npm run lint` — 0 errors.
+
+Важно: старые подключения скоупа Телемоста не имеют, `refresh_token` его не
+добавляет — календарь нужно переподключить. Кнопка в интерфейсе Яндекс
+Календаря недоступна снаружи: CalDAV не умеет «создай встречу», а RFC 7986
+`CONFERENCE` только прикрепляет готовую ссылку.
+
+Открыто: тело запроса `{ waiting_room_level: 'PUBLIC' }` взято из прежней
+версии документации; страницу «Создание» найти не удалось (все угаданные URL
+дают 404), поэтому поля сверяются по первому живому ответу. Риск: личный
+аккаунт не на домене Яндекс 360 для бизнеса получит 403 — тогда нужен
+сервисный токен орг-аккаунта. Ротация Supabase-токена из чата всё ещё не
+сделана.

@@ -149,6 +149,15 @@ const REMINDER_DEFAULT_MINUTES = 15;
 const CALDAV_HOST = 'https://caldav.yandex.ru';
 
 /**
+ * Создание видеовстречи Яндекс Телемоста.
+ *
+ * Скоуп OAuth-токена: telemost-api:conferences.create (запрашивается при
+ * подключении календаря). Тело `{ waiting_room_level: 'PUBLIC' }` — гость
+ * заходит без зала ожидания; при 400 его нужно поправить по тексту ответа.
+ */
+const TELEMOST_API_URL = 'https://cloud-api.yandex.net/v1/telemost-api/conferences';
+
+/**
  * Loads a connection by id and refuses it when it belongs to another profile.
  *
  * With one account per provider the (profile_id, provider) lookup was
@@ -568,7 +577,7 @@ serve(async (req: Request) => {
     }
     
     const body = await req.json();
-    const { profile_id, provider, action = 'sync' } = body as { profile_id?: string; provider?: 'yandex'; action?: 'sync' | 'connect' | 'disconnect' | 'set_password' | 'create_event' | 'delete_event' | 'delete_event_cascade' };
+    const { profile_id, provider, action = 'sync' } = body as { profile_id?: string; provider?: 'yandex'; action?: 'sync' | 'connect' | 'disconnect' | 'set_password' | 'create_event' | 'delete_event' | 'delete_event_cascade' | 'create_telemost_conference' };
     console.log('calendar_sync: action=', action, 'profile_id=', profile_id, 'provider=', provider);
     
     if (!profile_id) return new Response(JSON.stringify({ error: 'profile_id is required' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
@@ -978,6 +987,130 @@ serve(async (req: Request) => {
     }
 
     // ═══ Sync action ═══
+    // ═══ Create Telemost conference ═══
+    // Ссылку на созвон создаёт Яндекс Телемост по OAuth-токену пользователя.
+    // Токен хранится зашифрованным (INV-17) и расшифровывается только здесь —
+    // в веб-приложение он не попадает. Ошибки наружу отдаются вместе с телом
+    // ответа Яндекса: по нему видно, не хватает ли скоупа или аккаунт не на
+    // домене организации.
+    if (action === 'create_telemost_conference') {
+      const { connection_id: telemostConnectionId } = body as { connection_id?: string };
+
+      if (!telemostConnectionId) {
+        return new Response(JSON.stringify({ error: 'missing_connection_id' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const { data: tmConnection, error: tmConnErr } = await loadOwnedConnection(supabase, telemostConnectionId, profile_id);
+      if (tmConnErr === 'not_owner') {
+        return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (tmConnErr) {
+        console.error('calendar_sync: connection fetch error', tmConnErr);
+        return new Response(JSON.stringify({ error: 'connection_fetch_failed', details: tmConnErr }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (!tmConnection) {
+        return new Response(JSON.stringify({ error: 'no_connection' }), { status: 404, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      let tmTokens: OAuthTokens;
+      try {
+        tmTokens = await decryptOauthTokens(tmConnection.oauth_tokens_b64, encryptionKey);
+      } catch (tmDecryptErr) {
+        console.error('calendar_sync: oauth tokens decryption failed', tmDecryptErr);
+        return new Response(JSON.stringify({
+          error: 'oauth_tokens_undecryptable',
+          hint: 'Re-connect your calendar account.',
+        }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      // Тот же запас в 5 минут, что и в sync: истекающий прямо во время
+      // запроса токен дал бы 401 от Телемоста.
+      const tmNowSeconds = Math.floor(Date.now() / 1000);
+      const tmExpirySeconds = tmConnection.token_expires_at
+        ? Math.floor(new Date(tmConnection.token_expires_at).getTime() / 1000)
+        : 0;
+
+      if (tmExpirySeconds > 0 && (tmNowSeconds + 300) > tmExpirySeconds) {
+        if (!tmTokens.refresh_token) {
+          return new Response(JSON.stringify({
+            error: 'token_refresh_failed',
+            hint: 'Re-connect your calendar account to get a refresh_token.',
+          }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+        }
+        try {
+          tmTokens = await refreshYandexTokens(tmTokens.refresh_token);
+          const tmRefreshedB64 = await encryptOauthTokens(tmTokens, encryptionKey);
+          const tmRefreshedExpiresAt = new Date(tmTokens.expires_at * 1000).toISOString();
+          const { error: tmSaveErr } = await supabase.from('calendar_connections')
+            .update({ oauth_tokens_b64: tmRefreshedB64, token_expires_at: tmRefreshedExpiresAt })
+            .eq('id', tmConnection.id);
+          if (tmSaveErr) {
+            // Не сохранённый токен — не повод отказывать сейчас: текущий запрос
+            // ещё пройдёт, а переподключение понадобится позже.
+            console.error('calendar_sync: refreshed token save failed', tmSaveErr);
+          }
+        } catch (tmRefreshErr) {
+          console.error('calendar_sync: telemost token refresh failed', tmRefreshErr);
+          return new Response(JSON.stringify({
+            error: 'token_refresh_failed',
+            hint: 'Re-authenticate calendar account',
+          }), { status: 401, headers: { 'Content-Type': 'application/json' } });
+        }
+      }
+
+      let tmResponse: Response;
+      try {
+        tmResponse = await fetch(TELEMOST_API_URL, {
+          method: 'POST',
+          headers: {
+            Authorization: `OAuth ${tmTokens.access_token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ waiting_room_level: 'PUBLIC' }),
+        });
+      } catch (tmFetchErr) {
+        console.error('calendar_sync: telemost request failed', tmFetchErr);
+        return new Response(JSON.stringify({
+          error: 'telemost_request_failed',
+          details: tmFetchErr instanceof Error ? tmFetchErr.message : 'unknown',
+        }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const tmRaw = await tmResponse.text();
+
+      if (!tmResponse.ok) {
+        console.error('calendar_sync: telemost api error', tmResponse.status, tmRaw.slice(0, 500));
+        const tmAuthProblem = tmResponse.status === 401 || tmResponse.status === 403;
+        return new Response(JSON.stringify({
+          error: tmAuthProblem ? 'telemost_forbidden' : 'telemost_api_error',
+          status: tmResponse.status,
+          details: tmRaw.slice(0, 500),
+          hint: tmAuthProblem
+            ? 'Re-connect the calendar and grant access to Telemost.'
+            : 'Yandex Telemost rejected the request.',
+        }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      let tmPayload: { join_url?: string };
+      try {
+        tmPayload = JSON.parse(tmRaw);
+      } catch {
+        return new Response(JSON.stringify({
+          error: 'telemost_bad_response',
+          details: tmRaw.slice(0, 500),
+        }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      if (!tmPayload.join_url) {
+        return new Response(JSON.stringify({
+          error: 'telemost_no_join_url',
+          details: tmRaw.slice(0, 500),
+        }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      return new Response(JSON.stringify({ ok: true, join_url: tmPayload.join_url }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
     const { connection_id: syncTargetId } = body as { connection_id?: string };
     if (!syncTargetId) {
       return new Response(JSON.stringify({ error: 'missing_connection_id' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
