@@ -447,6 +447,30 @@ describe('parseEventDeterministic', () => {
     ).toBe('2026-12-07T06:00:00.000Z'); // 09:00 МСК
   });
 
+  it('«в 2:30» без уточнения — тоже день', () => {
+    expect(
+      parseEventDeterministic('завтра в 2:30 встреча', roster, now)?.start_at,
+    ).toBe('2026-12-07T11:30:00.000Z'); // 14:30 МСК
+
+    // Явное «ночи» сразу после времени уважаем.
+    expect(
+      parseEventDeterministic('завтра в 2:30 ночи встреча', roster, now)?.start_at,
+    ).toBe('2026-12-06T23:30:00.000Z'); // 02:30 МСК 7-го
+
+    expect(
+      parseEventDeterministic('завтра в 2:30 дня встреча', roster, now)?.start_at,
+    ).toBe('2026-12-07T11:30:00.000Z'); // 14:30 МСК
+
+    // 8–12 и 13+ не сдвигаются.
+    expect(
+      parseEventDeterministic('завтра в 9:30 встреча', roster, now)?.start_at,
+    ).toBe('2026-12-07T06:30:00.000Z'); // 09:30 МСК
+
+    expect(
+      parseEventDeterministic('завтра в 14:30 встреча', roster, now)?.start_at,
+    ).toBe('2026-12-07T11:30:00.000Z'); // 14:30 МСК
+  });
+
   it('участники находятся по вхождению display_name в текст', () => {
     const parsed = parseEventDeterministic(
       'созвон завтра в 10:00 с truebulat и elena_gordok',
