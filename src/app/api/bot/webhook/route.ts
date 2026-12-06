@@ -30,6 +30,10 @@ import { handleStartCommand } from '../../../../../src/lib/bot/onboarding';
 import { handleCommand } from '../../../../../src/lib/bot/commands';
 import { deleteEvent, handlePendingEvent, confirmEventDeletion } from '../../../../../src/lib/bot/eventHandler';
 import {
+  handleEventInvitationAction,
+  parseInvitationCallback,
+} from '../../../../../src/lib/bot/eventInvitationHandler';
+import {
   resolveWorkspace,
   getUserAvailableWorkspaces,
   resolveProfileId,
@@ -1312,6 +1316,26 @@ async function handleCallbackQuery(callbackQuery: any): Promise<void> {
     // Карточка события удаляется вместе с кнопками — в чате остаётся только
     // подтверждение.
     await confirmEventDeletion({ chatId, messageId, result });
+    return;
+  }
+
+  // Приглашение в событие: evinv:accept:<invitation_uuid> / evinv:decline:<uuid>
+  // Ответить может только приглашённый; повторное нажатие не создаёт вторую
+  // копию (статус забирается атомарно в обработчике).
+  if (data.startsWith('evinv:')) {
+    const parsed = parseInvitationCallback(data);
+    if (!parsed) {
+      await answer({ text: 'Неверный формат кнопки', show_alert: true });
+      return;
+    }
+    await handleEventInvitationAction({
+      action: parsed.action,
+      invitationId: parsed.invitationId,
+      telegramUserId: userId,
+      chatId,
+      messageId,
+      callbackQueryId: callbackQuery.id,
+    });
     return;
   }
 

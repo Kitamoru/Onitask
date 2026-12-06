@@ -35,8 +35,8 @@ import {
   deleteCalendarEventCascade,
   findActiveCalendarConnection,
   getProfileDisplayName,
-  linkEventCopy,
 } from './calendarEvents';
+import { createInvitation, saveInvitationMessage } from './eventInvitations';
 import { transcribeTelegramVoice } from './voiceTranscribe';
 import { setPendingMode } from './pendingMode';
 
@@ -48,8 +48,10 @@ const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
  * Namespace `calendar` открывает приложение на экране календаря, где календарь
  * и подключается. Отдельный namespace нужен потому, что `event_` открывает
  * конкретное событие, а тут нужен сам раздел.
+ *
+ * Экспортируется: тем же адресом пользуется обработчик приглашений.
  */
-function calendarSettingsUrl(): string {
+export function calendarSettingsUrl(): string {
   return miniAppDeepLink('calendar');
 }
 
@@ -65,8 +67,10 @@ const NO_CALENDAR_MESSAGE =
  * Отдельное сообщение про пароль приложения: без него CalDAV-запись невозможна
  * (OAuth-токен сервер не принимает, CAL-07), и «не удалось создать событие» без
  * объяснения выглядело бы как баг.
+ *
+ * Экспортируется: приглашённый получает ту же подсказку про свой календарь.
  */
-function createErrorMessage(error: string, hint?: string): string {
+export function createErrorMessage(error: string, hint?: string): string {
   if (error === 'caldav_password_required') {
     return (
       '⚠️ Не хватает пароля приложения Яндекс.\n\n' +
@@ -245,8 +249,9 @@ async function prepareEventContext(
  * Разбирает текст и записывает событие в календарь.
  *
  * Событие создаётся ВСЕГДА, если оно распознано, — независимо от того, удалось
- * ли добавить участников. Участники добавляются после, и каждый исход
- * попадает в карточку: добавлен / нет календаря / не найден / ошибка записи.
+ * ли достучаться до участников. Дальше участникам уходят приглашения, и каждый
+ * исход попадает в карточку: приглашение отправлено / не доставлено / участник
+ * не найден.
  */
 async function submitEvent(
   msg: Message,
@@ -324,12 +329,10 @@ async function submitEvent(
     return;
   }
 
-  const reports = await addParticipantsToEvent({
+  const reports = await sendInvitations({
     sourceEventId: result.event_id,
     parsed,
-    description,
-    telemostLink,
-    participants,
+    inviterProfileId: context.profileId,
     outcomes,
     creatorName: context.creatorName,
   });
@@ -340,40 +343,35 @@ async function submitEvent(
 
 /**
  * Что произошло с каждым упомянутым человеком — ровно то, что покажет карточка.
+ *
+ * `invited` — приглашение отправлено. `notified: false` — отправить не удалось
+ * (чаще всего участник ни разу не нажимал /start, и Telegram отвечает 403).
+ * `hasCalendar: false` — календарь участника не подключён: приглашение он
+ * получил, но принять его сможет только после подключения.
  */
 type ParticipantReport =
-  | { kind: 'added'; name: string; notified: boolean }
-  | { kind: 'failed'; name: string; reason: string }
-  | { kind: 'no_calendar'; name: string }
+  | { kind: 'invited'; name: string; notified: boolean; hasCalendar: boolean }
   | { kind: 'not_found'; name: string };
 
 /**
- * Создаёт копию события в календаре каждого участника и уведомляет его.
+ * Отправляет приглашения участникам.
  *
- * Копия — полноценное событие в календаре участника, поэтому напоминание
- * придёт ему само: триггер планирует job по каждой строке calendar_events.
+ * В календарь участника на этом шаге НИЧЕГО не пишется: событие появится там
+ * только после его согласия и его собственными учётными данными. Попытка
+ * записать за него — это запись в чужой календарь чужим паролем, и она падает
+ * по причинам, которые создатель починить не может.
  *
- * Ошибка одного участника не останавливает остальных: иначе один сбойный
- * календарь лишал бы создателя события целиком.
+ * Ошибка одного участника не останавливает остальных: иначе один недоступный
+ * чат лишал бы создателя отбивки по всем остальным.
  */
-async function addParticipantsToEvent(params: {
+async function sendInvitations(params: {
   sourceEventId: string;
   parsed: ParsedEvent;
-  description: string | null;
-  telemostLink: string | null;
-  participants: Array<{ name: string }>;
+  inviterProfileId: string;
   outcomes: ParticipantOutcome[];
   creatorName: string;
 }): Promise<ParticipantReport[]> {
-  const {
-    sourceEventId,
-    parsed,
-    description,
-    telemostLink,
-    participants,
-    outcomes,
-    creatorName,
-  } = params;
+  const { sourceEventId, parsed, inviterProfileId, outcomes, creatorName } = params;
 
   const reports: ParticipantReport[] = [];
 
@@ -382,103 +380,63 @@ async function addParticipantsToEvent(params: {
       reports.push({ kind: 'not_found', name: outcome.name });
       continue;
     }
-    if (outcome.kind === 'no_calendar') {
-      reports.push({ kind: 'no_calendar', name: outcome.name });
-      continue;
-    }
 
     const person = outcome.person;
+    const hasCalendar = person.connectionId !== null;
 
-    const copy = await createCalendarEvent({
-      profileId: person.profileId,
-      connectionId: person.connectionId!,
-      event: {
-        title: parsed.title,
-        description,
-        start_at: parsed.start_at,
-        end_at: parsed.end_at,
-        reminder_minutes_before: parsed.reminder_minutes_before,
-        participants,
-        telemost_link: telemostLink,
-      },
-    });
-
-    if (!copy.ok) {
-      console.error(
-        `[EventHandler] participant copy failed for ${person.displayName}:`,
-        copy.error,
-      );
-      reports.push({ kind: 'failed', name: outcome.name, reason: copy.error });
+    if (!person.telegramId) {
+      reports.push({ kind: 'invited', name: outcome.name, notified: false, hasCalendar });
       continue;
     }
 
-    // Связь обязательна: без неё копию нельзя будет удалить вместе с
-    // исходником, и событие останется в календаре участника навсегда.
-    const linked = await linkEventCopy({
-      copyEventId: copy.event_id,
+    const invitation = await createInvitation({
       sourceEventId,
+      inviterProfileId,
+      inviteeProfileId: person.profileId,
     });
 
-    if (!linked.ok) {
+    if (!invitation.ok) {
       console.error(
-        `[EventHandler] link copy failed for ${person.displayName}:`,
-        linked.error,
+        `[EventHandler] invitation create failed for ${person.displayName}:`,
+        invitation.error,
       );
-      reports.push({
-        kind: 'failed',
-        name: outcome.name,
-        reason: 'копия создана, но не связана с событием',
-      });
+      reports.push({ kind: 'invited', name: outcome.name, notified: false, hasCalendar });
       continue;
     }
 
-    const notified = person.telegramId
-      ? await notifyParticipant({
-          telegramId: person.telegramId,
-          creatorName,
-          title: parsed.title,
-          startAt: parsed.start_at,
-        })
-      : false;
+    const sent = await sendInvitationMessage({
+      telegramId: person.telegramId,
+      invitationId: invitation.id,
+      creatorName,
+      title: parsed.title,
+      startAt: parsed.start_at,
+      hasCalendar,
+    });
 
-    reports.push({ kind: 'added', name: outcome.name, notified });
+    reports.push({ kind: 'invited', name: outcome.name, notified: sent, hasCalendar });
   }
 
   return reports;
 }
 
 /**
- * Описание события для календаря.
+ * Сообщение-приглашение с кнопками «Принять» / «Отклонить».
  *
- * Участники сюда больше не попадают: каждый из них получает собственное
- * событие в своём календаре, а в описании остаётся только то, что сказал
- * пользователь, и ссылка на созвон.
+ * `callback_data` = `evinv:accept:<uuid>` — 50 байт, в лимит Telegram (64)
+ * укладывается вместе с префиксом. Детали события в кнопку не кладутся
+ * намеренно: их всегда можно прочитать из приглашения.
+ *
+ * `false` — сообщение не доставлено (участник ни разу не нажимал /start,
+ * Telegram отвечает 403). Событие у создателя при этом уже создано, поэтому
+ * неудача уведомления ничего не откатывает.
  */
-function buildDescription(
-  parsed: ParsedEvent,
-  telemostLink: string | null
-): string | null {
-  const parts: string[] = [];
-  if (parsed.description) parts.push(parsed.description);
-  if (telemostLink) parts.push(`Созвон: ${telemostLink}`);
-  return parts.length > 0 ? parts.join('\n\n') : null;
-}
-
-/**
- * Сообщает участнику, что его добавили в событие.
- *
- * Молчание здесь было бы ошибкой: событие появилось в его календаре без его
- * участия, и узнать об этом он должен от бота, а не случайно.
- *
- * `false` — уведомление не доставлено (чаще всего участник ни разу не нажимал
- * /start, и Telegram отвечает 403). Событие при этом уже создано, поэтому
- * неудача уведомления не откатывает добавление.
- */
-async function notifyParticipant(params: {
+async function sendInvitationMessage(params: {
   telegramId: number;
+  invitationId: string;
   creatorName: string;
   title: string;
   startAt: string;
+  hasCalendar: boolean;
 }): Promise<boolean> {
   const when = new Date(params.startAt).toLocaleString('ru-RU', {
     day: 'numeric',
@@ -489,22 +447,60 @@ async function notifyParticipant(params: {
   });
 
   const text =
-    `👥 <b>${escapeHtml(params.creatorName)}</b> добавил вас в событие ` +
+    `👥 <b>${escapeHtml(params.creatorName)}</b> приглашает вас в событие ` +
     `«${escapeHtml(params.title)}»\n\n` +
     `📅 ${when}\n\n` +
-    'Событие добавлено в ваш календарь.';
+    'Принять — событие появится в вашем календаре.';
+
+  const rows: Array<Array<{ text: string; callback_data?: string; url?: string }>> = [
+    [
+      { text: '✅ Принять', callback_data: `evinv:accept:${params.invitationId}` },
+      { text: '❌ Отклонить', callback_data: `evinv:decline:${params.invitationId}` },
+    ],
+  ];
+
+  if (!params.hasCalendar) {
+    rows.push([{ text: '📅 Подключить календарь', url: calendarSettingsUrl() }]);
+  }
 
   try {
-    await sendMessage(BOT_TOKEN!, {
+    const sent = await sendMessage(BOT_TOKEN!, {
       chat_id: params.telegramId,
       text,
       parse_mode: 'HTML',
+      reply_markup: buildMultiRowInlineKeyboard(rows),
     });
+
+    const messageId = (sent as { message_id?: number } | undefined)?.message_id;
+    if (typeof messageId === 'number') {
+      await saveInvitationMessage({
+        invitationId: params.invitationId,
+        chatId: params.telegramId,
+        messageId,
+      });
+    }
+
     return true;
   } catch (err) {
-    console.warn('[EventHandler] participant notification failed:', err);
+    console.warn('[EventHandler] invitation notification failed:', err);
     return false;
   }
+}
+
+/**
+ * Описание события для календаря.
+ *
+ * Участники сюда не попадают: каждый из них получает приглашение, а в
+ * описании остаётся только то, что сказал пользователь, и ссылка на созвон.
+ */
+function buildDescription(
+  parsed: ParsedEvent,
+  telemostLink: string | null
+): string | null {
+  const parts: string[] = [];
+  if (parsed.description) parts.push(parsed.description);
+  if (telemostLink) parts.push(`Созвон: ${telemostLink}`);
+  return parts.length > 0 ? parts.join('\n\n') : null;
 }
 
 /**
@@ -533,16 +529,15 @@ function clipCardDescription(text: string): string {
 function formatParticipantReport(report: ParticipantReport): string {
   const name = escapeHtml(report.name);
   switch (report.kind) {
-    case 'added':
-      return report.notified
-        ? `✅ ${name} — добавлен в календарь`
-        : `✅ ${name} — добавлен в календарь, уведомление не доставлено`;
-    case 'no_calendar':
-      return `⚠️ ${name} — у участника нет подключённого календаря`;
+    case 'invited':
+      if (!report.notified) {
+        return `⚠️ ${name} — приглашение не доставлено`;
+      }
+      return report.hasCalendar
+        ? `📨 ${name} — приглашение отправлено`
+        : `📨 ${name} — приглашение отправлено, календарь не подключён`;
     case 'not_found':
       return `❌ ${name} — участник не найден`;
-    case 'failed':
-      return `❌ ${name} — не удалось добавить: ${escapeHtml(report.reason)}`;
   }
 }
 

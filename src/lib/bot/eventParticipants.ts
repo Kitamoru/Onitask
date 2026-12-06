@@ -34,13 +34,13 @@ export interface EventRoster {
 /**
  * Что произошло с упомянутым человеком.
  *
- * `not_found` — человек не состоит ни в одной доске пользователя. `no_calendar`
- * — состоит, но календарь не подключён. В обоих случаях событие у создателя
- * всё равно создаётся (решение владельца), а карточка называет причину.
+ * `invited` — человек есть в досках пользователя, ему уходит приглашение.
+ * Календарь при этом не проверяется: подключит его участник сам, а приглашение
+ * остаётся в силе (иначе человек без календаря никогда не узнал бы, что его
+ * зовут). `not_found` — человек не состоит ни в одной доске пользователя.
  */
 export type ParticipantOutcome =
-  | { kind: 'added'; person: RosterPerson; name: string }
-  | { kind: 'no_calendar'; person: RosterPerson; name: string }
+  | { kind: 'invited'; person: RosterPerson; name: string }
   | { kind: 'not_found'; name: string };
 
 /**
@@ -88,11 +88,7 @@ export function resolveParticipants(
       continue;
     }
 
-    outcomes.push(
-      person.connectionId
-        ? { kind: 'added', person, name: person.displayName }
-        : { kind: 'no_calendar', person, name: person.displayName },
-    );
+    outcomes.push({ kind: 'invited', person, name: person.displayName });
   }
 
   return outcomes;

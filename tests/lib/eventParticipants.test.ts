@@ -32,14 +32,20 @@ const roster: EventRoster = {
 };
 
 describe('resolveParticipants', () => {
-  it('коллега с календарём → added', () => {
+  it('коллега с календарём → invited', () => {
     const [outcome] = resolveParticipants(roster, ['truebulat']);
-    expect(outcome).toEqual({ kind: 'added', person: bulat, name: 'truebulat' });
+    expect(outcome).toEqual({ kind: 'invited', person: bulat, name: 'truebulat' });
   });
 
-  it('коллега без календаря → no_calendar, а не «не найден»', () => {
+  it('коллега без календаря → тоже invited, а не «не найден»', () => {
+    // Приглашение уходит всем, кого сервер опознал: календарь участник
+    // подключит сам, а иначе он никогда не узнал бы, что его зовут.
     const [outcome] = resolveParticipants(roster, ['elena_gordok']);
-    expect(outcome.kind).toBe('no_calendar');
+    expect(outcome).toEqual({
+      kind: 'invited',
+      person: elenaNoCalendar,
+      name: 'elena_gordok',
+    });
   });
 
   it('человека нет в списке → not_found', () => {
@@ -49,12 +55,12 @@ describe('resolveParticipants', () => {
 
   it('регистр и @ не мешают совпадению', () => {
     const [outcome] = resolveParticipants(roster, ['@TrueBulat']);
-    expect(outcome.kind).toBe('added');
+    expect(outcome.kind).toBe('invited');
   });
 
   it('крайние пробелы не мешают совпадению', () => {
     const [outcome] = resolveParticipants(roster, ['  truebulat  ']);
-    expect(outcome.kind).toBe('added');
+    expect(outcome.kind).toBe('invited');
   });
 
   it('человек, названный дважды, попадает в результат один раз', () => {
@@ -74,8 +80,8 @@ describe('resolveParticipants', () => {
       'Иван',
     ]);
     expect(outcomes.map((o) => o.kind)).toEqual([
-      'added',
-      'no_calendar',
+      'invited',
+      'invited',
       'not_found',
     ]);
   });

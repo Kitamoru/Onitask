@@ -33,6 +33,8 @@ const mockFindActiveCalendarConnection = vi.hoisted(() => vi.fn<any[], any>());
 const mockGetProfileDisplayName = vi.hoisted(() => vi.fn<any[], any>());
 const mockLinkEventCopy = vi.hoisted(() => vi.fn<any[], any>());
 const mockLoadEventRoster = vi.hoisted(() => vi.fn<any[], any>());
+const mockCreateInvitation = vi.hoisted(() => vi.fn<any[], any>());
+const mockSaveInvitationMessage = vi.hoisted(() => vi.fn<any[], any>());
 const mockSetPendingMode = vi.hoisted(() => vi.fn<any[], any>());
 const mockTranscribeTelegramVoice = vi.hoisted(() => vi.fn<any[], any>());
 
@@ -104,6 +106,11 @@ vi.mock('../../src/lib/bot/workspaceResolver', () => ({
 
 vi.mock('../../src/lib/bot/eventRoster', () => ({
   loadEventRoster: (profileId: string) => mockLoadEventRoster(profileId),
+}));
+
+vi.mock('../../src/lib/bot/eventInvitations', () => ({
+  createInvitation: (params: any) => mockCreateInvitation(params),
+  saveInvitationMessage: (params: any) => mockSaveInvitationMessage(params),
 }));
 
 vi.mock('../../src/lib/bot/calendarEvents', () => ({
@@ -180,7 +187,9 @@ function resetMocks() {
   mockLoadEventRoster.mockResolvedValue({ people: [], contexts: [] });
   mockGetProfileDisplayName.mockResolvedValue('kitamoru');
   mockLinkEventCopy.mockResolvedValue({ ok: true });
-  mockSendMessage.mockResolvedValue({});
+  mockCreateInvitation.mockResolvedValue({ ok: true, id: 'inv-1' });
+  mockSaveInvitationMessage.mockResolvedValue(undefined);
+  mockSendMessage.mockResolvedValue({ message_id: 500 });
 }
 
 describe('confirmEventDeletion', () => {
@@ -444,37 +453,54 @@ describe('handleEventCommand: участники', () => {
 
   beforeEach(resetMocks);
 
-  it('распознанный коллега получает копию в своём календаре и уведомление', async () => {
+  it('распознанный коллега получает приглашение, в его календарь ничего не пишется', async () => {
+    // Главное отличие нового флоу: запись в чужой календарь не делается вообще.
+    // Событие появится там только после согласия участника и его собственными
+    // учётными данными.
     mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
     mockParseEventFromText.mockResolvedValue({
       ...parsedEvent,
       participants: [{ name: 'truebulat' }],
     });
-    mockCreateCalendarEvent
-      .mockResolvedValueOnce({ ok: true, event_id: 'evt-source' })
-      .mockResolvedValueOnce({ ok: true, event_id: 'evt-copy' });
+    mockCreateCalendarEvent.mockResolvedValue({ ok: true, event_id: 'evt-source' });
 
     await handleEventCommand(textMsg, 'Встреча с Булатом');
 
-    // Событие создателя + копия участника.
-    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(2);
-    const copyCall = mockCreateCalendarEvent.mock.calls[1][0];
-    expect(copyCall.profileId).toBe('p-bulat');
-    expect(copyCall.connectionId).toBe('conn-bulat');
+    // Только событие создателя.
+    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
+    expect(mockLinkEventCopy).not.toHaveBeenCalled();
 
-    // Копия обязана быть связанной с исходником — иначе её не удалить каскадом.
-    expect(mockLinkEventCopy).toHaveBeenCalledWith({
-      copyEventId: 'evt-copy',
+    expect(mockCreateInvitation).toHaveBeenCalledWith({
       sourceEventId: 'evt-source',
+      inviterProfileId: 'profile-uuid',
+      inviteeProfileId: 'p-bulat',
     });
 
-    // Участнику уходит уведомление в личный чат.
-    expect(mockSendMessage.mock.calls[0][1].chat_id).toBe(555);
-    expect(mockSendMessage.mock.calls[0][1].text).toContain('добавил вас в событие');
-    expect(lastHtml()).toContain('truebulat — добавлен в календарь');
+    // Приглашение уходит в личный чат участника с кнопками ответа.
+    const invite = mockSendMessage.mock.calls[0][1];
+    expect(invite.chat_id).toBe(555);
+    expect(invite.text).toContain('приглашает вас в событие');
+
+    const buttons = invite.reply_markup.inline_keyboard[0];
+    expect(buttons[0].callback_data).toBe('evinv:accept:inv-1');
+    expect(buttons[1].callback_data).toBe('evinv:decline:inv-1');
+
+    // callback_data должен укладываться в лимит Telegram (64 байта).
+    for (const button of buttons) {
+      expect(Buffer.byteLength(button.callback_data, 'utf8')).toBeLessThanOrEqual(64);
+    }
+
+    // id сообщения запоминается, чтобы после ответа снять кнопки.
+    expect(mockSaveInvitationMessage).toHaveBeenCalledWith({
+      invitationId: 'inv-1',
+      chatId: 555,
+      messageId: 500,
+    });
+
+    expect(lastHtml()).toContain('truebulat — приглашение отправлено');
   });
 
-  it('в список участников попадает и создатель, и коллеги — одинаково для копии', async () => {
+  it('в список участников попадает и создатель, и коллеги', async () => {
     // Без создателя участник получал бы напоминание «Участники: truebulat» и
     // не знал бы, кто его позвал.
     mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
@@ -482,18 +508,15 @@ describe('handleEventCommand: участники', () => {
       ...parsedEvent,
       participants: [{ name: 'truebulat' }],
     });
-    mockCreateCalendarEvent
-      .mockResolvedValueOnce({ ok: true, event_id: 'evt-source' })
-      .mockResolvedValueOnce({ ok: true, event_id: 'evt-copy' });
+    mockCreateCalendarEvent.mockResolvedValue({ ok: true, event_id: 'evt-source' });
 
     await handleEventCommand(textMsg, 'Встреча с Булатом');
 
     const expected = [{ name: 'kitamoru' }, { name: 'truebulat' }];
     expect(mockCreateCalendarEvent.mock.calls[0][0].event.participants).toEqual(expected);
-    expect(mockCreateCalendarEvent.mock.calls[1][0].event.participants).toEqual(expected);
   });
 
-  it('участник без календаря не добавляется, но событие создаётся', async () => {
+  it('участник без календаря тоже получает приглашение — с кнопкой подключения', async () => {
     mockLoadEventRoster.mockResolvedValue({
       people: [elenaNoCalendar],
       contexts: [],
@@ -506,7 +529,11 @@ describe('handleEventCommand: участники', () => {
     await handleEventCommand(textMsg, 'Встреча с Еленой');
 
     expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(1);
-    expect(lastHtml()).toContain('у участника нет подключённого календаря');
+    expect(mockCreateInvitation).toHaveBeenCalled();
+
+    const keyboard = mockSendMessage.mock.calls[0][1].reply_markup.inline_keyboard;
+    expect(keyboard[1][0].url).toContain('startapp=calendar');
+    expect(lastHtml()).toContain('календарь не подключён');
   });
 
   it('нераспознанное имя — «участник не найден», событие всё равно создаётся', async () => {
@@ -526,7 +553,9 @@ describe('handleEventCommand: участники', () => {
     ]);
   });
 
-  it('сбой календаря одного участника не мешает остальным', async () => {
+  it('недоставленное приглашение не мешает остальным', async () => {
+    // Telegram отвечает 403, если участник ни разу не нажимал /start. Событие у
+    // создателя уже создано, поэтому сбой уведомления ничего не откатывает.
     mockLoadEventRoster.mockResolvedValue({
       people: [bulat, { ...elenaNoCalendar, connectionId: 'conn-elena' }],
       contexts: [],
@@ -535,29 +564,25 @@ describe('handleEventCommand: участники', () => {
       ...parsedEvent,
       participants: [{ name: 'truebulat' }, { name: 'elena_gordok' }],
     });
-    mockCreateCalendarEvent
-      .mockResolvedValueOnce({ ok: true, event_id: 'evt-source' })
-      .mockResolvedValueOnce({ ok: false, error: 'caldav_auth_failed_401' })
-      .mockResolvedValueOnce({ ok: true, event_id: 'evt-copy-2' });
+    mockSendMessage
+      .mockRejectedValueOnce(new Error('403 Forbidden'))
+      .mockResolvedValueOnce({ message_id: 501 });
 
     await handleEventCommand(textMsg, 'Встреча с Булатом и Еленой');
 
-    expect(mockCreateCalendarEvent).toHaveBeenCalledTimes(3);
-    expect(lastHtml()).toContain('не удалось добавить');
-    expect(lastHtml()).toContain('elena_gordok — добавлен в календарь');
+    expect(mockCreateInvitation).toHaveBeenCalledTimes(2);
+    expect(lastHtml()).toContain('truebulat — приглашение не доставлено');
+    expect(lastHtml()).toContain('elena_gordok — приглашение отправлено');
   });
 
-  it('участники больше не пишутся в описание события', async () => {
+  it('участники не пишутся в описание события', async () => {
     // Раньше имена шли в описание, потому что в календарь провайдера их было
-    // некуда записать. Теперь каждый участник получает собственное событие.
+    // некуда записать. Теперь каждый участник получает приглашение.
     mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
     mockParseEventFromText.mockResolvedValue({
       ...parsedEvent,
       participants: [{ name: 'truebulat' }],
     });
-    mockCreateCalendarEvent
-      .mockResolvedValueOnce({ ok: true, event_id: 'evt-source' })
-      .mockResolvedValueOnce({ ok: true, event_id: 'evt-copy' });
 
     await handleEventCommand(textMsg, 'Встреча с Булатом');
 

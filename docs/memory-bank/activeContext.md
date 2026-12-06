@@ -4583,3 +4583,36 @@ NEW.version := OLD.version + 1;   -- ни одного условия
 
 **Осталось на решение владельца:** эмодзи в других кнопках бота не трогались — `📅 Подключить календарь` / `📅 Открыть календарь` (eventHandler), `📋 Открыть в TWA →` (lib/bot), `⬆️ Назад` / `🔧 Вернуть на доработку` (route.ts), `✅ Согласовать` / `🔧 Вернуть на доработку` / `💬 Обсудить задачу` (bot-notify).
 
+
+## Приглашения на событие вместо записи в чужой календарь (2026-12-06)
+
+Причина: автоматическая запись копии события в календарь участника падала
+(`caldav_auth_failed_401`), и починить это создатель не мог — учётные данные
+принадлежат участнику. У truebulat подключение есть, но `last_sync_at` = NULL и
+в зеркале 0 событий: его пароль приложения не работает ни разу за 2,5 месяца.
+
+Сделано:
+- миграция `151_calendar_event_invitations.sql` — таблица `calendar_event_invitations`
+  (pending/accepted/declined, source_event_id ON DELETE CASCADE, copy_event_id
+  ON DELETE SET NULL, UNIQUE (source_event_id, invitee_profile_id), RLS включён,
+  политик нет — доступ только сервисным ключом). Применена вручную через
+  Management API: числовые миграции 145–151 не видны `supabase db push`.
+- `src/lib/bot/eventInvitations.ts` — создание приглашения, атомарный claim
+  статуса (`UPDATE ... WHERE status='pending'`), откат в pending при сбое записи.
+- `src/lib/bot/eventInvitationHandler.ts` — ответ на `evinv:accept|decline:<uuid>`:
+  проверка, что нажал приглашённый; запись в календарь ЕГО подключением;
+  отбивка создателю; при сбое записи приглашение остаётся в силе.
+- `src/lib/bot/eventHandler.ts` — вместо создания копий отправка приглашения с
+  кнопками; `ParticipantOutcome` схлопнут в `invited` / `not_found`.
+- вебхук: ветка `evinv:` в `handleCallbackQuery`.
+
+Важно: новый флоу сам по себе ошибку у truebulat не убирает — ему нужно
+переподключить пароль приложения. Зато теперь он видит ошибку сам и может её
+починить.
+
+Проверки: `npx vitest run` — 872 passed; `npm run type-check` — чисто;
+`npm run lint` — 0 errors.
+
+Не сделано / открыто: живой тест с Булатом; ротация Supabase-токена, который
+был в чате.
+
