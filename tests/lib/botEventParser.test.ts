@@ -414,6 +414,39 @@ describe('parseEventDeterministic', () => {
     expect(parsed?.start_at).toBe('2026-12-06T15:30:00.000Z');
   });
 
+  it('«в 2 часа» без уточнения — день, а не ночь', () => {
+    // Пользователю неудобно говорить «в 14 часов» или «в 2 дня».
+    const two = parseEventDeterministic('завтра в 2 часа встреча', roster, now);
+    expect(two?.start_at).toBe('2026-12-07T11:00:00.000Z'); // 14:00 МСК
+
+    const three = parseEventDeterministic('завтра в 3 часа встреча', roster, now);
+    expect(three?.start_at).toBe('2026-12-07T12:00:00.000Z'); // 15:00 МСК
+
+    const one = parseEventDeterministic('завтра в час встреча', roster, now);
+    expect(one?.start_at).toBe('2026-12-07T10:00:00.000Z'); // 13:00 МСК
+  });
+
+  it('явное уточнение времени суток не сдвигается', () => {
+    // 02:00 МСК 7 декабря = 23:00 UTC 6 декабря.
+    expect(
+      parseEventDeterministic('завтра в 2 часа ночи встреча', roster, now)?.start_at,
+    ).toBe('2026-12-06T23:00:00.000Z');
+
+    expect(
+      parseEventDeterministic('завтра в 2 часа утра встреча', roster, now)?.start_at,
+    ).toBe('2026-12-06T23:00:00.000Z');
+
+    expect(
+      parseEventDeterministic('завтра в 2 часа дня встреча', roster, now)?.start_at,
+    ).toBe('2026-12-07T11:00:00.000Z'); // 14:00 МСК
+  });
+
+  it('«в 9 часов» без уточнения остаётся утром', () => {
+    expect(
+      parseEventDeterministic('завтра в 9 часов встреча', roster, now)?.start_at,
+    ).toBe('2026-12-07T06:00:00.000Z'); // 09:00 МСК
+  });
+
   it('участники находятся по вхождению display_name в текст', () => {
     const parsed = parseEventDeterministic(
       'созвон завтра в 10:00 с truebulat и elena_gordok',
