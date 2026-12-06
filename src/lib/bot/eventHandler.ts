@@ -441,6 +441,7 @@ async function sendInvitations(params: {
         invitationId: invitation.id,
         creatorName,
         title: parsed.title,
+        description: parsed.description ?? null,
         startAt: parsed.start_at,
         hasCalendar,
       });
@@ -466,6 +467,7 @@ async function sendInvitationMessage(params: {
   invitationId: string;
   creatorName: string;
   title: string;
+  description: string | null;
   startAt: string;
   hasCalendar: boolean;
 }): Promise<boolean> {
@@ -477,9 +479,21 @@ async function sendInvitationMessage(params: {
     timeZone: USER_TIME_ZONE,
   });
 
-  const text =
+  const header =
     `👥 <b>${escapeHtml(params.creatorName)}</b> приглашает вас в событие ` +
-    `«${escapeHtml(params.title)}»\n\n` +
+    `«${escapeHtml(params.title)}»`;
+
+  // Описание — в рамке blockquote, как в карточке события и в карточке задачи:
+  // приглашённый должен понимать, зачем его зовут, а не только когда.
+  // Совпадающее с названием описание не печатаем дважды.
+  const description = (params.description ?? '').trim();
+  const descriptionLine =
+    description && description !== params.title.trim()
+      ? `\n<blockquote>${escapeHtml(clipCardDescription(description))}</blockquote>`
+      : '';
+
+  const text =
+    `${header}${descriptionLine}\n\n` +
     `📅 ${when}\n\n` +
     'Принять — событие появится в вашем календаре.';
 
@@ -610,11 +624,14 @@ async function sendConfirmation(
   lines.push('✅ Событие создано');
   lines.push(`📅 <b>${escapeHtml(parsed.title)}</b>`);
 
-  // Описание — сразу под названием: именно там пользователь ищет «зачем это
-  // событие». В календарь уходит полный текст, в карточке — обрезанный.
+  // Описание — сразу под названием, в рамке blockquote: так же, как описание
+  // в карточке задачи (lib/bot.ts, renderTaskCardBody). В календарь уходит
+  // полный текст, в карточке — обрезанный.
   const description = (parsed.description ?? '').trim();
-  if (description) {
-    lines.push(escapeHtml(clipCardDescription(description)));
+  // Описание, совпадающее с названием, не печатаем дважды — та же защита, что
+  // в карточке задачи (SUB-01). Сравниваем сырые значения, до обрезки.
+  if (description && description !== parsed.title.trim()) {
+    lines.push(`<blockquote>${escapeHtml(clipCardDescription(description))}</blockquote>`);
   }
 
   lines.push(`${startFormatted} — ${endFormatted}`);

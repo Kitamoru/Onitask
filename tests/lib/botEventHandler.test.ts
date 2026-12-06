@@ -346,9 +346,10 @@ describe('handleEventCommand: календарь обязателен', () => {
     expect(lastHtml()).toContain('без напоминания');
   });
 
-  it('описание события выводится под названием', async () => {
+  it('описание события выводится под названием в рамке blockquote', async () => {
     // Пользователи диктуют «зачем это событие» — описание уже уходит в
-    // календарь, но в карточке бота его не было.
+    // календарь, но в карточке бота его не было. Формат тот же, что у описания
+    // в карточке задачи (lib/bot.ts, renderTaskCardBody).
     mockParseEventFromText.mockResolvedValue({
       ...parsedEvent,
       description: 'Обсудить смету и сроки',
@@ -358,7 +359,7 @@ describe('handleEventCommand: календарь обязателен', () => {
 
     const lines = lastHtml().split('\n');
     expect(lines[1]).toContain('Встреча с Иваном');
-    expect(lines[2]).toBe('Обсудить смету и сроки');
+    expect(lines[2]).toBe('<blockquote>Обсудить смету и сроки</blockquote>');
   });
 
   it('описание экранируется: HTML из текста не должен ломать разметку', async () => {
@@ -369,7 +370,23 @@ describe('handleEventCommand: календарь обязателен', () => {
 
     await handleEventCommand(textMsg, 'Встреча с Иваном');
 
-    expect(lastHtml()).toContain('Смета &lt;b&gt;важна&lt;/b&gt; &amp; сроки');
+    // Теги шаблона печатаются как есть, экранируется только содержимое.
+    expect(lastHtml()).toContain(
+      '<blockquote>Смета &lt;b&gt;важна&lt;/b&gt; &amp; сроки</blockquote>',
+    );
+  });
+
+  it('описание, совпадающее с названием, не печатается дважды', async () => {
+    // Модель может вернуть в description тот же текст, что и в title —
+    // карточка не должна показывать его жирной строкой и в blockquote.
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      description: 'Встреча с Иваном',
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Иваном');
+
+    expect(lastHtml()).not.toContain('<blockquote>');
   });
 
   it('без описания лишней пустой строки нет', async () => {
@@ -392,8 +409,12 @@ describe('handleEventCommand: календарь обязателен', () => {
     await handleEventCommand(textMsg, 'Встреча с Иваном');
 
     const descriptionLine = lastHtml().split('\n')[2];
-    expect(descriptionLine.length).toBeLessThanOrEqual(1000);
-    expect(descriptionLine.endsWith('…')).toBe(true);
+    expect(descriptionLine.startsWith('<blockquote>')).toBe(true);
+    expect(descriptionLine.endsWith('</blockquote>')).toBe(true);
+    // Внутри рамки — не длиннее лимита карточки (1000 символов).
+    const inner = descriptionLine.slice('<blockquote>'.length, -'</blockquote>'.length);
+    expect(inner.length).toBeLessThanOrEqual(1000);
+    expect(inner.endsWith('…')).toBe(true);
   });
 
   it('успех подтверждается реакцией ✅', async () => {
@@ -571,6 +592,52 @@ describe('handleEventCommand: участники', () => {
     });
 
     expect(lastHtml()).toContain('truebulat — приглашение отправлено');
+  });
+
+  it('описание события уходит в приглашение в рамке blockquote', async () => {
+    // Приглашённый должен понимать, зачем его зовут, а не только когда.
+    mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      description: 'Обсудить смету <b>и</b> сроки',
+      participants: [{ name: 'truebulat' }],
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Булатом');
+
+    const invite = mockSendMessage.mock.calls[0][1];
+    expect(invite.parse_mode).toBe('HTML');
+    expect(invite.text).toContain(
+      '<blockquote>Обсудить смету &lt;b&gt;и&lt;/b&gt; сроки</blockquote>',
+    );
+  });
+
+  it('без описания в приглашении рамки нет', async () => {
+    mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      description: null,
+      participants: [{ name: 'truebulat' }],
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Булатом');
+
+    const invite = mockSendMessage.mock.calls[0][1];
+    expect(invite.text).not.toContain('<blockquote>');
+    expect(invite.text).toContain('приглашает вас в событие');
+  });
+
+  it('описание, совпадающее с названием, в приглашении не дублируется', async () => {
+    mockLoadEventRoster.mockResolvedValue({ people: [bulat], contexts: [] });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      description: parsedEvent.title,
+      participants: [{ name: 'truebulat' }],
+    });
+
+    await handleEventCommand(textMsg, 'Встреча с Булатом');
+
+    expect(mockSendMessage.mock.calls[0][1].text).not.toContain('<blockquote>');
   });
 
   it('в список участников попадает и создатель, и коллеги', async () => {

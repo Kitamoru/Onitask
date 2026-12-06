@@ -46,6 +46,24 @@ describe('normalizeParsedEvent', () => {
     expect(parsed?.reminder_minutes_before).toBe(30);
   });
 
+  it('описание от модели сохраняется как есть', () => {
+    const parsed = normalizeParsedEvent({
+      ...base,
+      description: 'Обсудить смету и сроки',
+    });
+    expect(parsed?.description).toBe('Обсудить смету и сроки');
+  });
+
+  it('пустое описание от модели → null, а не пустая строка', () => {
+    // Модель может вернуть '' или строку из пробелов вместо null: в календарь
+    // и в карточку такое описание уходить не должно.
+    expect(normalizeParsedEvent({ ...base, description: '' })?.description).toBeNull();
+    expect(normalizeParsedEvent({ ...base, description: '   ' })?.description).toBeNull();
+    expect(normalizeParsedEvent({ ...base, description: ' смету ' })?.description).toBe(
+      'смету',
+    );
+  });
+
   it('0 от модели = «без напоминания» → null, а не 15', () => {
     const parsed = normalizeParsedEvent({ ...base, reminder_minutes_before: 0 });
     expect(parsed?.reminder_minutes_before).toBeNull();
