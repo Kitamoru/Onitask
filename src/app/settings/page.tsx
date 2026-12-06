@@ -1,17 +1,19 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
+import { BottomSheet } from '@/components/ui/BottomSheet';
 import { useTelegramContext } from '@/components/shared/TelegramProvider';
 import { markPerf, reportPerf } from '@/lib/perf/timings';
+import { USER_STATUSES, formatUserStatus } from '@/lib/userStatuses';
 
 /**
  * Settings page — Figma node 65:14537 "settings".
  *
  * Layout structure:
  * 1. personal — avatar (104×104), username @kitamoru, plan badge, status row
- * 2. workspace-settings — heading "Рабочее пространство" + button group (MCP, Plans, Colleagues)
+ * 2. workspace-settings — heading "Рабочее пространство" + button group (MCP, Colleagues)
  * 3. other — heading "Прочее" + rows (Language, Support)
  * 4. bottom-filler — 64px safe area
  */
@@ -311,13 +313,65 @@ function SettingsContent() {
   const username = typeof user?.username === 'string' ? '@' + user.username : '@kitamoru';
   const telegramPhotoUrl = typeof user?.photo_url === 'string' ? user.photo_url : undefined;
 
-  const handleMcpClick = () => {
-    router.push('/settings/mcp');
+  // ─── Пользовательский статус (profiles.status, общий на все доски) ────────
+  const [statusKey, setStatusKey] = useState<string | null>(null);
+  const [statusPickerOpen, setStatusPickerOpen] = useState(false);
+  const [statusSaving, setStatusSaving] = useState(false);
+
+  useEffect(() => {
+    const initData =
+      typeof window !== 'undefined'
+        ? (window as unknown as { Telegram?: { WebApp?: { initData?: string } } }).Telegram?.WebApp?.initData
+        : undefined;
+    if (!initData) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/profile/status', {
+          headers: { 'x-init-data': initData },
+        });
+        if (!res.ok) return;
+        const body = (await res.json()) as { status?: string | null };
+        if (!cancelled && typeof body.status === 'string') setStatusKey(body.status);
+      } catch (err) {
+        console.error('settings: status load failed', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleStatusSelect = async (next: string | null) => {
+    if (statusSaving) return;
+    const previous = statusKey;
+    // Оптимистично: строка «Статус» меняется сразу, шторка закрывается.
+    setStatusKey(next);
+    setStatusPickerOpen(false);
+    setStatusSaving(true);
+    try {
+      const initData =
+        (window as unknown as { Telegram?: { WebApp?: { initData?: string } } }).Telegram?.WebApp?.initData ?? '';
+      const res = await fetch('/api/profile/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: next, init_data: initData }),
+      });
+      if (!res.ok) throw new Error('status_update_failed');
+      const body = (await res.json()) as { status?: string | null };
+      // Сервер — источник истины: если он вернул не то, что мы выбрали, показываем его.
+      setStatusKey(typeof body.status === 'string' ? body.status : null);
+    } catch (err) {
+      console.error('settings: status update failed', err);
+      setStatusKey(previous);
+      alert('Не удалось сохранить статус');
+    } finally {
+      setStatusSaving(false);
+    }
   };
 
-  const handlePlansClick = () => {
-    console.log('Navigate to plans');
-    // TODO: navigate to plans page
+  const handleMcpClick = () => {
+    router.push('/settings/mcp');
   };
 
   const handleColleaguesClick = () => {
@@ -335,6 +389,7 @@ function SettingsContent() {
   };
 
   return (
+    <>
     <main
       className="min-h-[var(--tg-viewport-stable-height,100dvh)]"
       style={{
@@ -362,8 +417,8 @@ function SettingsContent() {
           </div>
           <GrayRow
             label="Статус"
-            value="💼 Работаю"
-            onClick={() => console.log('Toggle status')}
+            value={formatUserStatus(statusKey)}
+            onClick={() => setStatusPickerOpen(true)}
           />
         </div>
 
@@ -372,7 +427,6 @@ function SettingsContent() {
           <SectionHeading title="Рабочее пространство" />
           <div className="flex flex-col gap-2">
             <ActionButton label="Подключение MCP" onClick={handleMcpClick} />
-            <ActionButton label="Тарифы" onClick={handlePlansClick} />
             <ActionButton label="Мои коллеги" onClick={handleColleaguesClick} />
           </div>
         </div>
@@ -400,6 +454,83 @@ function SettingsContent() {
         />
       </div>
     </main>
+
+    {/* Выбор статуса: пресеты + сброс. Пишется в profiles.status через /api/profile/status */}
+    <BottomSheet open={statusPickerOpen} onClose={() => setStatusPickerOpen(false)}>
+      <div className="flex flex-col gap-2 px-4 pb-6 pt-2">
+        <span
+          className="font-display font-medium"
+          style={{
+            fontSize: '16px',
+            lineHeight: '20px',
+            color: 'var(--color-text-primary, #FAFAFA)',
+          }}
+        >
+          Статус
+        </span>
+        {USER_STATUSES.map((status) => {
+          const selected = statusKey === status.key;
+          return (
+            <button
+              key={status.key}
+              type="button"
+              onClick={() => void handleStatusSelect(status.key)}
+              aria-pressed={selected}
+              className="flex items-center justify-between w-full hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors"
+              style={{
+                background: selected ? 'rgba(245, 158, 11, 0.12)' : '#101010',
+                border: `1px solid ${selected ? '#F59E0B' : 'var(--color-line)'}`,
+                borderRadius: '0 4px 0 4px',
+                padding: '12px',
+                cursor: 'pointer',
+              }}
+            >
+              <span
+                className="font-display font-medium flex items-center gap-2"
+                style={{
+                  fontSize: '16px',
+                  lineHeight: '20px',
+                  color: 'var(--color-text-primary, #FAFAFA)',
+                }}
+              >
+                <span aria-hidden="true">{status.emoji}</span>
+                {status.label}
+              </span>
+              {selected && (
+                <span aria-hidden="true" style={{ color: '#F59E0B', fontSize: '16px' }}>
+                  ✓
+                </span>
+              )}
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => void handleStatusSelect(null)}
+          aria-pressed={statusKey === null}
+          className="flex items-center justify-between w-full hover:bg-white/[0.03] active:bg-white/[0.06] transition-colors"
+          style={{
+            background: '#101010',
+            border: '1px solid var(--color-line)',
+            borderRadius: '0 4px 0 4px',
+            padding: '12px',
+            cursor: 'pointer',
+          }}
+        >
+          <span
+            className="font-display font-medium"
+            style={{
+              fontSize: '16px',
+              lineHeight: '20px',
+              color: 'var(--color-text-muted, #8B8B8B)',
+            }}
+          >
+            Без статуса
+          </span>
+        </button>
+      </div>
+    </BottomSheet>
+    </>
   );
 }
 

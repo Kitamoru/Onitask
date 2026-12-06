@@ -152,6 +152,8 @@ export interface WorkerCardData {
   tasks: string[];
   /** Worker type: human or AI agent */
   type: 'human' | 'agent';
+  /** Ключ пользовательского статуса (work | meeting | vacation | sick | away | dnd) */
+  userStatus?: string | null;
   /** Server-calculated velocity window in days */
   velocityWindowDays?: number;
   /** Unique tasks returned from review to in_progress in the velocity window */
@@ -304,6 +306,8 @@ export interface WorkerMetricData {
   overload_threshold: number;
   /** Status: ok, overloaded */
   status: 'ok' | 'overloaded';
+  /** Пользовательский статус участника (profiles.status); null — без статуса */
+  user_status?: string | null;
   /** Throughput for agents (tasks/day) */
   throughput?: number;
   /** Pending escalations count for agents */

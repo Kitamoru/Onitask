@@ -184,4 +184,19 @@ describe('buildFlowMetrics', () => {
     expect(result.risk.escalations).toBe(1);
     expect(result.riskBreakdown.escalations).toHaveLength(1);
   });
+
+  it('passes the user status through for humans and clears it for agents', () => {
+    const result = buildFlowMetrics(baseInput({
+      workers: [
+        { id: 'w-1', workspace_id: 'ws-1', type: 'human', display_name: 'Vadim', role: 'member', role_title: null, source_id: 'p-1', user_status: 'vacation' },
+        { id: 'w-2', workspace_id: 'ws-1', type: 'human', display_name: 'Anna', role: 'member', role_title: null, source_id: 'p-2' },
+        { id: 'a-1', workspace_id: 'ws-1', type: 'agent', display_name: 'Bot', role: null, role_title: null, user_status: 'vacation' },
+      ],
+    }));
+
+    expect(result.workers[0].user_status).toBe('vacation');
+    expect(result.workers[1].user_status).toBeNull();
+    // У агентов статуса нет, даже если он случайно пришёл в данных.
+    expect(result.workers[2].user_status).toBeNull();
+  });
 });

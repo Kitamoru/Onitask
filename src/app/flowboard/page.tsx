@@ -270,6 +270,7 @@ function FlowBoardPageContent() {
           attentionRiskLevel: w.attention_risk_level,
           tasks: tasksToWorkerTaskList(workerTasks),
           type: 'human',
+          userStatus: w.user_status,
         } as WorkerCardData;
       });
   }, [metrics, tasks]);

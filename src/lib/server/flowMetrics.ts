@@ -31,6 +31,10 @@ export interface FlowMetricsWorker {
   display_name: string;
   role: string | null;
   role_title: string | null;
+  /** profiles.id человека — по нему роуты подтягивают пользовательский статус */
+  source_id?: string | null;
+  /** Ключ пользовательского статуса (profiles.status); null — без статуса */
+  user_status?: string | null;
 }
 
 export interface FlowMetricsReworkRow {
@@ -250,6 +254,8 @@ export function buildFlowMetrics(input: BuildFlowMetricsInput): FlowMetricsRespo
       type: worker.type,
       role: worker.role,
       role_title: worker.role_title,
+      // Пасsthrough: статус приходит из profiles (см. роуты), здесь не вычисляется.
+      user_status: worker.type === 'human' ? (worker.user_status ?? null) : null,
       cognitive_load: cognitiveLoad,
       overload_threshold: overloadThreshold,
       status: cognitiveLoad >= MAX_COGNITIVE_SLOTS ? 'overloaded' : 'ok',

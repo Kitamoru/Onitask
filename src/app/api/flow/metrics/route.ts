@@ -86,6 +86,24 @@ export async function POST(req: NextRequest) {
 
     const tasks = (taskResult.data ?? []) as TasksRow[] as FlowMetricsTask[];
     const workers = (workersResult.data ?? []) as WorkersRow[] as FlowMetricsWorker[];
+    // Пользовательский статус живёт в profiles (общий на все доски), поэтому
+    // подтягиваем его одним запросом по source_id людей. Агенты статусов не имеют.
+    const humanSourceIds = [...new Set(
+      workers.filter((worker) => worker.type === 'human' && worker.source_id).map((worker) => worker.source_id as string),
+    )];
+    const { data: statusRows } = humanSourceIds.length > 0
+      ? await anySupabase.from('profiles').select('id, status').in('id', humanSourceIds)
+      : { data: [] as unknown[] };
+    const statusByProfile = new Map(
+      ((statusRows ?? []) as Array<{ id: string; status: string | null }>).map((row) => [row.id, row.status]),
+    );
+    const workersWithStatus = workers.map((worker) => ({
+      ...worker,
+      user_status:
+        worker.type === 'human' && worker.source_id
+          ? statusByProfile.get(worker.source_id) ?? null
+          : null,
+    }));
     const taskIds = tasks.map((task) => task.id);
     const { data: reworkRows } = taskIds.length > 0
       ? await anySupabase
@@ -117,7 +135,7 @@ export async function POST(req: NextRequest) {
     const metrics = buildFlowMetrics({
       workspaceId,
       tasks,
-      workers,
+      workers: workersWithStatus,
       attentionRiskRows: (attentionResult.data ?? []) as AttentionRiskRow[],
       reviewBacklogRows: (reviewResult.data ?? []) as ReviewBacklogRow[],
       stuckTaskRows: (stuckResult.data ?? []) as StuckTaskRow[],

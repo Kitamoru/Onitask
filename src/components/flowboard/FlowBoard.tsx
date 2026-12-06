@@ -9,6 +9,7 @@ import { SprintEditSheet } from '@/components/sprint/SprintEditSheet';
 import { SprintViewSheet } from '@/components/sprint/SprintViewSheet';
 import type { SprintFormValue, SprintStats } from '@/components/sprint/types';
 import { formatDateRange, computeDaysLeft, toISODate } from '@/lib/date';
+import { getUserStatus } from '@/lib/userStatuses';
 import type { EvaluationConfig } from '@/types/flowboard';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
 
@@ -86,6 +87,8 @@ export interface WorkerCardData {
   tasks: string[];
   /** Worker type: human or AI agent */
   type: 'human' | 'agent';
+  /** Ключ пользовательского статуса (work | meeting | vacation | sick | away | dnd) */
+  userStatus?: string | null;
 }
 
 export interface AgentCardData {
@@ -614,6 +617,8 @@ export function PersonCard({
   const attentionRiskLevel = person.attentionRiskLevel ?? 'ok';
   const agentThroughput = type === 'agent' && 'throughput' in person ? person.throughput ?? 0 : 0;
   const tasks = person.tasks;
+  // Пользовательский статус (profiles.status) — только у людей; у агентов его нет.
+  const userStatus = type === 'agent' || !('userStatus' in person) ? null : getUserStatus(person.userStatus);
 
     return (
     <div
@@ -660,6 +665,16 @@ export function PersonCard({
               }}
             >
               {displayName}
+              {userStatus && (
+                <span
+                  className="ml-1"
+                  title={userStatus.label}
+                  aria-label={userStatus.label}
+                  role="img"
+                >
+                  {userStatus.emoji}
+                </span>
+              )}
             </span>
            {evaluation.cognitiveWeightEnabled && overloaded && <PriorityBadge label="Перегружен" color="red" />}
              {attentionRiskScore >= 60 && (
