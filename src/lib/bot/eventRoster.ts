@@ -9,7 +9,12 @@
 // отдаёт только доски, где пользователь владелец, и только через initData.
 
 import { createClient } from '@supabase/supabase-js';
-import type { EventRoster, RosterContext, RosterPerson } from './eventParticipants';
+import type {
+  EventRoster,
+  RosterBoard,
+  RosterContext,
+  RosterPerson,
+} from './eventParticipants';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
@@ -34,7 +39,7 @@ interface WorkerRow {
  * целиком.
  */
 export async function loadEventRoster(profileId: string): Promise<EventRoster> {
-  const empty: EventRoster = { people: [], contexts: [] };
+  const empty: EventRoster = { people: [], contexts: [], boards: [] };
 
   const { data: myWorkers, error: myError } = await supabase
     .from('workers')
@@ -53,6 +58,10 @@ export async function loadEventRoster(profileId: string): Promise<EventRoster> {
   ];
   if (workspaceIds.length === 0) return empty;
 
+  // Доски нужны дважды: описания уходят в промпт, а имена досок — в карточки
+  // людей на экране «Мои коллеги». Грузим один раз, до сборки людей.
+  const { contexts, boards, nameById } = await loadBoards(workspaceIds);
+
   const { data: coworkers, error: coworkersError } = await supabase
     .from('workers')
     .select('workspace_id, source_id, display_name')
@@ -66,15 +75,24 @@ export async function loadEventRoster(profileId: string): Promise<EventRoster> {
     return empty;
   }
 
-  // Один человек может быть в нескольких досках — дедуплицируем по профилю.
-  const byProfile = new Map<string, WorkerRow>();
+  // Один человек может быть в нескольких досках — дедуплицируем по профилю, но
+  // запоминаем ВСЕ его доски (раньше терялись: бралась первая строка).
+  const byProfile = new Map<string, { displayName: string; workspaceIds: Set<string> }>();
   for (const row of (coworkers ?? []) as WorkerRow[]) {
     if (!row.source_id || !row.display_name) continue;
-    if (!byProfile.has(row.source_id)) byProfile.set(row.source_id, row);
+    const existing = byProfile.get(row.source_id);
+    if (existing) {
+      existing.workspaceIds.add(row.workspace_id);
+      continue;
+    }
+    byProfile.set(row.source_id, {
+      displayName: row.display_name,
+      workspaceIds: new Set([row.workspace_id]),
+    });
   }
 
   const profileIds = [...byProfile.keys()];
-  if (profileIds.length === 0) return { people: [], contexts: await loadContexts(workspaceIds) };
+  if (profileIds.length === 0) return { people: [], contexts, boards };
 
   const [profilesRes, connectionsRes] = await Promise.all([
     supabase.from('profiles').select('id, telegram_id').in('id', profileIds),
@@ -109,21 +127,28 @@ export async function loadEventRoster(profileId: string): Promise<EventRoster> {
 
   const people: RosterPerson[] = profileIds
     .map((id) => {
-      const row = byProfile.get(id)!;
+      const entry = byProfile.get(id)!;
       return {
         profileId: id,
-        displayName: row.display_name,
+        displayName: entry.displayName,
         telegramId: telegramByProfile.get(id) ?? null,
         connectionId: connectionByProfile.get(id) ?? null,
+        workspaceNames: [...entry.workspaceIds]
+          .map((workspaceId) => nameById.get(workspaceId) ?? 'Доска')
+          .sort((a, b) => a.localeCompare(b, 'ru')),
       };
     })
     .sort((a, b) => a.displayName.localeCompare(b.displayName, 'ru'));
 
-  return { people, contexts: await loadContexts(workspaceIds) };
+  return { people, contexts, boards };
 }
 
-/** Описания досок, где они заполнены. */
-async function loadContexts(workspaceIds: string[]): Promise<RosterContext[]> {
+/** Описания досок (где заполнены), полный список досок и их имена по id. */
+async function loadBoards(workspaceIds: string[]): Promise<{
+  contexts: RosterContext[];
+  boards: RosterBoard[];
+  nameById: Map<string, string>;
+}> {
   const [settingsRes, workspacesRes] = await Promise.all([
     supabase
       .from('workspace_settings')
@@ -135,7 +160,7 @@ async function loadContexts(workspaceIds: string[]): Promise<RosterContext[]> {
 
   if (settingsRes.error) {
     console.error('[EventRoster] workspace_context query failed:', settingsRes.error.message);
-    return [];
+    return { contexts: [], boards: [], nameById: new Map() };
   }
 
   const nameById = new Map<string, string>();
@@ -144,12 +169,14 @@ async function loadContexts(workspaceIds: string[]): Promise<RosterContext[]> {
   }
 
   const contexts: RosterContext[] = [];
+  const withContext = new Set<string>();
   for (const row of (settingsRes.data ?? []) as Array<{
     workspace_id: string;
     workspace_context: string | null;
   }>) {
     const context = (row.workspace_context ?? '').trim();
     if (!context) continue;
+    withContext.add(row.workspace_id);
     contexts.push({
       workspaceName: nameById.get(row.workspace_id) ?? 'Доска',
       context:
@@ -159,5 +186,9 @@ async function loadContexts(workspaceIds: string[]): Promise<RosterContext[]> {
     });
   }
 
-  return contexts;
+  const boards: RosterBoard[] = [...nameById.entries()]
+    .map(([id, name]) => ({ name, hasContext: withContext.has(id) }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+
+  return { contexts, boards, nameById };
 }

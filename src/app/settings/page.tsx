@@ -375,8 +375,7 @@ function SettingsContent() {
   };
 
   const handleColleaguesClick = () => {
-    console.log('Navigate to colleagues');
-    // TODO: navigate to colleagues page
+    router.push('/settings/colleagues');
   };
 
   const handleLanguageClick = () => {

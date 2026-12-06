@@ -18,6 +18,14 @@ export interface RosterPerson {
   telegramId: number | null;
   /** Активное подключение календаря; null — календарь не подключён. */
   connectionId: string | null;
+  /**
+   * Имена досок, в которых состоит человек.
+   *
+   * Только для экрана «Мои коллеги»: парсер и `resolveParticipants` это поле
+   * не читают, поэтому поведение бота от него не зависит. Необязательное —
+   * чтобы тесты, собирающие `RosterPerson` руками, не обязаны его заполнять.
+   */
+  workspaceNames?: string[];
 }
 
 /** Описание доски — «кто есть кто», написанное владельцем. */
@@ -26,9 +34,20 @@ export interface RosterContext {
   context: string;
 }
 
+/** Доска пользователя: есть ли у неё описание «кто есть кто». */
+export interface RosterBoard {
+  name: string;
+  hasContext: boolean;
+}
+
 export interface EventRoster {
   people: RosterPerson[];
   contexts: RosterContext[];
+  /**
+   * ВСЕ доски пользователя (в отличие от `contexts` — только с описанием).
+   * Нужно экрану «Мои коллеги», чтобы показать, какие доски бот не поймёт.
+   */
+  boards?: RosterBoard[];
 }
 
 /**
