@@ -12,6 +12,7 @@ import {
   putCalendarEvent,
   deleteCalendarEvent,
   findEventResourceByUid,
+  resourceContainsUid,
 } from './caldav.ts';
 
 export interface ProviderEventInput {
@@ -191,9 +192,12 @@ async function saveEventMetadata(
 /**
  * Удаляет событие у провайдера.
  *
- * Удаление идёт по UID из тела .ics, а не по имени файла: имя на сервере
- * Яндекс переименовать вправе, и удаление по имени оставило бы событие в
- * календаре — оно вернулось бы при следующем sync.
+ * Сначала пробуем быстрый путь: наши события лежат под именем `${uid}.ics`,
+ * поэтому достаточно одного GET с проверкой тела и одного DELETE — без
+ * перебора всего календаря. Если файла нет, в теле чужой UID или сеть
+ * подвела, падаем на полный поиск по UID: имя ресурса Яндекс вправе
+ * переименовать, и удаление по имени оставило бы событие в календаре — оно
+ * вернулось бы при следующем sync.
  */
 export async function deleteProviderEvent(
   supabase: { from: (table: string) => any },
@@ -219,14 +223,44 @@ export async function deleteProviderEvent(
     return { ok: false, error: 'caldav_no_target_calendar' };
   }
 
-  const href = await findEventResourceByUid(authHeader, target, remoteEventId);
-  if (!href) {
+  const directName = `${remoteEventId}.ics`;
+  const direct = await resourceContainsUid(
+    authHeader,
+    target,
+    directName,
+    remoteEventId
+  );
+
+  if (direct === 'match') {
+    const deletedDirect = await deleteCalendarEvent(
+      authHeader,
+      target,
+      directName
+    );
+    if (!deletedDirect.ok) {
+      return { ok: false, error: deletedDirect.error };
+    }
+    return {
+      ok: true,
+      result: { deleted: true, missing: deletedDirect.missing },
+    };
+  }
+
+  const found = await findEventResourceByUid(authHeader, target, remoteEventId);
+  if (!found.ok) {
+    // Проверить не смогли (сеть, таймаут, список календаря не отдался):
+    // локальную строку удалять нельзя, иначе событие исчезнет из приложения,
+    // но останется в календаре.
+    return { ok: false, error: found.error };
+  }
+
+  if (!found.href) {
     // У провайдера события уже нет — удалять нечего, но локальную строку
     // убрать надо, иначе она останется висеть в приложении.
     return { ok: true, result: { deleted: true, missing: true } };
   }
 
-  const resourceName = href.split('/').pop() || `${remoteEventId}.ics`;
+  const resourceName = found.href.split('/').pop() || directName;
   const deleted = await deleteCalendarEvent(authHeader, target, resourceName);
   if (!deleted.ok) {
     return { ok: false, error: deleted.error };
