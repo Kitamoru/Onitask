@@ -93,6 +93,31 @@ export async function callCalendarSync(
 }
 
 /**
+ * Прогревает кэш целевого календаря (discovery в Edge Function).
+ *
+ * Вызывается параллельно с разбором текста события: путь календаря — самая
+ * медленная часть записи, и к моменту, когда событие готово, он уже известен.
+ * Ничего не создаёт и не меняет в календаре.
+ *
+ * Никогда не бросает: прогрев — это ускорение. Если он не успел или упал,
+ * `create_event` сделает discovery сам, как и раньше.
+ */
+export async function warmCalendarDiscovery(params: {
+  profileId: string;
+  connectionId: string;
+}): Promise<void> {
+  try {
+    await callCalendarSync('discover', {
+      profile_id: params.profileId,
+      provider: 'yandex',
+      connection_id: params.connectionId,
+    });
+  } catch (err) {
+    console.warn('[CalendarEvents] discovery warm-up failed:', err);
+  }
+}
+
+/**
  * Создаёт событие в подключённом календаре.
  *
  * Возвращает id локальной строки — по нему работает deep link «Посмотреть

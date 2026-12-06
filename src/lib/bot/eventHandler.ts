@@ -39,6 +39,7 @@ import {
   deleteCalendarEventCascade,
   findActiveCalendarConnection,
   getProfileDisplayName,
+  warmCalendarDiscovery,
 } from './calendarEvents';
 import { createInvitation, saveInvitationMessage } from './eventInvitations';
 import { transcribeTelegramVoice } from './voiceTranscribe';
@@ -270,7 +271,17 @@ async function submitEvent(
   const chatId = msg.chat.id;
   const messageId = msg.message_id;
 
+  // Прогрев discovery: путь календаря — самая медленная часть записи, и узнать
+  // его можно, пока модель разбирает текст. Не ждём: если прогрев не успел,
+  // create_event сделает discovery сам, как и раньше.
+  void warmCalendarDiscovery({
+    profileId: context.profileId,
+    connectionId: context.connection.id,
+  });
+
+  const parseStartedAt = performance.now();
   const parsed = await parseEventFromText(text, context.roster);
+  const parseMs = Math.round(performance.now() - parseStartedAt);
   if (!parsed) {
     await sendRichMessage(BOT_TOKEN!, {
       chat_id: chatId,
@@ -316,6 +327,7 @@ async function submitEvent(
     ...outcomes.filter((o) => o.kind !== 'not_found').map((o) => ({ name: o.name })),
   ];
 
+  const createStartedAt = performance.now();
   const result = await createCalendarEvent({
     profileId: context.profileId,
     connectionId: context.connection.id,
@@ -329,6 +341,7 @@ async function submitEvent(
       telemost_link: telemostLink,
     },
   });
+  const createMs = Math.round(performance.now() - createStartedAt);
 
   if (!result.ok) {
     console.error('[EventHandler] calendar create failed:', result.error);
@@ -343,6 +356,7 @@ async function submitEvent(
     return;
   }
 
+  const invitationsStartedAt = performance.now();
   const reports = await sendInvitations({
     sourceEventId: result.event_id,
     parsed,
@@ -350,6 +364,11 @@ async function submitEvent(
     outcomes,
     creatorName: context.creatorName,
   });
+  const invitationsMs = Math.round(performance.now() - invitationsStartedAt);
+
+  console.log(
+    `[EventHandler] timings_ms: parse=${parseMs}, calendar=${createMs}, invitations=${invitationsMs}`,
+  );
 
   await sendConfirmation(msg, parsed, result.event_id, telemostLink, reports, telemostFailure);
   await setMessageReaction(BOT_TOKEN!, chatId, messageId, '✅').catch(() => {});
@@ -387,50 +406,48 @@ async function sendInvitations(params: {
 }): Promise<ParticipantReport[]> {
   const { sourceEventId, parsed, inviterProfileId, outcomes, creatorName } = params;
 
-  const reports: ParticipantReport[] = [];
+  // Параллельно: каждый участник — независимая пара «запись в БД + сообщение».
+  // Порядок в карточке при этом сохраняется — Promise.all отдаёт результаты в
+  // том же порядке, в каком шли исходы.
+  return Promise.all(
+    outcomes.map(async (outcome): Promise<ParticipantReport> => {
+      if (outcome.kind === 'not_found') {
+        return { kind: 'not_found', name: outcome.name };
+      }
 
-  for (const outcome of outcomes) {
-    if (outcome.kind === 'not_found') {
-      reports.push({ kind: 'not_found', name: outcome.name });
-      continue;
-    }
+      const person = outcome.person;
+      const hasCalendar = person.connectionId !== null;
 
-    const person = outcome.person;
-    const hasCalendar = person.connectionId !== null;
+      if (!person.telegramId) {
+        return { kind: 'invited', name: outcome.name, notified: false, hasCalendar };
+      }
 
-    if (!person.telegramId) {
-      reports.push({ kind: 'invited', name: outcome.name, notified: false, hasCalendar });
-      continue;
-    }
+      const invitation = await createInvitation({
+        sourceEventId,
+        inviterProfileId,
+        inviteeProfileId: person.profileId,
+      });
 
-    const invitation = await createInvitation({
-      sourceEventId,
-      inviterProfileId,
-      inviteeProfileId: person.profileId,
-    });
+      if (!invitation.ok) {
+        console.error(
+          `[EventHandler] invitation create failed for ${person.displayName}:`,
+          invitation.error,
+        );
+        return { kind: 'invited', name: outcome.name, notified: false, hasCalendar };
+      }
 
-    if (!invitation.ok) {
-      console.error(
-        `[EventHandler] invitation create failed for ${person.displayName}:`,
-        invitation.error,
-      );
-      reports.push({ kind: 'invited', name: outcome.name, notified: false, hasCalendar });
-      continue;
-    }
+      const sent = await sendInvitationMessage({
+        telegramId: person.telegramId,
+        invitationId: invitation.id,
+        creatorName,
+        title: parsed.title,
+        startAt: parsed.start_at,
+        hasCalendar,
+      });
 
-    const sent = await sendInvitationMessage({
-      telegramId: person.telegramId,
-      invitationId: invitation.id,
-      creatorName,
-      title: parsed.title,
-      startAt: parsed.start_at,
-      hasCalendar,
-    });
-
-    reports.push({ kind: 'invited', name: outcome.name, notified: sent, hasCalendar });
-  }
-
-  return reports;
+      return { kind: 'invited', name: outcome.name, notified: sent, hasCalendar };
+    })
+  );
 }
 
 /**

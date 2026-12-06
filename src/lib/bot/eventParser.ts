@@ -93,7 +93,7 @@ ${rosterBlock ? `<context>\n${rosterBlock}\n</context>\n` : ''}
 2. start_at: ISO 8601 дата и время начала со смещением ${MSK_OFFSET} (YYYY-MM-DDTHH:mm:ss${MSK_OFFSET}). Если указано только «завтра» без времени — Assume 09:00. Если указано время без даты — сегодня.
 3. end_at: ISO 8601 дата и время окончания со смещением ${MSK_OFFSET}. По умолчанию = start_at + 1 час, если не указано иное.
 4. reminder_minutes_before: извлеки из слов «за X минут», «за X часов», «за день», «напомни». Допустимые значения: 5, 10, 15, 30, 60, 1440. Если напоминание не названо — 15. Если пользователь ЯВНО сказал «без напоминания» / «не напоминай» — 0 (ноль, не null!).
-5. participants: извлеки упомянутых людей. Если человек есть в списке УЧАСТНИКИ — верни его display_name ТОЧНО как в списке, даже если пользователь назвал его иначе («Булат» → "truebulat"). Если человека в списке нет — верни имя так, как услышал. Если никто не упомянут — пустой массив [].
+5. participants: извлеки ВСЕХ упомянутых людей — каждого отдельным элементом массива, в порядке упоминания. Не ограничивайся одним человеком: «созвон с Булатом и Леной» — это два элемента. Если человек есть в списке УЧАСТНИКИ — верни его display_name ТОЧНО как в списке, даже если пользователь назвал его иначе («Булат» → "truebulat"). Если человека в списке нет — верни имя так, как услышал. Если никто не упомянут — пустой массив [].
 6. create_telemost: true если в тексте есть слова «телемост», «созвон», «видеоконференция», «звонок», «видеозвонок», «online-встреча». Иначе false.
 7. description: краткое описание события или null.
 
@@ -220,7 +220,7 @@ async function tryProvider(
   try {
     const raw =
       provider === 'neuraldeep'
-        ? await chatNeuralDeep({ prompt, temperature: 0.1, max_tokens: 800 })
+        ? await chatNeuralDeep({ prompt, temperature: 0.1, max_tokens: 400 })
         : await chatCompletionGptOss({ prompt });
 
     if (!raw.trim()) {
@@ -236,6 +236,174 @@ async function tryProvider(
   }
 }
 
+/** Месяцы для разбора «12 декабря». */
+const MONTH_WORDS: Record<string, number> = {
+  января: 0,
+  февраля: 1,
+  марта: 2,
+  апреля: 3,
+  мая: 4,
+  июня: 5,
+  июля: 6,
+  августа: 7,
+  сентября: 8,
+  октября: 9,
+  ноября: 10,
+  декабря: 11,
+};
+
+/**
+ * Речевые заполнители, которые не должны попадать в название.
+ *
+ * Границы слова через `\b` здесь не годятся: в JS `\b` опирается на латиницу и
+ * цифры, и для кириллицы он не срабатывает — заполнители оставались бы в
+ * названии. Поэтому границы заданы пробелами явно.
+ */
+const FILLER_WORDS = /(?:^|\s)(ну|короче|так|эээ|ммм|слушай|значит|типа|вот)(?=\s|$)/gi;
+
+function pad(value: number, size: number): string {
+  return String(value).padStart(size, '0');
+}
+
+/** Дата в московском календаре, сдвинутая на несколько дней. */
+function shiftDays(
+  base: { y: number; m: number; d: number },
+  days: number
+): { y: number; m: number; d: number } {
+  const dt = new Date(Date.UTC(base.y, base.m, base.d + days));
+  return { y: dt.getUTCFullYear(), m: dt.getUTCMonth(), d: dt.getUTCDate() };
+}
+
+/**
+ * Детерминированный разбор события — последняя ступень цепочки.
+ *
+ * Срабатывает, только когда обе модели отказали: раньше в этом случае бот
+ * отвечал «не удалось распознать событие», хотя дата и время часто названы
+ * прямо в тексте. Модель лучше понимает речь, поэтому это не замена ей, а
+ * страховка от полного отказа.
+ *
+ * Что понимает: «сегодня / завтра / послезавтра», «12.12», «12 декабря»,
+ * «в 15:00», «в 3 часа дня», «на 2 часа», «за 30 минут», «без напоминания».
+ * Участников находит только по точному вхождению `display_name` в текст —
+ * «Булат» без модели в `truebulat` не превратится, и такой участник честно
+ * попадёт в «участник не найден».
+ *
+ * Возвращает null, если в тексте нет ни даты, ни времени: гадать нельзя.
+ */
+export function parseEventDeterministic(
+  userInput: string,
+  roster: EventRoster = { people: [], contexts: [] },
+  now: Date = new Date()
+): ParsedEvent | null {
+  const text = userInput.trim();
+  if (!text) return null;
+
+  const lower = text.toLowerCase();
+  const mskNow = new Date(now.getTime() + MSK_OFFSET_MS);
+  const today = {
+    y: mskNow.getUTCFullYear(),
+    m: mskNow.getUTCMonth(),
+    d: mskNow.getUTCDate(),
+  };
+
+  let date: { y: number; m: number; d: number } | null = null;
+  const numeric = lower.match(/(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?/);
+  const worded = numeric
+    ? null
+    : lower.match(
+        /(\d{1,2})\s+(января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)/
+      );
+
+  if (numeric) {
+    const year = numeric[3] ? Number(numeric[3]) : today.y;
+    date = {
+      y: year < 100 ? year + 2000 : year,
+      m: Number(numeric[2]) - 1,
+      d: Number(numeric[1]),
+    };
+  } else if (worded) {
+    date = { y: today.y, m: MONTH_WORDS[worded[2]], d: Number(worded[1]) };
+  } else if (/послезавтра/.test(lower)) {
+    date = shiftDays(today, 2);
+  } else if (/завтра/.test(lower)) {
+    date = shiftDays(today, 1);
+  } else if (/сегодня/.test(lower)) {
+    date = today;
+  }
+
+  let hour: number | null = null;
+  let minute = 0;
+  const withMinutes = lower.match(/в\s*(\d{1,2})[:.](\d{2})/);
+  const hourOnly = withMinutes
+    ? null
+    : lower.match(/в\s*(\d{1,2})\s*(утра|вечера|дня|ночи|часов|час)?/);
+
+  if (withMinutes) {
+    hour = Number(withMinutes[1]);
+    minute = Number(withMinutes[2]);
+  } else if (hourOnly) {
+    hour = Number(hourOnly[1]);
+    const part = hourOnly[2];
+    if ((part === 'вечера' || part === 'дня') && hour < 12) hour += 12;
+    if (part === 'ночи' && hour === 12) hour = 0;
+  }
+
+  if (date === null && hour === null) return null;
+  if (date === null) date = today;
+  if (hour === null) hour = 9;
+
+  const startMs = Date.parse(
+    `${pad(date.y, 4)}-${pad(date.m + 1, 2)}-${pad(date.d, 2)}T${pad(hour, 2)}:${pad(
+      minute,
+      2
+    )}:00${MSK_OFFSET}`
+  );
+  if (!Number.isFinite(startMs)) return null;
+
+  let durationMs = DEFAULT_DURATION_MS;
+  const hours = lower.match(/на\s*(\d+(?:[.,]\d+)?)\s*(час|часа|часов)/);
+  const minutes = lower.match(/на\s*(\d+)\s*(минут|минуты|мин)/);
+  if (hours) {
+    durationMs = Math.round(Number(hours[1].replace(',', '.')) * 60 * 60 * 1000);
+  } else if (minutes) {
+    durationMs = Number(minutes[1]) * 60 * 1000;
+  }
+  if (durationMs <= 0) durationMs = DEFAULT_DURATION_MS;
+
+  let reminder: number = DEFAULT_REMINDER_MINUTES;
+  if (/без напоминания|не напоминай/.test(lower)) {
+    reminder = 0;
+  } else if (/за\s*день/.test(lower)) {
+    reminder = 1440;
+  } else if (/за\s*час/.test(lower)) {
+    reminder = 60;
+  } else {
+    const explicitReminder = lower.match(/за\s*(\d+)\s*(минут|минуты|мин)/);
+    if (explicitReminder) reminder = Number(explicitReminder[1]);
+  }
+
+  const participants = roster.people
+    .filter((person) => {
+      const name = person.displayName.toLowerCase().replace(/^@+/, '');
+      return name.length > 0 && lower.includes(name);
+    })
+    .map((person) => ({ name: person.displayName }));
+
+  const title = text.replace(FILLER_WORDS, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  if (!title) return null;
+
+  return normalizeParsedEvent({
+    title,
+    description: null,
+    start_at: new Date(startMs).toISOString(),
+    end_at: new Date(startMs + durationMs).toISOString(),
+    reminder_minutes_before: reminder,
+    participants,
+    create_telemost:
+      /телемост|созвон|видеозвонок|видеоконференц|звонок|online-встреч/i.test(lower),
+  });
+}
+
 /**
  * Парсит текст события через LLM.
  *
@@ -243,9 +411,9 @@ async function tryProvider(
  * него промпт остаётся прежним: модель вернёт имена как услышала, и они
  * честно попадут в «участник не найден».
  *
- * Возвращает ParsedEvent или null, если ни один провайдер не дал валидного
- * события. null — это не «событие не распознано», а «не справились обе модели»:
- * хендлер в этом случае просит переформулировать.
+ * Возвращает ParsedEvent или null. null — это не «событие не распознано», а
+ * «не справились ни модели, ни детерминированный разбор»: хендлер в этом
+ * случае просит переформулировать.
  */
 export async function parseEventFromText(
   userInput: string,
@@ -270,6 +438,19 @@ export async function parseEventFromText(
 
     chain.push({ provider, status: 'error', error });
     console.error(`[EventParser] ${provider} failed:`, error);
+  }
+
+  // Последняя ступень — детерминированный разбор: дата и время в тексте часто
+  // названы прямо, и отказ обеих моделей не должен означать «не удалось
+  // распознать событие».
+  const fallback = parseEventDeterministic(userInput, roster);
+  if (fallback) {
+    console.warn(
+      `[EventParser] deterministic fallback used, attempts_ms: ${Math.round(
+        performance.now() - startedAt,
+      )}`,
+    );
+    return fallback;
   }
 
   console.error(

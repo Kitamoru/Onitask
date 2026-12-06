@@ -22,7 +22,7 @@ import {
   resourceContainsUid,
   type CalDavCalendar,
 } from '../../supabase/functions/calendar-sync/caldav';
-import { deleteProviderEvent } from '../../supabase/functions/calendar-sync/event-write';
+import { deleteProviderEvent, createProviderEvent } from '../../supabase/functions/calendar-sync/event-write';
 
 const CALENDAR: CalDavCalendar = {
   href: '/calendars/user/events-1/',
@@ -387,5 +387,165 @@ describe('findEventResourceByUid — параллельный обход', () =>
       ok: false,
       error: 'caldav_list_failed_500',
     });
+  });
+});
+
+// ─── Кэш целевого календаря ───────────────────────────────────────────────────
+// Discovery (корень → principal → home set) — три запроса к Яндексу до первой
+// полезной операции. Путь коллекции меняется редко, поэтому он кэшируется в
+// calendar_connections. Кэш — ускорение, а не источник правды: любой
+// подозрительный ответ обязан приводить к повторному discovery.
+interface CacheUpdate {
+  table: string;
+  patch: Record<string, unknown>;
+}
+
+function supabaseStub(updates: CacheUpdate[]) {
+  return {
+    from: (table: string) => ({
+      insert: () => ({
+        select: () => ({
+          single: async () => ({ data: { id: 'evt-local' }, error: null }),
+        }),
+      }),
+      update: (patch: Record<string, unknown>) => ({
+        eq: async () => {
+          updates.push({ table, patch });
+          return { error: null };
+        },
+      }),
+    }),
+  };
+}
+
+const EVENT_INPUT = {
+  title: 'Встреча',
+  description: null,
+  startAt: '2026-12-05T14:00:00.000Z',
+  endAt: '2026-12-05T15:00:00.000Z',
+  reminderMinutesBefore: 15,
+  participants: [],
+  telemostLink: null,
+};
+
+const STALE_CALENDAR: CalDavCalendar = {
+  href: '/calendars/user/old-events/',
+  displayName: 'Старый календарь',
+};
+
+describe('createProviderEvent — кэш целевого календаря', () => {
+  it('свежий кэш: один PUT и ни одного запроса discovery', async () => {
+    const calls = installFetch((url, method) => {
+      if (method === 'PUT' && url.startsWith(`${CALDAV_HOST}${CALENDAR.href}`)) {
+        return new Response(null, { status: 201 });
+      }
+      throw new Error(`unexpected request ${method} ${url}`);
+    });
+    const updates: CacheUpdate[] = [];
+
+    const result = await createProviderEvent(supabaseStub(updates), {
+      profileId: 'p1',
+      connectionId: 'conn-1',
+      provider: 'yandex',
+      ...CREDS,
+      cachedCalendar: CALENDAR,
+      event: EVENT_INPUT,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls.filter((c) => c.method === 'PROPFIND')).toHaveLength(0);
+    expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1);
+    // Кэш только что сработал — переписывать его незачем.
+    expect(updates.filter((u) => u.table === 'calendar_connections')).toHaveLength(0);
+  });
+
+  it('кэш устарел (404 на PUT): discovery, запись в кэш и повторный PUT', async () => {
+    let putsOnStale = 0;
+    const calls = installFetch((url, method) => {
+      const discovered = discoveryResponse(url);
+      if (discovered) return discovered;
+      if (method === 'PUT' && url.startsWith(`${CALDAV_HOST}${STALE_CALENDAR.href}`)) {
+        putsOnStale += 1;
+        return new Response('', { status: 404 });
+      }
+      if (method === 'PUT' && url.startsWith(`${CALDAV_HOST}${CALENDAR.href}`)) {
+        return new Response(null, { status: 201 });
+      }
+      throw new Error(`unexpected request ${method} ${url}`);
+    });
+    const updates: CacheUpdate[] = [];
+
+    const result = await createProviderEvent(supabaseStub(updates), {
+      profileId: 'p1',
+      connectionId: 'conn-1',
+      provider: 'yandex',
+      ...CREDS,
+      cachedCalendar: STALE_CALENDAR,
+      event: EVENT_INPUT,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(putsOnStale).toBe(1);
+    expect(calls.some((c) => c.method === 'PROPFIND')).toBe(true);
+
+    const cacheUpdate = updates.find((u) => u.table === 'calendar_connections');
+    expect(cacheUpdate?.patch.caldav_calendar_href).toBe(CALENDAR.href);
+  });
+});
+
+describe('deleteProviderEvent — кэш целевого календаря', () => {
+  it('свежий кэш: GET + DELETE, без discovery', async () => {
+    const calls = installFetch((url, method) => {
+      if (url === directUrl(UID) && method === 'GET') {
+        return new Response(ics(UID), { status: 200 });
+      }
+      if (url === directUrl(UID) && method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected request ${method} ${url}`);
+    });
+
+    const result = await deleteProviderEvent(SUPABASE_STUB, {
+      ...CREDS,
+      remoteEventId: UID,
+      connectionId: 'conn-1',
+      cachedCalendar: CALENDAR,
+    });
+
+    expect(result).toEqual({ ok: true, result: { deleted: true } });
+    expect(calls.filter((c) => c.method === 'PROPFIND')).toHaveLength(0);
+  });
+
+  it('кэш устарел: 404 на нём не значит «события нет» — перепроверяем discovery', async () => {
+    const calls = installFetch((url, method) => {
+      if (url.startsWith(`${CALDAV_HOST}${STALE_CALENDAR.href}`)) {
+        return new Response('', { status: 404 });
+      }
+      const discovered = discoveryResponse(url);
+      if (discovered) return discovered;
+      if (url === directUrl(UID) && method === 'GET') {
+        return new Response(ics(UID), { status: 200 });
+      }
+      if (url === directUrl(UID) && method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`unexpected request ${method} ${url}`);
+    });
+    const updates: CacheUpdate[] = [];
+
+    const result = await deleteProviderEvent(supabaseStub(updates), {
+      ...CREDS,
+      remoteEventId: UID,
+      connectionId: 'conn-1',
+      cachedCalendar: STALE_CALENDAR,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(calls.filter((c) => c.method === 'DELETE')).toEqual([
+      { url: directUrl(UID), method: 'DELETE' },
+    ]);
+
+    const cacheUpdate = updates.find((u) => u.table === 'calendar_connections');
+    expect(cacheUpdate?.patch.caldav_calendar_href).toBe(CALENDAR.href);
   });
 });

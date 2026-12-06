@@ -31,6 +31,7 @@ const mockDeleteCalendarEvent = vi.hoisted(() => vi.fn<any[], any>());
 const mockDeleteCalendarEventCascade = vi.hoisted(() => vi.fn<any[], any>());
 const mockFindActiveCalendarConnection = vi.hoisted(() => vi.fn<any[], any>());
 const mockGetProfileDisplayName = vi.hoisted(() => vi.fn<any[], any>());
+const mockWarmCalendarDiscovery = vi.hoisted(() => vi.fn<any[], any>());
 const mockLinkEventCopy = vi.hoisted(() => vi.fn<any[], any>());
 const mockLoadEventRoster = vi.hoisted(() => vi.fn<any[], any>());
 const mockCreateInvitation = vi.hoisted(() => vi.fn<any[], any>());
@@ -130,6 +131,7 @@ vi.mock('../../src/lib/bot/calendarEvents', () => ({
   getProfileDisplayName: (profileId: string) =>
     mockGetProfileDisplayName(profileId),
   linkEventCopy: (params: any) => mockLinkEventCopy(params),
+  warmCalendarDiscovery: (params: any) => mockWarmCalendarDiscovery(params),
 }));
 
 vi.mock('../../src/lib/bot/voiceTranscribe', () => ({
@@ -194,6 +196,7 @@ function resetMocks() {
   mockLoadEventRoster.mockResolvedValue({ people: [], contexts: [] });
   mockGetProfileDisplayName.mockResolvedValue('kitamoru');
   mockLinkEventCopy.mockResolvedValue({ ok: true });
+  mockWarmCalendarDiscovery.mockResolvedValue(undefined);
   mockCreateInvitation.mockResolvedValue({ ok: true, id: 'inv-1' });
   mockSaveInvitationMessage.mockResolvedValue(undefined);
   mockSendMessage.mockResolvedValue({ message_id: 500 });
@@ -669,5 +672,62 @@ describe('handleEventCommand: участники', () => {
     await handleEventCommand(textMsg, 'Встреча с Булатом');
 
     expect(mockParseEventFromText.mock.calls[0][1]).toEqual(roster);
+  });
+
+  it('три упомянутых участника получают три приглашения', async () => {
+    // Ограничение «только один приглашённый» жило в промпте: модель возвращала
+    // первого упомянутого человека. Хендлер обязан разослать приглашения всем.
+    const leo = {
+      profileId: 'p-leo',
+      displayName: 'leo07081980',
+      telegramId: 888,
+      connectionId: 'conn-leo',
+    };
+    mockLoadEventRoster.mockResolvedValue({
+      people: [bulat, { ...elenaNoCalendar, connectionId: 'conn-elena' }, leo],
+      contexts: [],
+    });
+    mockParseEventFromText.mockResolvedValue({
+      ...parsedEvent,
+      participants: [
+        { name: 'truebulat' },
+        { name: 'elena_gordok' },
+        { name: 'leo07081980' },
+      ],
+    });
+
+    await handleEventCommand(textMsg, 'Созвон с Булатом, Еленой и Лёвой');
+
+    expect(mockCreateInvitation).toHaveBeenCalledTimes(3);
+    expect(mockCreateInvitation.mock.calls.map((call) => call[0].inviteeProfileId)).toEqual([
+      'p-bulat',
+      'p-elena',
+      'p-leo',
+    ]);
+
+    // В календарь уходят создатель и все трое — в порядке упоминания.
+    expect(mockCreateCalendarEvent.mock.calls[0][0].event.participants).toEqual([
+      { name: 'kitamoru' },
+      { name: 'truebulat' },
+      { name: 'elena_gordok' },
+      { name: 'leo07081980' },
+    ]);
+
+    const html = lastHtml();
+    expect(html).toContain('truebulat — приглашение отправлено');
+    expect(html).toContain('elena_gordok — приглашение отправлено');
+    expect(html).toContain('leo07081980 — приглашение отправлено');
+  });
+
+  it('прогрев discovery запускается с подключением пользователя', async () => {
+    // Путь календаря — самая медленная часть записи, и узнать его можно, пока
+    // модель разбирает текст. Если прогрев не успел, create_event сделает
+    // discovery сам.
+    await handleEventCommand(textMsg, 'Встреча с Булатом');
+
+    expect(mockWarmCalendarDiscovery).toHaveBeenCalledWith({
+      profileId: 'profile-uuid',
+      connectionId: 'conn-1',
+    });
   });
 });

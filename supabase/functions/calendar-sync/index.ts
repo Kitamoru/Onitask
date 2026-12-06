@@ -35,6 +35,7 @@
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { parseVEvents, type ParsedEvent } from './ical.ts';
+import { discoverCalendars, pickTargetCalendar, type CalDavCalendar } from './caldav.ts';
 import { createProviderEvent, deleteProviderEvent } from './event-write.ts';
 
 interface CalendarConnection {
@@ -47,6 +48,10 @@ interface CalendarConnection {
   token_expires_at: string | null;
   is_active: boolean;
   last_sync_at: string | null;
+  /** Кэш целевого календаря (миграция 153). */
+  caldav_calendar_href?: string | null;
+  caldav_calendar_name?: string | null;
+  caldav_discovery_at?: string | null;
 }
 
 interface CalendarEventPayload {
@@ -183,7 +188,7 @@ async function loadOwnedConnection(
 ): Promise<{ data: CalendarConnection | null; error: unknown }> {
   const { data, error } = await supabase
     .from('calendar_connections')
-    .select('id,profile_id,provider,provider_account_email,oauth_tokens_b64,caldav_password_b64,token_expires_at,is_active,last_sync_at')
+    .select('id,profile_id,provider,provider_account_email,oauth_tokens_b64,caldav_password_b64,token_expires_at,is_active,last_sync_at,caldav_calendar_href,caldav_calendar_name,caldav_discovery_at')
     .eq('id', connectionId)
     .maybeSingle();
 
@@ -193,6 +198,33 @@ async function loadOwnedConnection(
     return { data: null, error: 'not_owner' };
   }
   return { data: data as CalendarConnection, error: null };
+}
+
+/** Сколько кэш целевого календаря считается свежим. */
+const DISCOVERY_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Кэш целевого календаря из подключения — или null.
+ *
+ * null означает «делать discovery»: кэша нет, он старше TTL или записан без
+ * даты. Устаревший кэш не опасен (запись и удаление перепроверяют его
+ * результат), но и смысла в нём нет — за неделю календарь могли переименовать.
+ */
+function cachedCalendarOf(connection: {
+  caldav_calendar_href?: string | null;
+  caldav_calendar_name?: string | null;
+  caldav_discovery_at?: string | null;
+}): CalDavCalendar | null {
+  const href = connection.caldav_calendar_href;
+  if (!href) return null;
+
+  const discoveredAt = connection.caldav_discovery_at
+    ? Date.parse(connection.caldav_discovery_at)
+    : NaN;
+  if (!Number.isFinite(discoveredAt)) return null;
+  if (Date.now() - discoveredAt > DISCOVERY_CACHE_TTL_MS) return null;
+
+  return { href, displayName: connection.caldav_calendar_name ?? null };
 }
 
 /**
@@ -215,13 +247,20 @@ async function removeEventRow(
   if (row.connection_id) {
     const { data: conn, error: connErr } = await supabase
       .from('calendar_connections')
-      .select('provider_account_email, caldav_password_b64')
+      .select('id, provider_account_email, caldav_password_b64, caldav_calendar_href, caldav_calendar_name, caldav_discovery_at')
       .eq('id', row.connection_id)
       .maybeSingle();
 
     if (connErr) return { ok: false, error: 'connection_fetch_failed' };
 
-    const connection = conn as { provider_account_email: string; caldav_password_b64: string | null } | null;
+    const connection = conn as {
+      id: string;
+      provider_account_email: string;
+      caldav_password_b64: string | null;
+      caldav_calendar_href: string | null;
+      caldav_calendar_name: string | null;
+      caldav_discovery_at: string | null;
+    } | null;
 
     if (connection?.caldav_password_b64) {
       let password: string;
@@ -236,6 +275,8 @@ async function removeEventRow(
         login: connection.provider_account_email,
         caldavPassword: password,
         remoteEventId: row.remote_event_id,
+        connectionId: connection.id,
+        cachedCalendar: cachedCalendarOf(connection),
       });
       if (!removed.ok) {
         console.error('calendar_sync: delete_event failed', removed.error);
@@ -591,7 +632,7 @@ serve(async (req: Request) => {
     }
     
     const body = await req.json();
-    const { profile_id, provider, action = 'sync' } = body as { profile_id?: string; provider?: 'yandex'; action?: 'sync' | 'connect' | 'disconnect' | 'set_password' | 'create_event' | 'delete_event' | 'delete_event_cascade' | 'create_telemost_conference' };
+    const { profile_id, provider, action = 'sync' } = body as { profile_id?: string; provider?: 'yandex'; action?: 'sync' | 'connect' | 'disconnect' | 'set_password' | 'create_event' | 'delete_event' | 'delete_event_cascade' | 'create_telemost_conference' | 'discover' };
     console.log('calendar_sync: action=', action, 'profile_id=', profile_id, 'provider=', provider);
     
     if (!profile_id) return new Response(JSON.stringify({ error: 'profile_id is required' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
@@ -828,6 +869,67 @@ serve(async (req: Request) => {
       return new Response(JSON.stringify({ message: 'CalDAV password saved' }), { status: 200, headers: { 'Content-Type': 'application/json' } });
     }
 
+    // ═══ Discover (прогрев кэша целевого календаря) ═══
+    // Бот вызывает это параллельно с разбором текста: к моменту, когда событие
+    // готово к записи, путь календаря уже известен, и create_event обходится
+    // без discovery. В календарь ничего не пишется — только читается структура.
+    if (action === 'discover') {
+      const { connection_id: discoverTargetId } = body as { connection_id?: string };
+      if (!discoverTargetId) {
+        return new Response(JSON.stringify({ error: 'missing_connection_id' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const { data: discoverConnection, error: discoverConnErr } = await loadOwnedConnection(supabase, discoverTargetId, profile_id);
+      if (discoverConnErr === 'not_owner') {
+        return new Response(JSON.stringify({ error: 'forbidden' }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (discoverConnErr || !discoverConnection) {
+        return new Response(JSON.stringify({ error: discoverConnErr ? 'connection_fetch_failed' : 'no_connection' }), { status: discoverConnErr ? 500 : 404, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (!discoverConnection.caldav_password_b64) {
+        return new Response(JSON.stringify({ error: 'caldav_password_required' }), { status: 428, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      let discoverPassword: string;
+      try {
+        discoverPassword = await decryptSecret(discoverConnection.caldav_password_b64, encryptionKey);
+      } catch (pwErr) {
+        console.error('calendar_sync: caldav password decryption failed on discover', pwErr);
+        return new Response(JSON.stringify({ error: 'caldav_password_undecryptable' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const discoverAuthHeader = `Basic ${btoa(`${discoverConnection.provider_account_email}:${discoverPassword}`)}`;
+      const discovered = await discoverCalendars(discoverAuthHeader);
+      if (!discovered.ok) {
+        return new Response(JSON.stringify({ error: discovered.error }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const target = pickTargetCalendar(discovered.calendars);
+      if (!target) {
+        return new Response(JSON.stringify({ error: 'caldav_no_target_calendar' }), { status: 502, headers: { 'Content-Type': 'application/json' } });
+      }
+
+      const { error: cacheErr } = await supabase
+        .from('calendar_connections')
+        .update({
+          caldav_calendar_href: target.href,
+          caldav_calendar_name: target.displayName,
+          caldav_discovery_at: new Date().toISOString(),
+        })
+        .eq('id', discoverTargetId);
+
+      if (cacheErr) {
+        // Прогрев не сохранился — не страшно: create_event сделает discovery сам.
+        console.warn('calendar_sync: discovery cache not saved:', cacheErr.message);
+      }
+
+      return new Response(JSON.stringify({
+        ok: true,
+        calendar_href: target.href,
+        calendar_name: target.displayName,
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+
     // ═══ Create event (Telegram /event) ═══
     if (action === 'create_event') {
       const { connection_id: createTargetId, event } = body as {
@@ -884,6 +986,7 @@ serve(async (req: Request) => {
         provider: 'yandex',
         login: createConnection.provider_account_email,
         caldavPassword: createPassword,
+        cachedCalendar: cachedCalendarOf(createConnection),
         event: {
           title: event.title,
           description: event.description ?? null,

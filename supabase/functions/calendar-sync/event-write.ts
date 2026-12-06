@@ -13,6 +13,7 @@ import {
   deleteCalendarEvent,
   findEventResourceByUid,
   resourceContainsUid,
+  type CalDavCalendar,
 } from './caldav.ts';
 
 export interface ProviderEventInput {
@@ -43,6 +44,12 @@ export interface ProviderDeleteResult {
   missing?: boolean;
 }
 
+/** Исход одной попытки удаления на конкретном календаре. */
+type DeleteAttempt =
+  | { kind: 'deleted'; missing?: boolean }
+  | { kind: 'missing' }
+  | { kind: 'error'; error: string };
+
 /** UID события: уникален во времени и узнаваем при разборе .ics. */
 function buildUid(): string {
   return `${crypto.randomUUID()}@onitask`;
@@ -56,6 +63,52 @@ function buildUid(): string {
  */
 function buildAuthHeader(login: string, caldavPassword: string): string {
   return `Basic ${btoa(`${login}:${caldavPassword}`)}`;
+}
+
+/**
+ * Ответы PUT, которые означают «календарь по этому пути больше не тот»:
+ * коллекцию переименовали, удалили или доступ к ней закрыли. Только на них
+ * повторяем discovery — на 401 (пароль), 412 (ресурс существует) и сетевых
+ * сбоях discovery не поможет и только добавит задержки.
+ */
+const STALE_CALENDAR_PUT = /^caldav_put_failed_(403|404|405|410)$/;
+
+/** Полный discovery + выбор целевого календаря. */
+async function discoverTarget(
+  authHeader: string
+): Promise<{ ok: true; target: CalDavCalendar } | { ok: false; error: string }> {
+  const discovered = await discoverCalendars(authHeader);
+  if (!discovered.ok) return { ok: false, error: discovered.error };
+
+  const target = pickTargetCalendar(discovered.calendars);
+  if (!target) return { ok: false, error: 'caldav_no_target_calendar' };
+
+  return { ok: true, target };
+}
+
+/**
+ * Запоминает целевой календарь, чтобы следующие операции не делали discovery.
+ *
+ * Ошибка записи кэша не влияет на результат операции: событие уже создано или
+ * удалено, а кэш — это ускорение, а не условие успеха.
+ */
+async function saveCalendarCache(
+  supabase: { from: (table: string) => any },
+  connectionId: string,
+  target: CalDavCalendar
+): Promise<void> {
+  const { error } = await supabase
+    .from('calendar_connections')
+    .update({
+      caldav_calendar_href: target.href,
+      caldav_calendar_name: target.displayName,
+      caldav_discovery_at: new Date().toISOString(),
+    })
+    .eq('id', connectionId);
+
+  if (error) {
+    console.warn('calendar_sync: discovery cache not saved:', error.message);
+  }
 }
 
 /**
@@ -76,6 +129,8 @@ export async function createProviderEvent(
     provider: 'yandex';
     login: string;
     caldavPassword: string;
+    /** Кэш целевого календаря из calendar_connections; null — делать discovery. */
+    cachedCalendar?: CalDavCalendar | null;
     event: ProviderEventInput;
   }
 ): Promise<
@@ -84,16 +139,6 @@ export async function createProviderEvent(
 > {
   const { profileId, connectionId, login, caldavPassword, event } = args;
   const authHeader = buildAuthHeader(login, caldavPassword);
-
-  const discovered = await discoverCalendars(authHeader);
-  if (!discovered.ok) {
-    return { ok: false, error: discovered.error };
-  }
-
-  const target = pickTargetCalendar(discovered.calendars);
-  if (!target) {
-    return { ok: false, error: 'caldav_no_target_calendar' };
-  }
 
   const uid = buildUid();
   const ics = buildVCalendar({
@@ -105,9 +150,26 @@ export async function createProviderEvent(
   });
 
   const resourceName = `${uid}.ics`;
-  const put = await putCalendarEvent(authHeader, target, resourceName, ics);
-  if (!put.ok) {
-    return { ok: false, error: put.error };
+
+  // Кэшированный календарь: один PUT вместо discovery + PUT. Если коллекции
+  // по этому пути больше нет, повторяем полный discovery и перезаписываем кэш.
+  let target: CalDavCalendar | null = args.cachedCalendar ?? null;
+  let put = target
+    ? await putCalendarEvent(authHeader, target, resourceName, ics)
+    : null;
+
+  if (!target || (put && !put.ok && STALE_CALENDAR_PUT.test(put.error))) {
+    const discovered = await discoverTarget(authHeader);
+    if (!discovered.ok) {
+      return { ok: false, error: discovered.error };
+    }
+    target = discovered.target;
+    await saveCalendarCache(supabase, connectionId, target);
+    put = await putCalendarEvent(authHeader, target, resourceName, ics);
+  }
+
+  if (!put || !put.ok) {
+    return { ok: false, error: put && !put.ok ? put.error : 'caldav_put_failed' };
   }
 
   // Локальное зеркало: провайдер — источник правды, поэтому provider и
@@ -190,39 +252,19 @@ async function saveEventMetadata(
 }
 
 /**
- * Удаляет событие у провайдера.
+ * Одна попытка удаления на конкретном календаре.
  *
- * Сначала пробуем быстрый путь: наши события лежат под именем `${uid}.ics`,
- * поэтому достаточно одного GET с проверкой тела и одного DELETE — без
- * перебора всего календаря. Если файла нет, в теле чужой UID или сеть
- * подвела, падаем на полный поиск по UID: имя ресурса Яндекс вправе
- * переименовать, и удаление по имени оставило бы событие в календаре — оно
- * вернулось бы при следующем sync.
+ * Сначала быстрый путь: наши события лежат под именем `${uid}.ics`, поэтому
+ * достаточно одного GET с проверкой тела и одного DELETE — без перебора всего
+ * календаря. Если файла нет, в теле чужой UID или сеть подвела, падаем на
+ * полный поиск по UID: имя ресурса Яндекс вправе переименовать, и удаление по
+ * имени оставило бы событие в календаре — оно вернулось бы при следующем sync.
  */
-export async function deleteProviderEvent(
-  supabase: { from: (table: string) => any },
-  args: {
-    login: string;
-    caldavPassword: string;
-    remoteEventId: string;
-  }
-): Promise<
-  | { ok: true; result: ProviderDeleteResult }
-  | { ok: false; error: string }
-> {
-  const { login, caldavPassword, remoteEventId } = args;
-  const authHeader = buildAuthHeader(login, caldavPassword);
-
-  const discovered = await discoverCalendars(authHeader);
-  if (!discovered.ok) {
-    return { ok: false, error: discovered.error };
-  }
-
-  const target = pickTargetCalendar(discovered.calendars);
-  if (!target) {
-    return { ok: false, error: 'caldav_no_target_calendar' };
-  }
-
+async function attemptDelete(
+  authHeader: string,
+  target: CalDavCalendar,
+  remoteEventId: string
+): Promise<DeleteAttempt> {
   const directName = `${remoteEventId}.ics`;
   const direct = await resourceContainsUid(
     authHeader,
@@ -238,12 +280,9 @@ export async function deleteProviderEvent(
       directName
     );
     if (!deletedDirect.ok) {
-      return { ok: false, error: deletedDirect.error };
+      return { kind: 'error', error: deletedDirect.error };
     }
-    return {
-      ok: true,
-      result: { deleted: true, missing: deletedDirect.missing },
-    };
+    return { kind: 'deleted', missing: deletedDirect.missing };
   }
 
   const found = await findEventResourceByUid(authHeader, target, remoteEventId);
@@ -251,20 +290,85 @@ export async function deleteProviderEvent(
     // Проверить не смогли (сеть, таймаут, список календаря не отдался):
     // локальную строку удалять нельзя, иначе событие исчезнет из приложения,
     // но останется в календаре.
-    return { ok: false, error: found.error };
+    return { kind: 'error', error: found.error };
   }
 
   if (!found.href) {
     // У провайдера события уже нет — удалять нечего, но локальную строку
     // убрать надо, иначе она останется висеть в приложении.
-    return { ok: true, result: { deleted: true, missing: true } };
+    return { kind: 'missing' };
   }
 
   const resourceName = found.href.split('/').pop() || directName;
   const deleted = await deleteCalendarEvent(authHeader, target, resourceName);
   if (!deleted.ok) {
-    return { ok: false, error: deleted.error };
+    return { kind: 'error', error: deleted.error };
   }
 
-  return { ok: true, result: { deleted: true, missing: deleted.missing } };
+  return { kind: 'deleted', missing: deleted.missing };
+}
+
+/**
+ * Удаляет событие у провайдера.
+ *
+ * Кэш целевого календаря — только ускорение. Любой исход, кроме «файл был на
+ * месте и удалился», перепроверяется полным discovery: на устаревшем пути 404
+ * выглядел бы как «события нет», и локальная строка удалилась бы, хотя событие
+ * осталось в настоящем календаре.
+ */
+export async function deleteProviderEvent(
+  supabase: { from: (table: string) => any },
+  args: {
+    login: string;
+    caldavPassword: string;
+    remoteEventId: string;
+    /** Подключение — чтобы записать кэш после discovery. */
+    connectionId?: string;
+    /** Кэш целевого календаря; null — сразу делать discovery. */
+    cachedCalendar?: CalDavCalendar | null;
+  }
+): Promise<
+  | { ok: true; result: ProviderDeleteResult }
+  | { ok: false; error: string }
+> {
+  const { login, caldavPassword, remoteEventId } = args;
+  const authHeader = buildAuthHeader(login, caldavPassword);
+
+  if (args.cachedCalendar) {
+    const cached = await attemptDelete(
+      authHeader,
+      args.cachedCalendar,
+      remoteEventId
+    );
+    if (cached.kind === 'deleted' && !cached.missing) {
+      return { ok: true, result: { deleted: true } };
+    }
+  }
+
+  const discovered = await discoverTarget(authHeader);
+  if (!discovered.ok) {
+    return { ok: false, error: discovered.error };
+  }
+
+  if (args.connectionId) {
+    await saveCalendarCache(supabase, args.connectionId, discovered.target);
+  }
+
+  const attempt = await attemptDelete(
+    authHeader,
+    discovered.target,
+    remoteEventId
+  );
+
+  if (attempt.kind === 'error') {
+    return { ok: false, error: attempt.error };
+  }
+
+  return {
+    ok: true,
+    result: {
+      deleted: true,
+      missing: attempt.kind === 'missing' ? true : attempt.missing,
+    },
+  };
 }

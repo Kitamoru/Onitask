@@ -10,6 +10,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   normalizeParsedEvent,
+  parseEventDeterministic,
   parseEventFromText,
 } from '../../src/lib/bot/eventParser';
 
@@ -275,15 +276,22 @@ describe('parseEventFromText — цепочка NeuralDeep → Groq gpt-oss', ()
     expect(mockGptOss).not.toHaveBeenCalled();
   });
 
-  it('оба провайдера упали → null (хендлер просит переформулировать)', async () => {
+  it('оба провайдера упали → событие собирает детерминированный разбор', async () => {
     mockNeuralDeep.mockRejectedValue(new Error('nd down'));
     mockGptOss.mockRejectedValue(new Error('Groq gpt-oss error 404'));
 
-    const parsed = await parseEventFromText('завтра встреча');
+    const parsed = await parseEventFromText('завтра в 15:00 встреча');
 
-    expect(parsed).toBeNull();
+    expect(parsed).not.toBeNull();
     expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
     expect(mockGptOss).toHaveBeenCalledTimes(1);
+  });
+
+  it('обе модели упали и даты в тексте нет → null (хендлер просит переформулировать)', async () => {
+    mockNeuralDeep.mockRejectedValue(new Error('nd down'));
+    mockGptOss.mockRejectedValue(new Error('groq down'));
+
+    await expect(parseEventFromText('просто поболтать')).resolves.toBeNull();
   });
 
   it('ответ fallback проходит ту же нормализацию (end_at <= start_at чинится)', async () => {
@@ -296,5 +304,78 @@ describe('parseEventFromText — цепочка NeuralDeep → Groq gpt-oss', ()
 
     expect(Date.parse(parsed!.end_at)).toBeGreaterThan(Date.parse(parsed!.start_at));
     expect(parsed?.reminder_minutes_before).toBeNull();
+  });
+});
+
+// ─── Детерминированный fallback ───────────────────────────────────────────────
+// Последняя ступень цепочки: срабатывает, когда обе модели отказали. Раньше в
+// этом случае бот отвечал «не удалось распознать событие», хотя дата и время
+// названы прямо в тексте.
+describe('parseEventDeterministic', () => {
+  // 15:00 МСК 6 декабря 2026.
+  const now = new Date('2026-12-06T12:00:00Z');
+  const roster = {
+    people: [
+      {
+        profileId: 'p-bulat',
+        displayName: 'truebulat',
+        telegramId: 555,
+        connectionId: 'conn-bulat',
+      },
+      {
+        profileId: 'p-elena',
+        displayName: 'elena_gordok',
+        telegramId: 777,
+        connectionId: null,
+      },
+    ],
+    contexts: [],
+  };
+
+  it('«завтра в 15:00» → московское время следующего дня', () => {
+    const parsed = parseEventDeterministic('завтра в 15:00 встреча с truebulat', roster, now);
+
+    expect(parsed?.start_at).toBe('2026-12-07T12:00:00.000Z');
+    expect(parsed?.end_at).toBe('2026-12-07T13:00:00.000Z');
+  });
+
+  it('время без даты — сегодня', () => {
+    const parsed = parseEventDeterministic('в 18:30 звонок', roster, now);
+
+    expect(parsed?.start_at).toBe('2026-12-06T15:30:00.000Z');
+  });
+
+  it('участники находятся по вхождению display_name в текст', () => {
+    const parsed = parseEventDeterministic(
+      'созвон завтра в 10:00 с truebulat и elena_gordok',
+      roster,
+      now
+    );
+
+    expect(parsed?.participants.map((p) => p.name)).toEqual(['truebulat', 'elena_gordok']);
+  });
+
+  it('«без напоминания» → null, а не 15 минут', () => {
+    const parsed = parseEventDeterministic('завтра в 10:00 без напоминания', roster, now);
+
+    expect(parsed?.reminder_minutes_before).toBeNull();
+  });
+
+  it('«на 2 часа» задаёт длительность', () => {
+    const parsed = parseEventDeterministic('завтра в 10:00 на 2 часа', roster, now);
+
+    expect(Date.parse(parsed!.end_at) - Date.parse(parsed!.start_at)).toBe(
+      2 * 60 * 60 * 1000
+    );
+  });
+
+  it('слово «созвон» включает телемост', () => {
+    const parsed = parseEventDeterministic('созвон завтра в 10:00', roster, now);
+
+    expect(parsed?.create_telemost).toBe(true);
+  });
+
+  it('ни даты, ни времени → null: гадать нельзя', () => {
+    expect(parseEventDeterministic('просто поболтать', roster, now)).toBeNull();
   });
 });
