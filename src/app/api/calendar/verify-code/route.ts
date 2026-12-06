@@ -32,6 +32,7 @@ async function exchangeYandexTokens(code: string): Promise<{
   access_token: string;
   refresh_token: string;
   expires_at: number;
+  scope?: string;
 }> {
   const clientId = process.env.YANDEX_OAUTH_CLIENT_ID || '';
   const clientSecret = process.env.YANDEX_OAUTH_CLIENT_SECRET || '';
@@ -61,6 +62,7 @@ async function exchangeYandexTokens(code: string): Promise<{
     access_token?: string;
     refresh_token?: string;
     expires_in?: number;
+    scope?: string;
   };
 
   if (!data.access_token) {
@@ -71,6 +73,9 @@ async function exchangeYandexTokens(code: string): Promise<{
     access_token: data.access_token,
     refresh_token: data.refresh_token || '',
     expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 31536000), // default 1 year
+    // Скоупы, выданные именно этому токену. Нужны, чтобы отличить «токен без
+    // права на Телемост» от отказа Яндекса по другой причине.
+    scope: data.scope,
   };
 }
 
@@ -195,6 +200,7 @@ export async function POST(req: NextRequest) {
         access_token: tokens.access_token,
         refresh_token: tokens.refresh_token,
         expires_at: tokens.expires_at,
+        scope: tokens.scope,
         provider_account_email: accountLogin,
       }),
     });

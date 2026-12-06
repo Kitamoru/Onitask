@@ -66,6 +66,7 @@ export async function createTelemostConference(params: {
  */
 const REAUTH_ERRORS = new Set([
   'telemost_forbidden',
+  'telemost_scope_missing',
   'token_refresh_failed',
   'oauth_tokens_undecryptable',
 ]);
@@ -77,6 +78,8 @@ export function telemostNeedsReauth(error: string): boolean {
 /** Причина для карточки — по-русски, с кодом ошибки для диагностики. */
 export function telemostFailureText(error: string, hint?: string): string {
   switch (error) {
+    case 'telemost_scope_missing':
+      return 'у токена Яндекса нет права создавать встречи — переподключите календарь и разрешите доступ к Телемосту.';
     case 'telemost_forbidden':
       return 'Яндекс не разрешил создать встречу. Переподключите календарь и разрешите доступ к Телемосту.';
     case 'token_refresh_failed':

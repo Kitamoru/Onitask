@@ -81,6 +81,7 @@ describe('createTelemostConference', () => {
 describe('telemostNeedsReauth', () => {
   it('переподключение нужно только для ошибок прав и токена', () => {
     expect(telemostNeedsReauth('telemost_forbidden')).toBe(true);
+    expect(telemostNeedsReauth('telemost_scope_missing')).toBe(true);
     expect(telemostNeedsReauth('token_refresh_failed')).toBe(true);
     expect(telemostNeedsReauth('oauth_tokens_undecryptable')).toBe(true);
     // Разовый сбой переподключением не лечится — кнопка была бы лишней.
@@ -93,6 +94,7 @@ describe('telemostFailureText', () => {
   it('для каждого известного кода есть понятный текст', () => {
     const codes = [
       'telemost_forbidden',
+      'telemost_scope_missing',
       'token_refresh_failed',
       'oauth_tokens_undecryptable',
       'telemost_no_join_url',

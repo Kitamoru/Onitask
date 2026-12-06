@@ -68,6 +68,17 @@ interface OAuthTokens {
   access_token: string;
   refresh_token: string;
   expires_at: number;
+  /**
+   * Скоупы, которые Яндекс реально выдал этому токену (поле `scope` ответа
+   * oauth.yandex.ru/token). Хранятся внутри зашифрованного JSON, поэтому
+   * наружу не утекают (INV-17), но позволяют отличить «токен без права на
+   * Телемост» от «Яндекс отказал по другой причине».
+   *
+   * У токенов, выпущенных до появления этого поля, scope отсутствует —
+   * это не повод считать их неполноценными, просто диагностика будет
+   * опираться на ответ Яндекса.
+   */
+  scope?: string;
 }
 
 // ═══════════════════════════════════════════════════════
@@ -483,9 +494,9 @@ async function exchangeYandexTokens(code: string): Promise<OAuthTokens> {
   });
   
   if (!response.ok) { const errorText = await response.text(); throw new Error(`Yandex token exchange failed: ${response.status} ${errorText}`); }
-  const data = await response.json() as { access_token?: string; refresh_token?: string; expires_in?: number };
+  const data = await response.json() as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string };
   if (!data.access_token) throw new Error('Yandex token exchange returned no access_token');
-  return { access_token: data.access_token, refresh_token: data.refresh_token || '', expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600) };
+  return { access_token: data.access_token, refresh_token: data.refresh_token || '', expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600), scope: data.scope };
 }
 
 /**
@@ -518,9 +529,12 @@ async function refreshYandexTokens(refreshToken: string): Promise<OAuthTokens> {
   });
   
   if (!response.ok) { const errorText = await response.text(); throw new Error(`Yandex token refresh failed: ${response.status} ${errorText}`); }
-  const data = await response.json() as { access_token?: string; refresh_token?: string; expires_in?: number };
+  const data = await response.json() as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string };
   if (!data.access_token) throw new Error('Yandex token refresh returned no access_token');
-  return { access_token: data.access_token, refresh_token: data.refresh_token || refreshToken, expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600) };
+  // scope приходит и при обновлении, но новые права он не добавляет — они
+  // зафиксированы в момент авторизации. Сохраняем, чтобы диагностика видела
+  // актуальное значение.
+  return { access_token: data.access_token, refresh_token: data.refresh_token || refreshToken, expires_at: Math.floor(Date.now() / 1000) + (data.expires_in || 3600), scope: data.scope };
 }
 
 // ═══════════════════════════════════════════════════════
@@ -591,6 +605,7 @@ serve(async (req: Request) => {
         access_token: incomingAccessToken, 
         refresh_token: incomingRefreshToken,
         expires_at: incomingExpiresAt,
+        scope: incomingScope,
         provider_account_email,
         caldav_password
       } = body as {
@@ -598,6 +613,7 @@ serve(async (req: Request) => {
         access_token?: string;
         refresh_token?: string;
         expires_at?: number;
+        scope?: string;
         provider_account_email?: string;
         caldav_password?: string
       };
@@ -610,7 +626,8 @@ serve(async (req: Request) => {
         tokens = { 
           access_token: incomingAccessToken, 
           refresh_token: incomingRefreshToken || '', 
-          expires_at: incomingExpiresAt || Math.floor(Date.now() / 1000) + 3600 
+          expires_at: incomingExpiresAt || Math.floor(Date.now() / 1000) + 3600,
+          scope: incomingScope,
         };
       } 
       // Case 2: Authorization code flow (legacy / direct call)
@@ -1058,6 +1075,20 @@ serve(async (req: Request) => {
         }
       }
 
+      // Скоуп выдаётся в момент авторизации и не добавляется при обновлении
+      // токена. Если его нет, Яндекс ответит 403 «недостаточно прав», поэтому
+      // проверяем заранее и говорим точно, чего не хватило. У токенов, выпущенных
+      // до сохранения scope, поля нет — тогда полагаемся на ответ Яндекса.
+      const tmGrantedScope = tmTokens.scope;
+      if (typeof tmGrantedScope === 'string' && !tmGrantedScope.includes('telemost-api:conferences.create')) {
+        console.error('calendar_sync: telemost scope missing, granted =', tmGrantedScope);
+        return new Response(JSON.stringify({
+          error: 'telemost_scope_missing',
+          granted_scope: tmGrantedScope,
+          hint: 'Re-connect the calendar and grant Telemost access.',
+        }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+      }
+
       let tmResponse: Response;
       try {
         tmResponse = await fetch(TELEMOST_API_URL, {
@@ -1079,12 +1110,15 @@ serve(async (req: Request) => {
       const tmRaw = await tmResponse.text();
 
       if (!tmResponse.ok) {
-        console.error('calendar_sync: telemost api error', tmResponse.status, tmRaw.slice(0, 500));
+        console.error('calendar_sync: telemost api error', tmResponse.status, tmRaw.slice(0, 500), 'granted_scope=', tmTokens.scope ?? 'unknown');
         const tmAuthProblem = tmResponse.status === 401 || tmResponse.status === 403;
         return new Response(JSON.stringify({
           error: tmAuthProblem ? 'telemost_forbidden' : 'telemost_api_error',
           status: tmResponse.status,
           details: tmRaw.slice(0, 500),
+          // Показываем, какие права реально есть у токена: по ним видно, что
+          // переподключение поможет, а что нет.
+          granted_scope: tmTokens.scope ?? null,
           hint: tmAuthProblem
             ? 'Re-connect the calendar and grant access to Telemost.'
             : 'Yandex Telemost rejected the request.',
