@@ -186,11 +186,11 @@ describe('промпт: модель знает часовой пояс', () => 
   });
 
   it('в промпт уходит московское время со смещением +03:00', async () => {
-    mockNeuralDeep.mockResolvedValue(JSON.stringify(base));
+    mockGptOss.mockResolvedValue(JSON.stringify(base));
 
     await parseEventFromText('завтра в 15:00 встреча');
 
-    const { prompt } = mockNeuralDeep.mock.calls[0][0] as { prompt: string };
+    const { prompt } = mockGptOss.mock.calls[0][0] as { prompt: string };
 
     expect(prompt).toContain('Europe/Moscow');
     // «Сейчас» обязано приходить со смещением: с Z модель считала бы, что
@@ -203,100 +203,100 @@ describe('промпт: модель знает часовой пояс', () => 
 // Регрессия, которую ловят эти тесты: parseEventFromText ходил напрямую в Groq
 // на llama-3.3-70b-versatile (модель удалена 2025-08-16) → 404 → null →
 // «не удалось распознать событие» в проде при зелёных тестах.
-describe('parseEventFromText — цепочка NeuralDeep → Groq gpt-oss', () => {
+describe('parseEventFromText — цепочка Groq gpt-oss → NeuralDeep', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
 
-  it('NeuralDeep отвечает валидным JSON → fallback не вызывается', async () => {
-    mockNeuralDeep.mockResolvedValue(JSON.stringify(base));
+  it('Groq gpt-oss отвечает валидным JSON → fallback не вызывается', async () => {
+    mockGptOss.mockResolvedValue(JSON.stringify(base));
 
     const parsed = await parseEventFromText('завтра в 15:00 встреча с Иваном');
 
     expect(parsed?.title).toBe('Встреча с Иваном');
-    expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
-    expect(mockGptOss).not.toHaveBeenCalled();
+    expect(mockGptOss).toHaveBeenCalledTimes(1);
+    expect(mockNeuralDeep).not.toHaveBeenCalled();
   });
 
   it('в промпт уходит пользовательский ввод', async () => {
-    mockNeuralDeep.mockResolvedValue(JSON.stringify(base));
+    mockGptOss.mockResolvedValue(JSON.stringify(base));
 
     await parseEventFromText('созвон с Петром в 10 утра');
 
-    const options = mockNeuralDeep.mock.calls[0][0] as { prompt: string };
+    const options = mockGptOss.mock.calls[0][0] as { prompt: string };
     expect(options.prompt).toContain('созвон с Петром в 10 утра');
   });
 
-  it('NeuralDeep упал (404/сеть) → событие создаётся через Groq gpt-oss', async () => {
-    mockNeuralDeep.mockRejectedValue(new Error('Neural Deep Hub error 404: model not found'));
-    mockGptOss.mockResolvedValue(JSON.stringify(base));
+  it('Groq упал (404/сеть) → событие создаётся через NeuralDeep', async () => {
+    mockGptOss.mockRejectedValue(new Error('Groq gpt-oss error 404: model not found'));
+    mockNeuralDeep.mockResolvedValue(JSON.stringify(base));
 
     const parsed = await parseEventFromText('завтра в 15:00 встреча');
 
     expect(parsed?.title).toBe('Встреча с Иваном');
-    expect(mockGptOss).toHaveBeenCalledTimes(1);
+    expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
   });
 
-  it('NeuralDeep вернул не-JSON → fallback', async () => {
-    mockNeuralDeep.mockResolvedValue('Извините, я не могу распознать это.');
-    mockGptOss.mockResolvedValue(JSON.stringify(base));
+  it('Groq вернул не-JSON → fallback', async () => {
+    mockGptOss.mockResolvedValue('Извините, я не могу распознать это.');
+    mockNeuralDeep.mockResolvedValue(JSON.stringify(base));
 
     const parsed = await parseEventFromText('завтра встреча');
 
     expect(parsed?.title).toBe('Встреча с Иваном');
-    expect(mockGptOss).toHaveBeenCalledTimes(1);
+    expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
   });
 
-  it('NeuralDeep вернул JSON без обязательных полей → fallback', async () => {
-    mockNeuralDeep.mockResolvedValue(JSON.stringify({ title: '', start_at: '', end_at: '' }));
-    mockGptOss.mockResolvedValue(JSON.stringify(base));
+  it('Groq вернул JSON без обязательных полей → fallback', async () => {
+    mockGptOss.mockResolvedValue(JSON.stringify({ title: '', start_at: '', end_at: '' }));
+    mockNeuralDeep.mockResolvedValue(JSON.stringify(base));
 
     const parsed = await parseEventFromText('завтра встреча');
 
     expect(parsed?.title).toBe('Встреча с Иваном');
-    expect(mockGptOss).toHaveBeenCalledTimes(1);
+    expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
   });
 
-  it('NeuralDeep вернул пустой content → fallback', async () => {
-    mockNeuralDeep.mockResolvedValue('   ');
-    mockGptOss.mockResolvedValue(JSON.stringify(base));
+  it('Groq вернул пустой content → fallback', async () => {
+    mockGptOss.mockResolvedValue('   ');
+    mockNeuralDeep.mockResolvedValue(JSON.stringify(base));
 
     const parsed = await parseEventFromText('завтра встреча');
 
     expect(parsed?.title).toBe('Встреча с Иваном');
-    expect(mockGptOss).toHaveBeenCalledTimes(1);
+    expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
   });
 
   it('markdown-обёртка вокруг JSON не роняет парсинг', async () => {
-    mockNeuralDeep.mockResolvedValue('```json\n' + JSON.stringify(base) + '\n```');
+    mockGptOss.mockResolvedValue('```json\n' + JSON.stringify(base) + '\n```');
 
     const parsed = await parseEventFromText('завтра встреча');
 
     expect(parsed?.title).toBe('Встреча с Иваном');
-    expect(mockGptOss).not.toHaveBeenCalled();
+    expect(mockNeuralDeep).not.toHaveBeenCalled();
   });
 
   it('оба провайдера упали → событие собирает детерминированный разбор', async () => {
+    mockGptOss.mockRejectedValue(new Error('groq down'));
     mockNeuralDeep.mockRejectedValue(new Error('nd down'));
-    mockGptOss.mockRejectedValue(new Error('Groq gpt-oss error 404'));
 
     const parsed = await parseEventFromText('завтра в 15:00 встреча');
 
     expect(parsed).not.toBeNull();
-    expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
     expect(mockGptOss).toHaveBeenCalledTimes(1);
+    expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
   });
 
   it('обе модели упали и даты в тексте нет → null (хендлер просит переформулировать)', async () => {
-    mockNeuralDeep.mockRejectedValue(new Error('nd down'));
     mockGptOss.mockRejectedValue(new Error('groq down'));
+    mockNeuralDeep.mockRejectedValue(new Error('nd down'));
 
     await expect(parseEventFromText('просто поболтать')).resolves.toBeNull();
   });
 
   it('ответ fallback проходит ту же нормализацию (end_at <= start_at чинится)', async () => {
-    mockNeuralDeep.mockRejectedValue(new Error('nd down'));
-    mockGptOss.mockResolvedValue(
+    mockGptOss.mockRejectedValue(new Error('groq down'));
+    mockNeuralDeep.mockResolvedValue(
       JSON.stringify({ ...base, end_at: base.start_at, reminder_minutes_before: 0 }),
     );
 

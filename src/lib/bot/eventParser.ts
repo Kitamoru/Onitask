@@ -2,8 +2,11 @@
 // Системный промт убирает речевой мусор, извлекает структуру события.
 //
 // Цепочка провайдеров (обе в JSON mode):
-//   1. NeuralDeep qwen3.6-35b-a3b-noreason — primary
-//   2. Groq openai/gpt-oss-120b — fallback, если primary упал или вернул мусор
+//   1. Groq openai/gpt-oss-120b — primary
+//   2. NeuralDeep qwen3.6-35b-a3b-noreason — fallback, если primary упал или вернул мусор
+//
+// Порядок изменён 2026-12-06: NeuralDeep разбирал фразу ~11 с — это была почти
+// вся задержка создания события (календарь после кэша discovery — 0,5 с).
 //
 // Раньше здесь был прямой вызов Groq llama-3.3-70b-versatile. Модель удалена из
 // поддержки Groq 2025-08-16 (см. шапку src/lib/ai/groq.ts), API отвечал 404,
@@ -189,10 +192,12 @@ interface ChainStep {
   provider: EventParseProvider;
   status: 'success' | 'error';
   error?: string;
+  /** Сколько заняла попытка, мс — по логу видно, кто из провайдеров тормозит. */
+  ms: number;
 }
 
 /** Порядок попыток: primary → fallback. */
-const PROVIDER_CHAIN: readonly EventParseProvider[] = ['neuraldeep', 'groq'];
+const PROVIDER_CHAIN: readonly EventParseProvider[] = ['groq', 'neuraldeep'];
 
 /**
  * Разбирает ответ модели как JSON.
@@ -216,7 +221,10 @@ function parseJsonContent(raw: string): unknown {
 async function tryProvider(
   provider: EventParseProvider,
   prompt: string,
-): Promise<{ parsed: ParsedEvent | null; error?: string }> {
+): Promise<{ parsed: ParsedEvent | null; error?: string; ms: number }> {
+  const attemptStartedAt = performance.now();
+  const elapsedMs = () => Math.round(performance.now() - attemptStartedAt);
+
   try {
     const raw =
       provider === 'neuraldeep'
@@ -224,15 +232,19 @@ async function tryProvider(
         : await chatCompletionGptOss({ prompt });
 
     if (!raw.trim()) {
-      return { parsed: null, error: 'empty response' };
+      return { parsed: null, error: 'empty response', ms: elapsedMs() };
     }
 
     const parsed = normalizeParsedEvent(parseJsonContent(raw));
     return parsed
-      ? { parsed }
-      : { parsed: null, error: 'response is not a valid event' };
+      ? { parsed, ms: elapsedMs() }
+      : { parsed: null, error: 'response is not a valid event', ms: elapsedMs() };
   } catch (err) {
-    return { parsed: null, error: err instanceof Error ? err.message : String(err) };
+    return {
+      parsed: null,
+      error: err instanceof Error ? err.message : String(err),
+      ms: elapsedMs(),
+    };
   }
 }
 
@@ -424,20 +436,20 @@ export async function parseEventFromText(
   const chain: ChainStep[] = [];
 
   for (const provider of PROVIDER_CHAIN) {
-    const { parsed, error } = await tryProvider(provider, prompt);
+    const { parsed, error, ms } = await tryProvider(provider, prompt);
 
     if (parsed) {
-      chain.push({ provider, status: 'success' });
+      chain.push({ provider, status: 'success', ms });
       console.log(
         `[EventParser] provider_used: ${provider}, attempts_ms: ${Math.round(
           performance.now() - startedAt,
-        )}, chain: ${chain.map((s) => `${s.provider}:${s.status}`).join(',')}`,
+        )}, chain: ${chain.map((s) => `${s.provider}:${s.status}:${s.ms}ms`).join(',')}`,
       );
       return parsed;
     }
 
-    chain.push({ provider, status: 'error', error });
-    console.error(`[EventParser] ${provider} failed:`, error);
+    chain.push({ provider, status: 'error', error, ms });
+    console.error(`[EventParser] ${provider} failed after ${ms}ms:`, error);
   }
 
   // Последняя ступень — детерминированный разбор: дата и время в тексте часто
@@ -456,7 +468,7 @@ export async function parseEventFromText(
   console.error(
     `[EventParser] all providers failed, attempts_ms: ${Math.round(
       performance.now() - startedAt,
-    )}, chain: ${chain.map((s) => `${s.provider}:${s.status}`).join(',')}`,
+    )}, chain: ${chain.map((s) => `${s.provider}:${s.status}:${s.ms}ms`).join(',')}`,
   );
   return null;
 }
