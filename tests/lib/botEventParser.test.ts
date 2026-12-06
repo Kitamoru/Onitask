@@ -64,6 +64,57 @@ describe('normalizeParsedEvent', () => {
     );
   });
 
+  it('фраза про напоминание не попадает в описание', () => {
+    // «напомнить за пол часа» — это reminder_minutes_before, а не повестка:
+    // в календаре и в карточке иначе появляется вторая «инструкция».
+    expect(
+      normalizeParsedEvent({
+        ...base,
+        description: 'Напомнить за пол часа',
+        reminder_minutes_before: 30,
+      })?.description,
+    ).toBeNull();
+
+    // Повестка при этом сохраняется.
+    expect(
+      normalizeParsedEvent({
+        ...base,
+        description: 'Обсудить смету, напомнить за пол часа',
+      })?.description,
+    ).toBe('Обсудить смету');
+
+    expect(
+      normalizeParsedEvent({
+        ...base,
+        description: 'Обсудить смету. Напомнить за час.',
+      })?.description,
+    ).toBe('Обсудить смету');
+
+    // Отступ времени без глагола напоминания — тоже не повестка.
+    expect(
+      normalizeParsedEvent({ ...base, description: 'За 30 минут до начала' })
+        ?.description,
+    ).toBeNull();
+  });
+
+  it('повестка со временем внутри клаузы не вырезается', () => {
+    // «обсудить за 30 минут» — это про встречу, а не про напоминание:
+    // глагола напоминания в клаузе нет.
+    expect(
+      normalizeParsedEvent({
+        ...base,
+        description: 'Обсудить за 30 минут, что делать дальше',
+      })?.description,
+    ).toBe('Обсудить за 30 минут, что делать дальше');
+  });
+
+  it('обычное описание возвращается без изменений', () => {
+    const description = 'Обсудить смету и сроки. Ссылку пришлёт позже.';
+    expect(normalizeParsedEvent({ ...base, description })?.description).toBe(
+      description,
+    );
+  });
+
   it('0 от модели = «без напоминания» → null, а не 15', () => {
     const parsed = normalizeParsedEvent({ ...base, reminder_minutes_before: 0 });
     expect(parsed?.reminder_minutes_before).toBeNull();
