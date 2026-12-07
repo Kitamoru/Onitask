@@ -71,6 +71,12 @@ function CalendarContent() {
   const [oauthToken, setOauthToken] = useState('');
   const [tokenSubmitting, setTokenSubmitting] = useState(false);
   const [oauthInstructions, setOauthInstructions] = useState('');
+  // Полная ссылка авторизации Яндекса (oauth.yandex.ru/authorize?client_id=…),
+  // которую вернул /api/calendar/connect. Нужна, потому что автоматическое
+  // открытие окна в Telegram WebView срабатывает не у всех клиентов: у части
+  // людей страница Яндекса так и не открывалась, а в модалке их ждала ссылка
+  // на «страницу с кодом» без параметров — мёртвая страница, кода там нет.
+  const [oauthUrl, setOauthUrl] = useState('');
 
   // CalDAV app password modal state (CAL-08). Yandex CalDAV rejects the OAuth
   // token, so a password is required before any event can be synced.
@@ -239,6 +245,7 @@ function CalendarContent() {
 
       const data = await response.json();
       if (data.success && data.url) {
+        setOauthUrl(data.url);
         // Open OAuth authorization in new window
         window.open(data.url, '_blank', 'noopener,noreferrer');
         // Show code input modal with instructions
@@ -932,20 +939,25 @@ function CalendarContent() {
                 {tokenSubmitting ? 'Подключение...' : '✓ Подключить'}
               </button>
 
-              {/* Link to verification code page */}
-              <a
-                href="https://oauth.yandex.ru/verification_code"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="
-                  block text-center text-body-sm
-                  transition-colors duration-fast
-                  hover:underline
-                "
-                style={{ color: 'var(--color-accent-amber)' }}
-              >
-                Открыть страницу с кодом →
-              </a>
+              {/* Ссылка на авторизацию Яндекса. Раньше здесь был голый
+                  oauth.yandex.ru/verification_code: без параметров authorize
+                  Яндекс не показывает код, и человек попадал на пустую
+                  страницу. Ведём на полную ссылку из /api/calendar/connect. */}
+              {oauthUrl && (
+                <a
+                  href={oauthUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="
+                    block text-center text-body-sm
+                    transition-colors duration-fast
+                    hover:underline
+                  "
+                  style={{ color: 'var(--color-accent-amber)' }}
+                >
+                  Страница Яндекса не открылась? Открыть её заново →
+                </a>
+              )}
             </div>
           </div>
         </div>
