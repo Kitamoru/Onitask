@@ -42,6 +42,21 @@ fire-and-forget `last_used_at` роняет 3 из 5 тестов. Все мут
 Прод-проверка: пробная вставка `delete_task` в транзакции с откатом прошла, квота её
 учла (`used=2`); строк `audit-probe` в базе не осталось.
 
+**Живой смоук-тест в проде (2026-12-09, доска «Онитаск»):**
+- `tools/list` на проде отдаёт `delete_task` (+ `update_task` / `create_subtask` /
+  `get_subtasks`) → деплой с `652add8`/`85f32fe` живой.
+- Временный ключ `SmokeTest` (`created_by` = kitamoru, owner) — **отозван** после теста,
+  воркер `agent::SmokeTest` удалён, временные файлы сняты. Ограничение БД: один активный
+  ключ на (доска, агент) — второй ключ на `Cline` создать нельзя.
+- `create_task` → `ONIT-82`, `version=1`; событие `create_task` в `agent_events` есть.
+- `delete_task` → `success`; задача, `task_column_history`, `task_relations`,
+  `task_attachments` — 0 строк. Событие `delete_task` записано с `task_id = NULL` и
+  **полным снимком задачи в `state_before`** — ровно то, что было невозможно до миграции 154.
+- `last_used_at` ключа обновился дважды (19:17:43 → 19:18:04) — телеметрия работает.
+- Квота после теста: `used = 2` (`create_task` + `delete_task`) — `delete_task` учитывается.
+- Сетевой нюанс: `onitask.vercel.app` с этой машины не коннектится по одному из anycast-IP
+  Vercel; рабочий — `216.198.79.195` (`curl --resolve`). Алиас жив, проблема не в приложении.
+
 **Не сделано (шаг 2+):** метка транспорта в аудите (`metadata.transport`) — её добавление
 затрагивает сигнатуру `logAgentEvent` и все вызовы, поэтому отложено до этапа измерения;
 решение по доменному REST, `handoff_task`, `undo`, `docs/mcp new doc/`; тесты на сам
