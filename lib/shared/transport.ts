@@ -9,6 +9,7 @@ import {
   resolveAgentWorkerId,
 } from './mcpAuth';
 import { toDomainError } from './errors';
+import { recordToolUsage } from './toolUsage';
 import type { AgentRequestContext } from './mcpAuth';
 
 export interface AgentRequestBody {
@@ -51,6 +52,15 @@ export async function handleAgentRequest<T>(
     } catch (onboardingErr) {
       console.error('agent worker onboarding failed:', onboardingErr);
     }
+
+    // Журнал вызовов (миграция 156): одна строка на каждый вызов, включая
+    // read-only — до домена, чтобы посчитать и упавшие вызовы.
+    await recordToolUsage({
+      workspaceId: ctx.workspaceId,
+      agentName: ctx.agentName,
+      tool: toolName,
+      transport: 'rest',
+    });
 
     const result = await service(ctx, body);
     return Response.json(result, { status: 200 });

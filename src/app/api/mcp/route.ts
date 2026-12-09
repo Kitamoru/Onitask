@@ -13,6 +13,7 @@ import {
   resolveAgentWorkerId,
 } from '../../../../lib/shared/mcpAuth';
 import { toDomainError } from '../../../../lib/shared/errors';
+import { recordToolUsage } from '../../../../lib/shared/toolUsage';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import { getTasksByColumn } from '../../../../lib/domain/agent/getTasksByColumn';
 import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceSettings';
@@ -630,6 +631,15 @@ export async function POST(req: Request) {
         } catch (onboardingErr) {
           console.error('agent worker onboarding failed:', onboardingErr);
         }
+
+        // Журнал вызовов (миграция 156): одна строка на каждый вызов, включая
+        // read-only — до диспатча, чтобы посчитать и упавшие в домене вызовы.
+        await recordToolUsage({
+          workspaceId: ctx.workspaceId,
+          agentName: ctx.agentName,
+          tool: toolName,
+          transport: 'mcp',
+        });
 
         const result = await dispatchTool(ctx, toolName, args);
 

@@ -1,3 +1,40 @@
+## Журнал вызовов инструментов: agent_tool_usage (2026-12-09) 🔧
+
+**Запрос владельца:** отслеживать, какие инструменты и через какой транспорт (MCP /
+REST) реально вызывают агенты. Решение владельца: не трогать доменный слой и
+`logAgentEvent`, а завести лёгкую таблицу и писать одну строку на каждый вызов
+из двух точек входа.
+
+**Почему не `metadata.transport` в `agent_events`:** аудит пишется только для
+мутаций, read-only (`get_tasks_by_column`, `get_task_context`, `get_subtasks`, …)
+следа не оставляет вовсе, а `logAgentEvent` вызывается из 9 доменных функций —
+метку пришлось бы протаскивать через каждую.
+
+**Что сделано:**
+- `supabase/migrations/156_agent_tool_usage.sql` — **применена в прод**: таблица
+  `(id, workspace_id, agent_name, tool, transport CHECK ('mcp'|'rest'), created_at)`,
+  2 индекса, RLS + политика только для `service_role`. Append-only.
+- `lib/shared/toolUsage.ts` (новый) — `recordToolUsage()`: ждёт ответа БД
+  (fire-and-forget уже однажды «не долетал» с `last_used_at`), ошибка вставки
+  логируется и не роняет вызов.
+- `src/app/api/mcp/route.ts` (`tools/call`) и `lib/shared/transport.ts`
+  (`handleAgentRequest`) — запись сразу после `assertAgentRequest`, до диспатча:
+  считаются и read-only, и вызовы, упавшие позже в домене.
+- `tests/lib/agentToolUsage.test.ts` (новый, 5 тестов) — мокается только клиент БД.
+
+**Проверки:** 1022 теста / 85 файлов ✅, type-check ✅, eslint по изменённым
+файлам ✅. Прод: таблица создана, 0 строк (код ещё не задеплоен).
+
+**Не покрыто:** ops-поверхность REST (`lib/shared/opsTransport.ts`,
+`/api/agent/ops/*`) — она ходит через RPC, а не через `handleAgentRequest`,
+поэтому в журнал не попадает. Добавляется отдельной точкой, если понадобится.
+
+**Рост:** строка на каждый вызов, включая опросы вроде `ops_lease`; чистить по
+`created_at`.
+
+---
+
+
 ## MCP-ключи: hard delete вместо soft revoke + проверка expires_at (2026-12-09) 🔧
 
 **Запрос владельца:** удалять MCP-ключи из БД физически, не оставляя отозванных
