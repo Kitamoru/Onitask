@@ -108,6 +108,78 @@ export interface CreateTaskResult {
 }
 
 // ============================================================================
+// update_task (§4.10) — редактирование полей задачи агентом
+// ============================================================================
+
+export type TaskPriority = 'low' | 'medium' | 'high' | 'critical';
+
+/**
+ * Поля, которые агент вправе менять. `column` сюда НЕ входит намеренно:
+ * перемещение — это move_task / ops_terminal (INV-04), а не редактирование.
+ * `needs_human` / `escalation_reason` / `reviewer_id` / `metadata` агент не
+ * трогает: снятие эскалации и назначение ревьюера — решения человека.
+ */
+export interface UpdateTaskParams extends DomainContext {
+  task_id: string;
+  /** REQUIRED (INV-09, как у move_task): оптимистичная блокировка. */
+  version: number;
+  title?: string;
+  description?: string;
+  priority?: TaskPriority;
+  /** ISO 8601; null — снять срок. */
+  deadline?: string | null;
+  tags?: string[];
+  complexity?: 1 | 2 | 3;
+  /** workers.source_id (профиль-uuid или имя агента); null — снять исполнителя. */
+  assignee?: string | null;
+}
+
+export interface UpdateTaskResult {
+  task_id: string;
+  version: number;
+  updated_fields: string[];
+  updated_at: string;
+}
+
+// ============================================================================
+// create_subtask / get_subtasks (SUB-01)
+// ============================================================================
+
+export interface CreateSubtaskParams extends DomainContext {
+  parent_task_id: string;
+  title: string;
+  description?: string;
+  assignee?: string;
+  deadline?: string;
+}
+
+export interface SubtaskPreview {
+  id: string;
+  parent_task_id: string;
+  subtask_index: number;
+  full_id: string | null;
+  title: string;
+  description: string | null;
+  column: string;
+  assigned_to: string | null;
+  reviewer_id: string | null;
+  deadline: string | null;
+  version: number;
+}
+
+export interface CreateSubtaskResult {
+  subtask: SubtaskPreview;
+}
+
+export interface GetSubtasksParams extends DomainContext {
+  task_id: string;
+}
+
+export interface GetSubtasksResult {
+  subtasks: SubtaskPreview[];
+}
+
+// ============================================================================
 // move_task (§4.4)
 // ============================================================================
 

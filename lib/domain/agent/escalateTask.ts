@@ -9,6 +9,12 @@ import {
   logAgentEvent,
 } from '../../shared/mcpAuth';
 import {
+  loadAgentTaskParent,
+  requireAgentWorkerId,
+  assertAgentCanEdit,
+  keyOwnerFromContext,
+} from '../../shared/agentTaskAccess';
+import {
   invalidParams,
   taskNotFound,
   internalError,
@@ -46,12 +52,22 @@ export async function escalateTask(
   // --- Current state (for Memento) ------------------------------------------------
   const { data: currentTask } = await supabase
     .from('tasks')
-    .select('needs_human, escalation_reason, metadata')
+    .select('needs_human, escalation_reason, metadata, created_by, assigned_to, "column", parent_task_id')
     .eq('workspace_id', workspaceId)
     .eq('id', params.task_id)
     .maybeSingle();
 
   if (!currentTask) throw taskNotFound();
+
+  // --- Права (симметрия с UI) ----------------------------------------------------
+  // Эскалация — мутация задачи (ставит needs_human и поднимает алерты), поэтому
+  // требует тех же прав, что и редактирование, и ограничена владельцем ключа.
+  const agentWorkerId = await requireAgentWorkerId(agentName, workspaceId);
+  const parent = await loadAgentTaskParent(
+    workspaceId,
+    currentTask.parent_task_id as string | null,
+  );
+  assertAgentCanEdit(currentTask, parent, agentWorkerId, keyOwnerFromContext(key));
 
   // --- Update ------------------------------------------------------------------------
   // suggested_action persists on tasks.metadata so that trg_escalation_alert can

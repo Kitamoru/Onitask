@@ -17,6 +17,9 @@ import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import { getTasksByColumn } from '../../../../lib/domain/agent/getTasksByColumn';
 import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceSettings';
 import { createTask } from '../../../../lib/domain/agent/createTask';
+import { updateTask } from '../../../../lib/domain/agent/updateTask';
+import { createSubtask } from '../../../../lib/domain/agent/createSubtask';
+import { getSubtasks } from '../../../../lib/domain/agent/getSubtasks';
 import { moveTask } from '../../../../lib/domain/agent/moveTask';
 import { escalateTask } from '../../../../lib/domain/agent/escalateTask';
 import { handoffTask } from '../../../../lib/domain/agent/handoffTask';
@@ -77,6 +80,62 @@ const TOOLS = [
         blocked_by: { type: 'string', description: 'UUID of blocker task' },
       },
       required: ['title'],
+    },
+  },
+  {
+    name: 'update_task',
+    description:
+      'Edit fields of an existing task: title, description, priority, deadline, tags, complexity, assignee. ' +
+      'Does NOT move the task between columns (use move_task / ops_terminal). ' +
+      'Requires version (optimistic locking). Allowed only when the agent created the task or is its assignee; ' +
+      'escalated tasks (needs_human) are frozen. assignee = workers.source_id (profile uuid or agent name); null clears it. ' +
+      'A subtask can only be assigned to an active human worker.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+        version: { type: 'number', description: 'Current task version (CAS).' },
+        title: { type: 'string', maxLength: 500 },
+        description: { type: 'string' },
+        priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+        deadline: { type: ['string', 'null'], description: 'ISO 8601; null clears the deadline.' },
+        tags: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+        complexity: { type: 'number', enum: [1, 2, 3] },
+        assignee: {
+          type: ['string', 'null'],
+          description: 'workers.source_id; null clears the assignee.',
+        },
+      },
+      required: ['task_id', 'version'],
+    },
+  },
+  {
+    name: 'create_subtask',
+    description:
+      'Create a subtask under a parent task (one level of nesting, max 10 per parent). ' +
+      'Requires edit rights on the PARENT (agent must be its creator or assignee). ' +
+      'Assignee must be an active human worker of the workspace (agents are rejected, ADR SUB-01). ' +
+      'The subtask starts in backlog; its reviewer is the parent author when they are human.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        parent_task_id: { type: 'string' },
+        title: { type: 'string', maxLength: 500 },
+        description: { type: 'string' },
+        assignee: { type: 'string', description: 'workers.source_id of an active human.' },
+        deadline: { type: 'string', description: 'ISO 8601' },
+      },
+      required: ['parent_task_id', 'title'],
+    },
+  },
+  {
+    name: 'get_subtasks',
+    description:
+      'List subtasks of a parent task (ordered by position). Read-only, no quota cost.',
+    inputSchema: {
+      type: 'object',
+      properties: { task_id: { type: 'string' } },
+      required: ['task_id'],
     },
   },
   {
@@ -370,6 +429,30 @@ async function dispatchTool(
         complexity: args.complexity as 1 | 2 | 3 | undefined,
         blocked_by: args.blocked_by as string | undefined,
       });
+    case 'update_task':
+      return updateTask({
+        ...base,
+        task_id: args.task_id as string,
+        version: args.version as number,
+        title: args.title as string | undefined,
+        description: args.description as string | undefined,
+        priority: args.priority as never,
+        deadline: args.deadline as string | null | undefined,
+        tags: args.tags as string[] | undefined,
+        complexity: args.complexity as 1 | 2 | 3 | undefined,
+        assignee: args.assignee as string | null | undefined,
+      });
+    case 'create_subtask':
+      return createSubtask({
+        ...base,
+        parent_task_id: args.parent_task_id as string,
+        title: args.title as string,
+        description: args.description as string | undefined,
+        assignee: args.assignee as string | undefined,
+        deadline: args.deadline as string | undefined,
+      });
+    case 'get_subtasks':
+      return getSubtasks({ ...base, task_id: args.task_id as string });
     case 'move_task':
       return moveTask({
         ...base,

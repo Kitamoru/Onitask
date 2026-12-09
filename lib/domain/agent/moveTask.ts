@@ -8,16 +8,22 @@ import {
   getSupabaseClient,
   checkAndDecrementQuota,
   logAgentEvent,
-  resolveAgentWorkerId,
 } from '../../shared/mcpAuth';
+import {
+  loadAgentTaskParent,
+  requireAgentWorkerId,
+  assertAgentCanEdit,
+  assertAgentCanClaim,
+  keyOwnerFromContext,
+} from '../../shared/agentTaskAccess';
 import { isReviewBypassBlocked, REVIEW_BYPASS_BLOCKED } from '@/lib/reviewDecision';
 import {
   invalidParams,
   taskNotFound,
-  workerNotFound,
   alreadyClaimed,
   versionConflict,
   internalError,
+  taskEscalated,
   DomainError,
 } from '../../shared/errors';
 import type {
@@ -68,6 +74,27 @@ export async function moveTask(
 
   if (fetchError || !currentTask) throw taskNotFound();
 
+  // --- Права (симметрия с UI) ----------------------------------------------------
+  // Раньше move_task не проверял владение ВООБЩЕ: любой агент с ключом мог
+  // двигать любую задачу доски и «застолбить» чужую нераспределённую через
+  // claim. Теперь — то же правило, что у PATCH /api/tasks/[id], плюс потолок
+  // по владельцу ключа.
+  const agentWorkerId = await requireAgentWorkerId(agentName, workspaceId);
+  const parent = await loadAgentTaskParent(
+    workspaceId,
+    currentTask.parent_task_id as string | null,
+  );
+  const owner = keyOwnerFromContext(key);
+
+  if (params.claim) {
+    assertAgentCanClaim(currentTask, parent, agentWorkerId, owner);
+  } else {
+    assertAgentCanEdit(currentTask, parent, agentWorkerId, owner);
+  }
+
+  // escalate_task: агент обязан остановиться, пока человек не разобрался.
+  if (currentTask.needs_human === true) throw taskEscalated();
+
   // --- Review approval guard (миграция 049) ---------------------------------
   // Задача без назначенного reviewer в 'review' требует человеческого
   // согласования перед 'done' (кнопка «Согласовать» в Telegram-уведомлении).
@@ -98,7 +125,7 @@ export async function moveTask(
     isReviewBypassBlocked(
       { reviewer_id: currentTask.reviewer_id as string | null },
       {
-        workerId: await resolveAgentWorkerId(agentName, workspaceId),
+        workerId: agentWorkerId,
         role: null,
       },
     )
@@ -112,13 +139,10 @@ export async function moveTask(
   let assignedTo: string | null = currentTask.assigned_to;
 
   if (params.claim) {
-    const workerId = await resolveAgentWorkerId(agentName, workspaceId);
-    if (!workerId) throw workerNotFound(agentName);
-
-    if (currentTask.assigned_to && currentTask.assigned_to !== workerId) {
+    if (currentTask.assigned_to && currentTask.assigned_to !== agentWorkerId) {
       throw alreadyClaimed();
     }
-    assignedTo = workerId;
+    assignedTo = agentWorkerId;
     claimed = true;
   }
 

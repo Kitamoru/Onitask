@@ -46,6 +46,16 @@ export const toolNotPermitted = (toolName: string) =>
     `Tool '${toolName}' is not in allowed_tools for this API key.`
   );
 
+/**
+ * INV 9 / ADR R2: личность агента берётся ТОЛЬКО из ключа (`mcp_agent_keys.agent_name`).
+ * Имя из тела запроса — лишь утверждение (assert-match); несовпадение → 403.
+ * Тот же тип, что у ops-поверхности (`agent_not_allowed`), чтобы клиент
+ * разбирал один код на обоих транспортах.
+ */
+export const agentNotAllowed = (
+  message = 'agent_name does not match the API key identity.',
+) => new DomainError(403, 'agent_not_allowed', message);
+
 export const invalidParams = (message: string) =>
   new DomainError(400, 'invalid_params', message);
 
@@ -57,6 +67,42 @@ export const workerNotFound = (agentName: string) =>
     404,
     'worker_not_found',
     `Worker "${agentName}" not found or inactive in this workspace.`
+  );
+
+/**
+ * TASK-PERM / SUB-01: агент не автор и не исполнитель задачи.
+ * Тот же смысл, что 403 у PATCH /api/tasks/[id], но в конверте агентской
+ * поверхности (contract §6).
+ */
+export const taskForbidden = (
+  message = 'Agent may only edit tasks it created or is assigned to.',
+) => new DomainError(403, 'task_forbidden', message);
+
+/**
+ * escalate_task: «Agent MUST stop mutating the task until a human resolves it».
+ * Эскалированная задача заморожена для агента — снимает флаг только человек.
+ */
+export const taskEscalated = () =>
+  new DomainError(
+    409,
+    'task_escalated',
+    'Task is escalated to a human (needs_human). Agent must not mutate it until a human resolves the escalation.',
+  );
+
+/** SUB-01: подзадачу нельзя назначить AI-агенту (ADR-2026-09-30). */
+export const subtaskAssigneeForbidden = () =>
+  new DomainError(
+    400,
+    'subtask_assignee_forbidden',
+    'A subtask can only be assigned to an active human worker of this workspace.',
+  );
+
+/** SUB-01: потолок подзадач на родителя (CHECK tasks_subtask_index_check). */
+export const subtaskLimitReached = (max: number) =>
+  new DomainError(
+    409,
+    'subtask_limit_reached',
+    `Parent task already has the maximum of ${max} subtasks.`,
   );
 
 export const blockerNotFound = () =>

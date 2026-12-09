@@ -1,3 +1,103 @@
+## SEC: привязка личности агента к ключу + потолок по владельцу ключа (2026-12-09) 🔧
+
+**Контекст:** при проверке сценария «member выпустил ключ → агент правит чужую задачу»
+нашлись две дыры существующего контракта v0.8 (не в новом коде):
+
+1. **Подмена личности.** `assertAgentRequest` проверял только НАЛИЧИЕ `agent_name`,
+   а имя из тела доверялось: `return { ...key, agentName: opts.body.agent_name }`.
+   Держатель ключа мог назваться любым агентом доски → `resolveAgentWorkerId` отдавал
+   чужой воркер → обход проверки владения, аудит под чужим именем, обход per-agent
+   rate limit/квоты ротацией имён. На ops-поверхности это уже было закрыто
+   (`assertOpsRequest`, INV 9 / ADR R2), на обычной — нет.
+2. **move_task / escalate_task / handoff_task не проверяли права ВООБЩЕ.**
+   Любой агент с ключом мог двигать любую задачу доски, эскалировать чужую и
+   «застолбить» нераспределённую задачу через `claim` из ЛЮБОЙ колонки (UI
+   разрешает claim только из backlog — `canClaim`).
+
+**Решение владельца:** (1) закрыть подмену личности; (2) симметрия с UI для всех
+мутирующих инструментов; (3) принцип «агент не вправе делать то, что не вправе
+сделать человек, выпустивший ключ»; (4) со-авторство — задачи, созданные агентом,
+считаются созданными владельцем ключа (иначе агент не мог бы править собственные).
+
+**Что сделано (НЕ задеплоено):**
+- `lib/shared/mcpAuth.ts`: `assertAgentRequest` теперь требует совпадения имени с
+  ключом (403 `agent_not_allowed`, регистронезависимо) и **всегда** отдаёт
+  канонический `key.keyAgentName`. Ключ без привязанной личности — fail-closed.
+  `AgentKeyContext` дополнен `keyOwnerWorkerId` / `keyOwnerRole` (резолв
+  `mcp_agent_keys.created_by` → активный человек той же доски).
+- `lib/shared/errors.ts`: фабрика `agentNotAllowed` (403, тот же тип, что у ops).
+- `lib/shared/agentTaskAccess.ts`: `assertAgentCanEdit(task, parent, agentWorkerId, owner)`
+  — пересечение прав агента и владельца ключа по ТОМУ ЖЕ чистому правилу
+  `getSubtaskPermission`; `asSeenByOwner` даёт со-авторство только для задач,
+  созданных агентом ЭТОГО ключа; `assertAgentCanClaim` — claim только там, где
+  `canEdit || canClaim` у обеих сторон (backlog + без исполнителя).
+- `move_task` / `escalate_task` / `handoff_task`: проверка прав + гард
+  `needs_human` (кроме escalate — он сам ставит флаг).
+- Тесты: `tests/lib/agentIdentityBinding.test.ts` (7),
+  `tests/lib/agentMutationsSymmetry.test.ts` (11), расширен
+  `tests/lib/agentTaskWrite.test.ts` (24).
+
+**Проверки:** 979/979 тестов (80 файлов), type-check ✅, lint 0 ошибок.
+Мутация-чек: отключение привязки имени → 1 тест; отключение потолка по владельцу
+→ 4 теста; отключение прав в move_task → 3 теста. Все гарды восстановлены.
+
+**⚠️ Breaking change для клиентов:** `agent_name` (или `X-Agent-Name`) обязан
+совпадать с `agent_name` ключа. Каноническое имя отдаёт `GET /api/agent/whoami`.
+Регистр и пробелы прощаются. Прод-ключи: `Minimax`, `Cline` (владелец — kitamoru,
+роль owner → потолок no-op, ничего не ломается).
+
+**Не покрыто (осознанно):** ops-поверхность (`ops_lease` / `ops_terminal`) — там
+своя привязка личности к ключу, а задачу выдаёт RPC; `create_task` — создавать
+задачу вправе любой участник, потолок не нужен. Миграций БД нет.
+
+---
+
+## FEAT: MCP-инструменты update_task / create_subtask / get_subtasks (2026-12-09) 🔧
+
+**Запрос владельца:** агенту не хватало редактирования задач и подзадач — реализовать
+«архитектурно верно и безопасно», с учётом политики ролей.
+
+**Решение владельца по объёму прав:** контент + переназначение — `title`, `description`,
+`priority`, `deadline`, `tags`, `complexity`, `assigned_to`.
+
+**Что сделано (код, НЕ задеплоено):**
+- `lib/shared/agentTaskAccess.ts` (новый) — ЕДИНСТВЕННАЯ точка проверки прав агента.
+  Зовёт то же чистое правило `getSubtaskPermission` (`src/lib/taskPermissions.ts`), что
+  UI и `PATCH /api/tasks/[id]`. Агенту передаётся `role: null` ВСЕГДА (схема `workers`:
+  роль NULL у агентов) — значит агент правит только то, что сам создал или что ему
+  назначено; форс-мейдж owner/admin ему недоступен. Права на подзадачу наследуются от
+  родителя. Агентская поверхность ходит через `service_role` (RLS не применяется),
+  поэтому правило обязано вызываться явно.
+- `lib/domain/agent/updateTask.ts` — редактирование. `version` ОБЯЗАТЕЛЕН (INV-09,
+  `.eq('version', …)` → 409 `version_conflict`). Колонка не меняется (INV-04 — только
+  `move_task` / `ops_terminal`). Эскалированная задача (`needs_human`) заморожена —
+  409 `task_escalated` (контракт `escalate_task`: «агент обязан остановиться»).
+  `needs_human` / `escalation_reason` / `reviewer_id` / `metadata` / `cognitive_weight`
+  агент не трогает. Права проверяются ДО квоты — запрещённый вызов её не списывает.
+  Подзадачу нельзя назначить AI-агенту (`canBeSubtaskAssignee`, ADR SUB-01).
+- `lib/domain/agent/createSubtask.ts` + `getSubtasks.ts` — подзадачи по тем же чистым
+  правилам `src/lib/subtasks.ts`, что и `POST /api/tasks/[id]/subtasks`: один уровень
+  вложенности, лимит 10 (409 ДО INSERT), `subtask_index = max+1`, ревьюер = автор
+  родителя (только если человек), `column='backlog'`, `source='mcp'`,
+  `created_by` = воркер агента. Свой rate-limit по tool `create_subtask`.
+- Транспорт: `POST /mcp` (`tools/list` + dispatch) и REST-параллелизм
+  `/api/agent/{update_task,create_subtask,get_subtasks}`. `McpToolName` расширен —
+  ключи с `allowed_tools: 'all'` получают инструменты сразу, ключи с явным массивом
+  НЕ получают (fail-closed).
+- `undo`: ветки `update_task` (восстанавливает ровно поля из `state_before`) и
+  `create_subtask` (удаляет строку + связи).
+
+**Проверки:** 956/956 тестов (78 файлов), `npm run type-check` чистый, lint 0 ошибок
+(18 pre-existing warning'ов). Мутация-чек: отключение `assertAgentCanEdit` роняет
+2 теста, отключение гарда `needs_human` — 1.
+
+**Требует деплоя:** только веб-приложение (Vercel, по push в `main`). Миграций БД нет.
+
+**Не сделано осознанно:** удаление задач/подзадач агентом; изменение `reviewer_id`;
+снятие эскалации агентом; назначение подзадачи AI-агенту (ADR SUB-01 не тронут).
+
+---
+
 ## FEAT: участники события — копия в календаре + уведомление (2026-12-05) 🔧
 
 **Запрос владельца:** выбирать участников события по имени из голоса/текста, создавать

@@ -123,6 +123,43 @@ export async function undo(
       }
       break;
     }
+    case 'update_task': {
+      // state_before снимается ровно по тем полям, которые менял update_task,
+      // поэтому восстанавливаем только их — остальные поля не трогаем.
+      if (taskId) {
+        const restorable: Record<string, unknown> = {};
+        for (const field of [
+          'title',
+          'description',
+          'priority',
+          'deadline',
+          'tags',
+          'complexity',
+          'assigned_to',
+        ]) {
+          if (field in stateBefore) restorable[field] = stateBefore[field];
+        }
+        if (Object.keys(restorable).length > 0) {
+          await supabase
+            .from('tasks')
+            .update({ ...restorable, updated_at: new Date().toISOString() })
+            .eq('id', taskId);
+          restored = true;
+        }
+      }
+      break;
+    }
+    case 'create_subtask': {
+      // Подзадача — строка tasks; удаляем её вместе со связями.
+      if (taskId) {
+        await supabase.from('task_relations').delete().or(
+          `from_task_id.eq.${taskId},to_task_id.eq.${taskId}`
+        );
+        await supabase.from('tasks').delete().eq('id', taskId);
+        restored = true;
+      }
+      break;
+    }
     default:
       throw invalidParams(`Undo not supported for tool: ${tool}`);
   }

@@ -10,6 +10,7 @@ import {
   unauthorized,
   forbidden,
   toolNotPermitted,
+  agentNotAllowed,
   invalidParams,
 } from './errors';
 
@@ -27,7 +28,10 @@ export type McpToolName =
   | 'get_workspace_settings'
   | 'get_task_context'
   | 'get_task_comments'
+  | 'get_subtasks'
   | 'create_task'
+  | 'create_subtask'
+  | 'update_task'
   | 'move_task'
   | 'escalate_task'
   | 'handoff_task'
@@ -108,6 +112,14 @@ export interface AgentKeyContext {
    * client-provided agent_name may only assert-match it (mismatch → 403).
    */
   keyAgentName: string;
+  /**
+   * Человек, выпустивший ключ (`mcp_agent_keys.created_by` → `workers`).
+   * Потолок прав агента: агент не вправе делать то, что не вправе сделать
+   * владелец ключа (см. assertAgentCanEdit). null — ключ без активного
+   * владельца-человека: чтение работает, любые мутации запрещены (fail-closed).
+   */
+  keyOwnerWorkerId: string | null;
+  keyOwnerRole: string | null;
 }
 
 export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> {
@@ -117,7 +129,7 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
   const { data: key, error } = await supabase
     .from('mcp_agent_keys')
     .select(
-      'workspace_id, agent_name, allowed_tools, can_send_messages, max_tasks_per_minute'
+      'workspace_id, agent_name, allowed_tools, can_send_messages, max_tasks_per_minute, created_by'
     )
     .eq('key_hash', keyHash)
     .is('revoked_at', null)
@@ -125,6 +137,25 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
 
   if (error || !key) {
     throw unauthorized('API key not recognized or revoked.');
+  }
+
+  // Владелец ключа — потолок прав агента. Берём только активного ЧЕЛОВЕКА
+  // этой же доски: ключ, выпущенный агентом или деактивированным участником,
+  // не может делегировать права (fail-closed на уровне мутаций).
+  let keyOwnerWorkerId: string | null = null;
+  let keyOwnerRole: string | null = null;
+  if (key.created_by) {
+    const { data: owner } = await supabase
+      .from('workers')
+      .select('id, role, is_active, type')
+      .eq('id', key.created_by as string)
+      .eq('workspace_id', key.workspace_id as string)
+      .maybeSingle();
+
+    if (owner && owner.is_active === true && owner.type === 'human') {
+      keyOwnerWorkerId = owner.id as string;
+      keyOwnerRole = (owner.role as string | null) ?? null;
+    }
   }
 
   // fire-and-forget last_used_at update
@@ -141,6 +172,8 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
       (key.max_tasks_per_minute as number) ?? DEFAULT_MAX_TASKS_PER_MINUTE,
     keyHash,
     keyAgentName: key.agent_name as string,
+    keyOwnerWorkerId,
+    keyOwnerRole,
   };
 }
 
@@ -172,9 +205,29 @@ export async function assertAgentRequest(opts: {
     throw forbidden('workspace_id does not match the API key scope.');
   }
 
-  // 3. Agent identity — agent_name REQUIRED, no default (contract §2.4.3)
-  if (!opts.body.agent_name || typeof opts.body.agent_name !== 'string') {
+  // 3. Agent identity — agent_name is REQUIRED (contract §2.4.3) and must match
+  //    the key identity (INV 9 / ADR R2).
+  //
+  //    Раньше здесь была только проверка наличия, а имя из тела доверялось:
+  //    держатель ключа мог назваться любым агентом доски и получить его права
+  //    (resolveAgentWorkerId отдавал чужой воркер) — то есть обойти проверку
+  //    владения задачей, писать аудит под чужим именем и обходить per-agent
+  //    rate limit/квоту ротацией имён. Теперь личность берётся ТОЛЬКО из ключа,
+  //    а имя из тела — утверждение (assert-match), как на ops-поверхности
+  //    (assertOpsRequest). Сравнение регистронезависимое: подмена невозможна
+  //    в любом случае, потому что дальше используется key.keyAgentName,
+  //    а не строка клиента; регистр не должен ронять корректного клиента.
+  const requestedAgentName =
+    typeof opts.body.agent_name === 'string' ? opts.body.agent_name.trim() : '';
+  if (!requestedAgentName) {
     throw invalidParams('agent_name is required.');
+  }
+  if (!key.keyAgentName) {
+    // Fail-closed: ключ без привязанной личности не может быть использован.
+    throw agentNotAllowed('API key has no bound agent identity.');
+  }
+  if (requestedAgentName.toLowerCase() !== key.keyAgentName.toLowerCase()) {
+    throw agentNotAllowed();
   }
 
   // 4. Allowed tools
@@ -182,7 +235,8 @@ export async function assertAgentRequest(opts: {
     throw toolNotPermitted(opts.toolName);
   }
 
-  return { ...key, agentName: opts.body.agent_name };
+  // Идентичность — каноническая из ключа, не строка клиента.
+  return { ...key, agentName: key.keyAgentName };
 }
 
 /**
@@ -202,7 +256,8 @@ export function bearerFromHeaders(headers: Headers): string | null {
 export async function checkTaskCreationRateLimit(
   workspaceId: string,
   agentName: string,
-  maxPerMinute: number
+  maxPerMinute: number,
+  tool: 'create_task' | 'create_subtask' = 'create_task'
 ): Promise<void> {
   const supabase = getSupabaseClient();
   const { count, error } = await supabase
@@ -210,7 +265,7 @@ export async function checkTaskCreationRateLimit(
     .select('id', { count: 'exact', head: true })
     .eq('workspace_id', workspaceId)
     .eq('agent_name', agentName)
-    .eq('tool', 'create_task')
+    .eq('tool', tool)
     .gte(
       'created_at',
       new Date(Date.now() - RATE_LIMIT_WINDOW_SECONDS * 1000).toISOString()

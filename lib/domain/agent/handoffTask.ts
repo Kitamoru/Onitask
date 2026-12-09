@@ -9,10 +9,17 @@ import {
   logAgentEvent,
 } from '../../shared/mcpAuth';
 import {
+  loadAgentTaskParent,
+  requireAgentWorkerId,
+  assertAgentCanEdit,
+  keyOwnerFromContext,
+} from '../../shared/agentTaskAccess';
+import {
   invalidParams,
   taskNotFound,
   workerNotFound,
   internalError,
+  taskEscalated,
 } from '../../shared/errors';
 import type {
   HandoffTaskParams,
@@ -44,12 +51,25 @@ export async function handoffTask(
   // --- Current state ---------------------------------------------------------------
   const { data: currentTask } = await supabase
     .from('tasks')
-    .select('column, version, handoff_to, handoff_notes')
+    .select('"column", version, handoff_to, handoff_notes, created_by, assigned_to, parent_task_id, needs_human')
     .eq('workspace_id', workspaceId)
     .eq('id', params.task_id)
     .maybeSingle();
 
   if (!currentTask) throw taskNotFound();
+
+  // --- Права (симметрия с UI) ----------------------------------------------------
+  // Передача задачи другому исполнителю (и опциональная смена колонки) — та же
+  // мутация, что и редактирование: те же права + потолок по владельцу ключа.
+  const agentWorkerId = await requireAgentWorkerId(agentName, workspaceId);
+  const parent = await loadAgentTaskParent(
+    workspaceId,
+    currentTask.parent_task_id as string | null,
+  );
+  assertAgentCanEdit(currentTask, parent, agentWorkerId, keyOwnerFromContext(key));
+
+  // escalate_task: агент обязан остановиться, пока человек не разобрался.
+  if (currentTask.needs_human === true) throw taskEscalated();
 
   // --- Target worker ------------------------------------------------------------------
   // target_agent may be a human (source_id = profile id) or an agent
