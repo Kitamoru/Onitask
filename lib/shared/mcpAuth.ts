@@ -159,11 +159,27 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
     }
   }
 
-  // fire-and-forget last_used_at update
-  void supabase
-    .from('mcp_agent_keys')
-    .update({ last_used_at: new Date().toISOString() })
-    .eq('key_hash', keyHash);
+  // last_used_at — единственная телеметрия использования ключа. Раньше апдейт
+  // был fire-and-forget (`void ...`) и в проде не долетал: у всех ключей
+  // last_used_at стоял NULL, поэтому «какие ключи и инструменты живые» нельзя
+  // было измерить по данным. Теперь ждём ответа БД; ошибка апдейта не роняет
+  // аутентификацию (fail-open — ключ уже проверен).
+  // last_used_at — единственная телеметрия использования ключа. Раньше апдейт
+  // был fire-and-forget (`void ...`) и в проде не долетал: у всех ключей
+  // last_used_at стоял NULL, поэтому «какие ключи и инструменты живые» нельзя
+  // было измерить по данным. Теперь ждём ответа БД; ошибка апдейта не роняет
+  // аутентификацию (fail-open — ключ уже проверен).
+  try {
+    const { error: touchError } = await supabase
+      .from('mcp_agent_keys')
+      .update({ last_used_at: new Date().toISOString() })
+      .eq('key_hash', keyHash);
+    if (touchError) {
+      console.error('last_used_at update failed:', touchError.message);
+    }
+  } catch (err) {
+    console.error('last_used_at update threw:', err);
+  }
 
   return {
     workspaceId: key.workspace_id as string,
@@ -392,7 +408,7 @@ export async function logAgentEvent(
 ): Promise<void> {
   try {
     const supabase = getSupabaseClient();
-    await supabase.from('agent_events').insert({
+    const { error } = await supabase.from('agent_events').insert({
       workspace_id: workspaceId,
       agent_name: agentName,
       tool,
@@ -401,8 +417,23 @@ export async function logAgentEvent(
       metadata,
       state_before: stateBefore,
     });
+    if (error) {
+      // Ошибку вставки НЕ глотаем молча. Раньше результат insert не проверялся
+      // вовсе: CHECK agent_events_tool_check отклонял 'update_task' /
+      // 'create_subtask' / 'delete_task' (исправлено миграцией 154), а вызов
+      // завершался «успешно» — аудит этих инструментов не писался ни разу,
+      // rate limit create_subtask всегда видел 0 строк, и потеря выглядела как
+      // «потери не было». Журнал остаётся best-effort (его недоступность не
+      // должна ронять уже выполненную мутацию), но молчать о ней нельзя.
+      console.error(
+        `[mcpAuth] agent_events insert failed: tool=${tool} agent=${agentName} workspace=${workspaceId} error=${error.message}`
+      );
+    }
   } catch (err) {
-    console.error('Failed to log agent event:', err);
+    console.error(
+      `[mcpAuth] agent_events insert threw: tool=${tool} agent=${agentName}`,
+      err
+    );
   }
 }
 

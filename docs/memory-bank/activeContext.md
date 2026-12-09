@@ -1,3 +1,54 @@
+## AUDIT: пул MCP-инструментов + REST; шаг 1 — аудит, квота, телеметрия (2026-12-09) 🔧
+
+**Запрос владельца:** оценить, нужен ли REST рядом с MCP, и проверить пул инструментов
+на мусор/мёртвые/небезопасные. Решение владельца: начать с шага 1.
+
+**Факты аудита (код + прод):**
+- 20 REST-роутов `/api/agent/*`: 14 доменных + `undo` + `whoami` + 5 ops. У доменных
+  **ноль** внутренних вызовов и **ноль** тестов; UI сам пишет, что доменные инструменты —
+  MCP-only, REST — ops surface. Наш `agent-runtime` ходит в ops через RPC, не через REST.
+- `TOOLS` и `dispatch` в `src/app/api/mcp/route.ts` синхронны (19 инструментов).
+- Прод: 30 `create_task` от `Minimax` за сутки — единственное реальное использование
+  агентской поверхности; транспорт по событиям не различить.
+- `docs/mcp new doc/` — снимок старой реализации (`route.ts` с PROTOCOL 2026-07-28,
+  копии `mcpAuth.ts` / `createTask.ts`): мусор, вводит в заблуждение при поиске.
+- Кандидаты на чистку (шаг 3, после измерения): доменный REST, `handoff_task` (дубль
+  `ops_terminal(outcome='handoff')`), `undo` (нет потолка по владельцу ключа и CAS).
+
+**Найденные дефекты (исправлены в этом шаге):**
+1. `agent_events_tool_check` не знал `update_task` / `create_subtask` / `delete_task`, а
+   `logAgentEvent` **не проверял результат insert вовсе** → аудит этих инструментов
+   молча терялся; rate limit `create_subtask` (считает строки `agent_events`) всегда
+   видел 0 и не срабатывал.
+2. `check_and_decrement_quota` считала только `create_task / move_task / escalate_task /
+   handoff_task` → новые мутации были **безлимитными**.
+3. `last_used_at` обновлялся fire-and-forget (`void ...`) и в проде не долетал: у всех
+   ключей NULL → использование ключей/инструментов нельзя было измерить.
+
+**Что сделано:**
+- `supabase/migrations/154_agent_events_new_tools_and_quota.sql` — CHECK расширен
+  (`update_task`, `create_subtask`, `delete_task`), квота считает все 7 пишущих
+  инструментов. **Применена в прод** (Supabase MCP `apply_migration`). `p_cost` сохранил
+  `DEFAULT 1`: `CREATE OR REPLACE` не умеет убирать дефолты (иначе 42P13).
+- `lib/shared/mcpAuth.ts`: `logAgentEvent` проверяет `error` вставки и пишет
+  `[mcpAuth] agent_events insert failed: tool=… agent=… workspace=…` (best-effort сохранён —
+  потеря аудита не роняет уже выполненную мутацию, как в `agent-runtime`);
+  `resolveAgentKey` **дожидается** апдейта `last_used_at` (ошибка не роняет аутентификацию).
+- `tests/lib/agentEventAudit.test.ts` (новый, 5 тестов) — мокается только клиент БД.
+
+**Проверки:** 1003 теста / 82 файла ✅, type-check ✅, lint 0 ошибок (18 pre-existing).
+Мутация-чек: возврат «проглатывания» ошибки вставки, старого текста catch и
+fire-and-forget `last_used_at` роняет 3 из 5 тестов. Все мутации восстановлены.
+Прод-проверка: пробная вставка `delete_task` в транзакции с откатом прошла, квота её
+учла (`used=2`); строк `audit-probe` в базе не осталось.
+
+**Не сделано (шаг 2+):** метка транспорта в аудите (`metadata.transport`) — её добавление
+затрагивает сигнатуру `logAgentEvent` и все вызовы, поэтому отложено до этапа измерения;
+решение по доменному REST, `handoff_task`, `undo`, `docs/mcp new doc/`; тесты на сам
+MCP-диспетчер (`tools/list` ↔ dispatch).
+
+---
+
 ## FEAT: MCP/REST delete_task — необратимое удаление с гардами (2026-12-09) 🔧
 
 **Запрос владельца:** инструмент удаления задач для агента. Решение владельца — жёсткое
