@@ -5009,3 +5009,34 @@ OAuth-приложения тут ни при чём: нужен конкрет�
 **Не сделано / дальше.** Коммит не делался. `types/supabase.ts` не перегенерирован —
 для записи в `profiles` использован существующий приём `(supabase as any)`.
 Smoke в TWA (смена статуса в настройках → эмодзи на доске) за владельцем.
+
+---
+
+## 2026-12-09 — Эксперимент: журнал вызовов агентских инструментов (agent_tool_usage)
+
+**Старт:** 2026-12-09, коммит `2c2abe8`, миграция `156_agent_tool_usage.sql`.
+
+**Что сделано.** Append-only журнал ВСЕХ вызовов агентских инструментов (включая
+read-only) в `agent_tool_usage` с разделением по транспорту (`transport = 'mcp' | 'rest'`).
+Запись — после аутентификации, до диспетча: `src/app/api/mcp/route.ts` (tools/call) и
+`lib/shared/transport.ts` (`handleAgentRequest`). Доменный слой и `logAgentEvent` не тронуты.
+Ошибка записи логируется, но не блокирует инструмент.
+
+**РЕШЕНИЕ ОТЛОЖЕНО ДО 2026-12-16 (неделя наблюдения).** Владелец: неделю смотрим
+прод-данные и решаем, нужен ли REST-транспорт.
+
+- Если REST НЕ нужен — **удалить**: запись `transport: 'rest'` в `handleAgentRequest`;
+  `lib/shared/toolUsage.ts` (если останется только MCP); таблицу `agent_tool_usage`
+  (drop-миграция); тесты `tests/lib/agentToolUsage.test.ts`.
+- Если REST нужен — оставить и определить retention/очистку старых строк по `created_at`.
+
+**Известный пробел.** Ops REST (`lib/shared/opsTransport.ts`, `/api/agent/ops/*`) в журнал
+не попадает — обходит `handleAgentRequest`.
+
+**Запрос для анализа:**
+
+```sql
+select tool, transport, count(*) as calls
+from agent_tool_usage group by 1, 2 order by calls desc;
+```
+
