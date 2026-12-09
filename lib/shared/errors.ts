@@ -89,6 +89,19 @@ export const taskEscalated = () =>
     'Task is escalated to a human (needs_human). Agent must not mutate it until a human resolves the escalation.',
   );
 
+/**
+ * delete_task: на задаче есть следы человека, которые агент не вправе унести
+ * вместе с ней. Удаление агентом — необратимая операция, поэтому любой
+ * человеческий вклад (комментарий, вложение, чужая подзадача, чужая связь)
+ * блокирует её целиком, а не «переносится» молча.
+ */
+export const taskHasHumanActivity = (detail: string) =>
+  new DomainError(
+    409,
+    'task_has_human_activity',
+    `Task has human activity and cannot be deleted by an agent: ${detail}. Ask a human to resolve it.`,
+  );
+
 /** SUB-01: подзадачу нельзя назначить AI-агенту (ADR-2026-09-30). */
 export const subtaskAssigneeForbidden = () =>
   new DomainError(

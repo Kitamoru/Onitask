@@ -192,6 +192,51 @@ export function assertAgentCanEdit(
 }
 
 /**
+ * delete_task — удалять вправе только автор задачи (или админ доски).
+ * Исполнитель правит и двигает, но НЕ удаляет — ровно как canDelete в UI
+ * (src/lib/taskPermissions.ts). Агент не админ (role = null), поэтому на
+ * практике он может удалить только то, что создал сам.
+ *
+ * Потолок по владельцу ключа — тот же принцип, что в assertAgentCanEdit:
+ * действие разрешено, только если и агент, и человек, выпустивший ключ, могут
+ * его совершить. Со-авторство действует и здесь: задачу, созданную этим
+ * агентом, владелец ключа считает созданной сам.
+ */
+export function assertAgentCanDelete(
+  task: Pick<AgentTaskRow, 'created_by' | 'assigned_to' | 'column'>,
+  parent: OwnerSubject | null,
+  agentWorkerId: string,
+  owner: AgentKeyOwner | null,
+): void {
+  const agentPermission = getSubtaskPermission(task, parent, {
+    workerId: agentWorkerId,
+    role: null,
+  });
+  if (!agentPermission.canDelete) {
+    throw taskForbidden(
+      'Agent may only delete tasks it created (assignees can edit and move, but not delete).',
+    );
+  }
+
+  if (!owner) {
+    throw taskForbidden(
+      'API key has no active human owner; agent mutations are not permitted.',
+    );
+  }
+
+  const ownerPermission = getSubtaskPermission(
+    asSeenByOwner(task, agentWorkerId, owner),
+    asSeenByOwner(parent, agentWorkerId, owner),
+    { workerId: owner.workerId, role: owner.role },
+  );
+  if (!ownerPermission.canDelete) {
+    throw taskForbidden(
+      'The user who issued this API key is not allowed to delete this task; the agent cannot do it either.',
+    );
+  }
+}
+
+/**
  * move_task(claim) — «взять задачу в работу». Разрешено ровно там, где это
  * разрешено UI-правилом canClaim (backlog + нет исполнителя), либо там, где у
  * стороны уже есть canEdit. Оба участника — агент и владелец ключа.

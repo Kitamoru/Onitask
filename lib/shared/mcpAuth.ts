@@ -36,6 +36,7 @@ export type McpToolName =
   | 'escalate_task'
   | 'handoff_task'
   | 'send_message_to_chat'
+  | 'delete_task'
   | 'undo';
 
 // ============================================================================

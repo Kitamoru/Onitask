@@ -384,3 +384,22 @@ export interface UndoParams extends DomainContext {
 export interface UndoResult {
   restored: boolean;
 }
+
+// ============================================================================
+// delete_task — необратимое удаление задачи агентом
+// ============================================================================
+
+export interface DeleteTaskParams extends DomainContext {
+  task_id: string;
+  /** REQUIRED (INV-09): оптимистичная блокировка — нельзя удалить то, что человек уже поправил. */
+  version: number;
+}
+
+export interface DeleteTaskResult {
+  task_id: string;
+  /** Подзадачи, унесённые каскадом вместе с родителем. */
+  deleted_subtask_ids: string[];
+  /** Связи задачи, удалённые явно. */
+  deleted_relation_ids: string[];
+  deleted_at: string;
+}

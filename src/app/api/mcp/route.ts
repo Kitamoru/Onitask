@@ -19,6 +19,7 @@ import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceS
 import { createTask } from '../../../../lib/domain/agent/createTask';
 import { updateTask } from '../../../../lib/domain/agent/updateTask';
 import { createSubtask } from '../../../../lib/domain/agent/createSubtask';
+import { deleteTask } from '../../../../lib/domain/agent/deleteTask';
 import { getSubtasks } from '../../../../lib/domain/agent/getSubtasks';
 import { moveTask } from '../../../../lib/domain/agent/moveTask';
 import { escalateTask } from '../../../../lib/domain/agent/escalateTask';
@@ -354,6 +355,24 @@ const TOOLS = [
     },
   },
   {
+    name: 'delete_task',
+    description:
+      'Permanently delete a task. IRREVERSIBLE — undo cannot restore it. ' +
+      'Requires version (optimistic locking). Allowed only for tasks the agent created itself ' +
+      '(assignees may edit and move, but never delete — same rule as the UI). ' +
+      'Escalated tasks (needs_human) are frozen. ' +
+      'Refused with 409 task_has_human_activity when the task carries human work: comments, attachments, ' +
+      'subtasks or relations created by someone else. Subtasks and relations created by this agent are removed with it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+        version: { type: 'number', description: 'Current task version (CAS).' },
+      },
+      required: ['task_id', 'version'],
+    },
+  },
+  {
     name: 'undo',
     description: 'Undo a previous agent event by event_id.',
     inputSchema: {
@@ -523,6 +542,12 @@ async function dispatchTool(
       return opsAckCore(opsCtx(ctx), args.execution_id as string, args);
     case 'ops_nack':
       return opsNackCore(opsCtx(ctx), args.execution_id as string, args);
+    case 'delete_task':
+      return deleteTask({
+        ...base,
+        task_id: args.task_id as string,
+        version: args.version as number,
+      });
     case 'undo':
       return undo({ ...base, event_id: args.event_id as string });
     default:

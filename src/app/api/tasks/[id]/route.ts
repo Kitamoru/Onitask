@@ -19,6 +19,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../../lib/supabase';
 import {
+  deleteTaskCascade,
+  type CascadeClient,
+} from '../../../../../lib/shared/taskCascade';
+import {
   authenticateRequest,
   extractInitData,
   isWorkspaceMember,
@@ -461,87 +465,18 @@ export async function DELETE(
 
     console.log('[DELETE /api/tasks/:id] Workspace check passed, proceeding with cascade delete');
 
-    // Cascade delete related rows manually (tables without ON DELETE CASCADE)
-    const anySupabase = supabase as any;
-
-    // Clean up task_relations
-    await anySupabase
-      .from('task_relations')
-      .delete()
-      .or(`from_task_id.eq.${taskId},to_task_id.eq.${taskId}`);
-
-    // Clean up task_column_history
-    await anySupabase
-      .from('task_column_history')
-      .delete()
-      .eq('task_id', taskId);
-
-    // Clean up assignment_history
-    await anySupabase
-      .from('assignment_history')
-      .delete()
-      .eq('task_id', taskId);
-
-    // bot_task_drafts здесь НЕ чистим: колонки task_id у таблицы нет
-    // (миграция 030: id, user_id, chat_id, title, description, source,
-    // created_at, expires_at), и черновик не связан с задачей — он живёт
-    // по chat_id 10 минут и удаляется по TTL (purge_expired_bot_task_drafts).
-    // Прежний код звал delete().eq('task_id', taskId) и падал с 42703
-    // undefined_column на каждом DELETE /api/tasks/:id.
-
-    // FILE-07: бинарники вложений из Storage (строки task_attachments каскадят
-    // сами по ON DELETE CASCADE; объекты в bucket — нет, чистим явно ДО delete).
-    //
-    // SUB-01: parent_task_id — ON DELETE CASCADE, поэтому удаление родителя
-    // уносит и подзадачи, и их строки task_attachments. Но бинарники в бакете
-    // останутся сиротами до ночного gc_orphan_task_attachments (миг. 081), то
-    // есть на сутки. Собираем пути по подзадачам ЗДЕСЬ, в той же транзакции
-    // удаления, — иначе ссылка на объект исчезла бы вместе со строкой.
-    try {
-      const { data: subtaskRows } = await anySupabase
-        .from('tasks')
-        .select('id')
-        .eq('parent_task_id', taskId);
-      const subtaskIds = (subtaskRows ?? []).map((r: { id: string }) => r.id);
-
-      const { data: attachRows } = await anySupabase
-        .from('task_attachments')
-        .select('storage_path')
-        .eq('task_id', taskId);
-      const paths = (attachRows ?? []).map(
-        (r: { storage_path: string }) => r.storage_path,
-      );
-
-      if (subtaskIds.length > 0) {
-        const { data: subAttachRows } = await anySupabase
-          .from('task_attachments')
-          .select('storage_path')
-          .in('task_id', subtaskIds);
-        for (const r of (subAttachRows ?? []) as Array<{ storage_path: string }>) {
-          if (r.storage_path) paths.push(r.storage_path);
-        }
-      }
-
-      if (paths.length > 0) {
-        await anySupabase.storage.from('task-attachments').remove(paths);
-      }
-    } catch (storageErr) {
-      console.error('[DELETE /api/tasks/:id] attachment storage cleanup error:', storageErr);
+    // Каскад вынесен в общий модуль: связи, история колонок и назначений,
+    // бинарники вложений из бакета и сама строка задачи. Агентский delete_task
+    // обязан чистить ровно то же самое — две копии разойдутся обязательно.
+    const cascade = await deleteTaskCascade(
+      supabase as unknown as CascadeClient,
+      taskId,
+    );
+    if (cascade.error) {
+      console.error('tasks: delete error', cascade.error);
+      return NextResponse.json({ error: cascade.error }, { status: 500 });
     }
 
-    // Finally, delete the task itself
-    const { error: deleteError } = await supabase
-      .from('tasks')
-      .delete()
-      .eq('id', taskId);
-
-    if (deleteError) {
-      console.error('tasks: delete error', deleteError);
-      return NextResponse.json(
-        { error: deleteError.message },
-        { status: 500 },
-      );
-    }
 
     // Broadcast task_changed event for flow metrics cache invalidation
     try {
