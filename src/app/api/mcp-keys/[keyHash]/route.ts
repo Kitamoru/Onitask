@@ -57,8 +57,17 @@ async function authenticateAndGetWorkspaces(initData: string): Promise<{
 }
 
 // ============================================================================
-// DELETE /api/mcp-keys/[keyHash] — Soft revoke an MCP key by its hash.
-// Row is kept for agent_events history (contract v0.8.0 §2.3).
+// DELETE /api/mcp-keys/[keyHash] — Hard delete an MCP key by its hash.
+//
+// Раньше здесь был soft revoke (`revoked_at = now()`): строка оставалась в БД
+// «для истории agent_events». Оправдания этому в схеме нет — на
+// `mcp_agent_keys` нет ни одного FK, а `agent_events` хранит `agent_name`
+// текстом, то есть история от строки ключа не зависит. При этом UI обещает
+// «Удалить ключ», а GET /api/mcp-keys показывает только строки с
+// `revoked_at IS NULL` — отозванные ключи просто копились в таблице невидимыми.
+//
+// Теперь строка удаляется физически. Агент-worker по-прежнему деактивируется,
+// чтобы агент исчез с вкладки «Агенты» Flow Board.
 // ============================================================================
 export async function DELETE(
   request: NextRequest,
@@ -91,17 +100,17 @@ export async function DELETE(
 
     const supabase = createServerClient();
 
-    // Soft revoke: only keys belonging to the user's workspaces
+    // Hard delete: только ключи из досок пользователя. Фильтра по revoked_at
+    // нет намеренно — удалить можно и уже отозванную строку (дочистка).
     const { data, error } = await supabase
       .from('mcp_agent_keys')
-      .update({ revoked_at: new Date().toISOString() })
+      .delete()
       .eq('key_hash', keyHash)
       .in('workspace_id', workspaceIds)
-      .is('revoked_at', null)
       .select('id, agent_name, workspace_id');
 
     if (error) {
-      console.error('DELETE /api/mcp-keys DB revoke error:', error);
+      console.error('DELETE /api/mcp-keys DB delete error:', error);
       return NextResponse.json(
         { error: 'internal_error', message: 'Database error' },
         { status: 500 },
@@ -115,19 +124,20 @@ export async function DELETE(
       );
     }
 
-    // Вариант А: при отзыве MCP-ключа деактивируем связанных агентов-worker
+    // Вариант А: при удалении MCP-ключа деактивируем связанных агентов-worker
     // на этой доске, чтобы они исчезли с вкладки «Агенты» Flow Board.
     // Связь: mcp_agent_keys.agent_name → workers.source_id = 'agent::' || agent_name.
+    // Строки приходят из DELETE ... RETURNING (`.delete().select(...)`).
     for (const row of data) {
       const agentName = (row as { agent_name: string | null }).agent_name;
-      const revokedWorkspaceId = (row as { workspace_id: string }).workspace_id;
-      if (!agentName || !revokedWorkspaceId) continue;
+      const deletedWorkspaceId = (row as { workspace_id: string }).workspace_id;
+      if (!agentName || !deletedWorkspaceId) continue;
 
       const sourceId = 'agent::' + agentName;
       const { error: deactivateError } = await supabase
         .from('workers')
         .update({ is_active: false })
-        .eq('workspace_id', revokedWorkspaceId)
+        .eq('workspace_id', deletedWorkspaceId)
         .eq('type', 'agent')
         .eq('source_id', sourceId)
         .eq('is_active', true);
@@ -137,7 +147,7 @@ export async function DELETE(
           'DELETE /api/mcp-keys: failed to deactivate agent worker',
           deactivateError,
         );
-        // Не прерываем — ключ уже отозван, деактивация агента — лучшая попытка.
+        // Не прерываем — ключ уже удалён, деактивация агента — лучшая попытка.
       }
     }
 

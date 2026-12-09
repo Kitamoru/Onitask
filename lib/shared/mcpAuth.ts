@@ -130,7 +130,7 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
   const { data: key, error } = await supabase
     .from('mcp_agent_keys')
     .select(
-      'workspace_id, agent_name, allowed_tools, can_send_messages, max_tasks_per_minute, created_by'
+      'workspace_id, agent_name, allowed_tools, can_send_messages, max_tasks_per_minute, created_by, expires_at'
     )
     .eq('key_hash', keyHash)
     .is('revoked_at', null)
@@ -138,6 +138,17 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
 
   if (error || !key) {
     throw unauthorized('API key not recognized or revoked.');
+  }
+
+  // Срок жизни ключа (миграция 043). Раньше `expires_at` не проверялся вовсе:
+  // истёкший ключ продолжал аутентифицировать агента бесконечно — UI показывал
+  // «действует до <дата>», а доступ оставался. NULL = бессрочный ключ
+  // (так задумано в 043), поэтому проверяем только заданную дату.
+  if (key.expires_at) {
+    const expiresAtMs = new Date(key.expires_at as string).getTime();
+    if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
+      throw unauthorized('API key has expired.');
+    }
   }
 
   // Владелец ключа — потолок прав агента. Берём только активного ЧЕЛОВЕКА
