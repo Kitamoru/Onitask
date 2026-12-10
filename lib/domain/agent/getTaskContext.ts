@@ -96,6 +96,9 @@ export async function getTaskContext(
   // FILE-06: вложения задачи (метаданные + signed URL) — default false
   // (payload-hygiene; агент запрашивает явно, когда нужны файлы)
   const includeAttachments = params.include_attachments === true;
+  // Документы доски — default false: самый дорогой блок (внешний embeddings +
+  // RPC + до 10 чанков), а контекст чаще зовут ради истории и событий.
+  const includeDocs = params.include_docs === true;
   const eventsLimit = Math.min(
     Math.max(params.events_limit ?? 20, 0),
     20
@@ -166,8 +169,11 @@ export async function getTaskContext(
   // Долго стоял заглушкой `const relevantDocs = null`, то есть агент физически не
   // видел документы доски, хотя RPC match_doc_chunks и таблица чанков готовы.
   // Гейты те же, что в F-03 (INV-15): KB выключен → не идём; data_sharing_level
-  // 'minimal' → контент документов наружу не уходит.
-  const relevantDocs = await getRelevantDocs(supabase, workspaceId, task);
+  // 'minimal' → контент документов наружу не уходит. С 2026-12-10 блок грузится
+  // только по явному include_docs.
+  const relevantDocs = includeDocs
+    ? await getRelevantDocs(supabase, workspaceId, task)
+    : null;
 
   // --- Subgraph (A-12) --------------------------------------------------------------------
   const subgraph = await getTaskSubgraph(workspaceId, params.task_id);

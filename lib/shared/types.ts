@@ -298,6 +298,12 @@ export interface GetTaskContextParams extends DomainContext {
   events_limit?: number;
   /** FILE-06: default false. Load task attachments (metadata + signed URLs) when true. */
   include_attachments?: boolean;
+  /**
+   * Default false (2026-12-10). Релевантные фрагменты документов доски — самый
+   * дорогой блок ответа: внешний запрос embeddings + RPC match_doc_chunks + до
+   * 10 чанков. Агент запрашивает явно, когда ему нужны документы.
+   */
+  include_docs?: boolean;
 }
 
 export interface SubgraphEdge {

@@ -249,7 +249,8 @@ const TOOLS = [
     description:
       'Full task context: history, agent events, memory, docs, subgraph, attachments. ' +
       'Optional flags to trim payload: include_workspace_context / include_memory_summary (default true — pass false for per-task calls, fetch those once at session start), events_limit (default 20). ' +
-      'include_attachments (default false) — when true, returns task attachments metadata + signed download URLs.',
+      'include_attachments (default false) — when true, returns task attachments metadata + signed download URLs. ' +
+      'include_docs (default false) — when true, runs Doc RAG and returns relevant_docs; it is the most expensive block, so ask for it only when you need the board documents.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -258,6 +259,7 @@ const TOOLS = [
         include_memory_summary: { type: 'boolean' },
         events_limit: { type: 'number', maximum: 20 },
         include_attachments: { type: 'boolean' },
+        include_docs: { type: 'boolean' },
       },
       required: ['task_id'],
     },
@@ -614,6 +616,7 @@ async function dispatchTool(
           | undefined,
         events_limit: args.events_limit as number | undefined,
         include_attachments: args.include_attachments as boolean | undefined,
+        include_docs: args.include_docs as boolean | undefined,
       });
     case 'get_task_comments':
       return getTaskComments({
