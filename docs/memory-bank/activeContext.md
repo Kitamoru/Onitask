@@ -5172,3 +5172,42 @@ from agent_tool_usage group by 1, 2 order by calls desc;
 `add_comment` / `get_agent_status`; атрибуция вложений в hosted-runtime проверяется
 на следующем прогоне агента с файлом.
 
+
+---
+
+## 2026-12-10 — закрытие ONIT-95 / 98 / 101 / 102 (MCP)
+
+**Сделано и выкачено (коммиты `1915133`, `c4272d9`):**
+
+- **ONIT-95** — `get_tasks_by_column` отдаёт описание по `fields: ['description']`
+  (миграция `161_agent_list_tasks_description`, параметр `p_include_description`).
+  Без флага ключа `description` в ответе нет вовсе; неизвестное поле — `invalid_params`.
+- **ONIT-101** — `find_tasks` ищет по UUID и фильтрует по `column`
+  (миграция `162_agent_find_tasks_uuid_column`). Сортировка намеренно оставлена
+  `(created_at, id)`: keyset по `updated_at` нестабилен между страницами.
+- **ONIT-102** — 429 в ops-пути содержит `resets_at`; `ops_terminal` добавлен в рабочий
+  счётчик квоты и в частичный индекс (миграция `163_agent_quota_ops_terminal`) —
+  раньше завершения задач квоту не расходовали. `ops_lease` остаётся только проверкой,
+  `ops_nack` не учитывается.
+- **ONIT-98** — RAG вынесен из Vercel в Edge-функцию `doc-rag` (`verify_jwt: true`):
+  эмбеддинг, гейты `doc_kb_config` / `data_sharing_level`, поиск чанков. Ответ — не
+  больше 2 чанков, длина чанка ≤ 1200 символов, порог 0.68 сохранён. Ключ
+  `NEURALDEEP_KEY` — в секретах Edge; роут наружу не ходит.
+  Авторизация в функции — по роли токена (`service_role`), а не сравнением с
+  `SUPABASE_SERVICE_ROLE_KEY` из окружения (оно другой формы и давало 403).
+
+**Проверки:** `npm run type-check` ✓, `npm run lint` — 0 errors, `npm test` —
+93 файла / 1117 тестов ✓. Прод-смоук на временном ключе `DeploySmoke` (ключ, воркер и
+события удалены после проверки): `fields=['description']` отдаёт описание; поиск по UUID
+даёт `total: 1`; `counted_tools.work` содержит `ops_terminal`; `include_docs=true`
+возвращает 2 чанка через Edge; прямой вызов функции без авторизации — 401.
+
+**Доска:** ONIT-95, ONIT-98, ONIT-101, ONIT-102 переведены в `review` с комментариями
+и доказательствами. Пункт про пакетный rate limit перенесён комментарием в ONIT-93.
+
+**Открыто:**
+- В `mcp_agent_keys` остался только ключ `Minimax`; ключ `Cline` отсутствует —
+  причина не выяснена (удалялся только `DeploySmoke`).
+- Ранее раскрытый Supabase access token всё ещё нужно отозвать/ротировать.
+- ONIT-104 (обратимое удаление со снимком и восстановлением) не начат.
+- `NEURALDEEP_KEY` в окружении Vercel больше не используется — переменную можно удалить.
