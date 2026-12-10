@@ -16,6 +16,7 @@ import { toDomainError } from '../../../../lib/shared/errors';
 import { recordToolUsage } from '../../../../lib/shared/toolUsage';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import { getTasksByColumn } from '../../../../lib/domain/agent/getTasksByColumn';
+import { findTasks } from '../../../../lib/domain/agent/findTasks';
 import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceSettings';
 import { createTask } from '../../../../lib/domain/agent/createTask';
 import { updateTask } from '../../../../lib/domain/agent/updateTask';
@@ -68,6 +69,23 @@ const TOOLS = [
           description: 'next_cursor from the previous page (opaque)',
         },
       },
+    },
+  },
+  {
+    name: 'find_tasks',
+    description:
+      'Search tasks of this workspace by full id (e.g. ONIT-42), task number, or a title substring. ' +
+      'Read-only. Subtasks are hidden unless include_subtasks=true (they have no task number). ' +
+      'The response carries total/truncated/next_cursor; page with cursor while truncated is true.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', maxLength: 200 },
+        include_subtasks: { type: 'boolean' },
+        limit: { type: 'number', maximum: 200 },
+        cursor: { type: 'string', description: 'next_cursor from the previous page' },
+      },
+      required: ['query'],
     },
   },
   {
@@ -496,6 +514,14 @@ async function dispatchTool(
         limit: args.limit as number | undefined,
         assigned_to_me: args.assigned_to_me as boolean | undefined,
         sort_by_blocking_value: args.sort_by_blocking_value as boolean | undefined,
+        cursor: args.cursor as string | undefined,
+      });
+    case 'find_tasks':
+      return findTasks({
+        ...base,
+        query: args.query as string,
+        include_subtasks: args.include_subtasks as boolean | undefined,
+        limit: args.limit as number | undefined,
         cursor: args.cursor as string | undefined,
       });
     case 'get_workspace_settings':

@@ -229,6 +229,25 @@ function isToolAllowed(
 
 **Пагинация:** keyset-курсор по `(created_at, id)` (миграция 158, `agent_list_tasks_by_column`) — страницы не перемешиваются и не повторяются; `truncated` присутствует всегда, молчаливой обрезки нет.
 
+### 4.1b `find_tasks`
+
+Read-only, квота не списывается.
+
+```typescript
+{
+  workspace_id?:     string;
+  agent_name:        string;
+  query:             string;   // «ONIT-42», номер или подстрока названия
+  include_subtasks?: boolean;  // default false
+  limit?:            number;   // default 20, max 200
+  cursor?:           string;   // next_cursor предыдущей страницы
+}
+```
+
+Ответ — тот же конверт, что у `get_tasks_by_column` (`tasks`, `total`, `truncated`, `next_cursor`); в `TaskPreview` добавляется `parent_task_id`.
+
+Запрос вида `<префикс>-<число>` сверяется с префиксом доски: чужой префикс отклоняется (400 `invalid_params`), а не даёт молча пустой результат. Подзадачи по умолчанию скрыты — у них нет `task_number`.
+
 ---
 
 ### 4.2 `get_workspace_settings`

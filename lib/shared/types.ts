@@ -22,6 +22,8 @@ export interface TaskPreview {
   full_id: string;
   task_number: number;
   blocking_value?: number;
+  /** Родитель, если задача — подзадача (find_tasks с include_subtasks). */
+  parent_task_id?: string | null;
   /**
    * Migration 051: reason of the last review→in_progress return.
    * Same value as tasks.metadata.last_fix_reason (read path only).
@@ -66,6 +68,26 @@ export interface GetTasksByColumnResult {
   /** true, если после этой страницы остались задачи. Всегда присутствует. */
   truncated: boolean;
   /** Курсор следующей страницы; null, когда truncated = false. */
+  next_cursor: string | null;
+}
+
+// ============================================================================
+// find_tasks (read-only поиск)
+// ============================================================================
+
+export interface FindTasksParams extends DomainContext {
+  /** full_id («ONIT-42»), номер задачи или подстрока названия. */
+  query: string;
+  /** Подзадачи по умолчанию скрыты: у них нет task_number. */
+  include_subtasks?: boolean;
+  limit?: number; // default 20, max 200
+  cursor?: string;
+}
+
+export interface FindTasksResult {
+  tasks: TaskPreview[];
+  total: number;
+  truncated: boolean;
   next_cursor: string | null;
 }
 

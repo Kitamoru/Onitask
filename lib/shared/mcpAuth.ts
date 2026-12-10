@@ -26,6 +26,7 @@ export const RATE_LIMIT_WINDOW_SECONDS = 60;
 
 export type McpToolName =
   | 'get_tasks_by_column'
+  | 'find_tasks'
   | 'get_workspace_settings'
   | 'get_task_context'
   | 'get_task_comments'

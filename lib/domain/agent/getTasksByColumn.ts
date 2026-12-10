@@ -15,6 +15,11 @@
 
 import { getSupabaseClient } from '../../shared/mcpAuth';
 import { invalidParams, internalError } from '../../shared/errors';
+import {
+  decodeCursor,
+  encodeCursor,
+  type ListCursor,
+} from '../../shared/listCursor';
 import type {
   GetTasksByColumnParams,
   GetTasksByColumnResult,
@@ -27,45 +32,10 @@ const VALID_COLUMNS = ['backlog', 'in_progress', 'review', 'done'] as const;
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 200;
 
-/** Ключ последней выданной строки — по нему строится следующая страница. */
-interface ListingCursor {
-  created_at: string;
-  id: string;
-  blocking_value?: number | null;
-}
-
-function encodeCursor(cursor: ListingCursor): string {
-  return btoa(JSON.stringify(cursor));
-}
-
-function decodeCursor(raw: string): ListingCursor {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(atob(raw));
-  } catch {
-    throw invalidParams('cursor is not a valid pagination cursor.');
-  }
-  const cursor = parsed as Partial<ListingCursor> | null;
-  if (
-    !cursor ||
-    typeof cursor.created_at !== 'string' ||
-    typeof cursor.id !== 'string' ||
-    Number.isNaN(Date.parse(cursor.created_at))
-  ) {
-    throw invalidParams('cursor is not a valid pagination cursor.');
-  }
-  return {
-    created_at: cursor.created_at,
-    id: cursor.id,
-    blocking_value:
-      typeof cursor.blocking_value === 'number' ? cursor.blocking_value : null,
-  };
-}
-
 interface ListingPayload {
   total?: number;
   truncated?: boolean;
-  next_cursor?: ListingCursor | null;
+  next_cursor?: ListCursor | null;
   tasks?: Array<Record<string, unknown>>;
 }
 
