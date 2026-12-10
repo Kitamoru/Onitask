@@ -200,6 +200,26 @@ async function logEvent(
 }
 
 /**
+ * workers.id агента по имени (source_id = 'agent::<name>'). Только чтение:
+ * воркер создаётся MCP-путём при каждом аутентифицированном вызове (INV-04).
+ * null — воркер не найден: вложение останется без автора, и delete_task
+ * агента его не унесёт (fail-closed).
+ */
+async function resolveAgentWorkerId(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  agentName: string,
+): Promise<string | null> {
+  const { data } = await supabase
+    .from('workers')
+    .select('id')
+    .eq('workspace_id', workspaceId)
+    .eq('source_id', `agent::${agentName}`)
+    .maybeSingle();
+  return (data as { id?: string } | null)?.id ?? null;
+}
+
+/**
  * Диагноз провала для nack_detail. Класс ошибки + то, что реально ответил
  * агент: без превью «Агент вернул не JSON-контракт» не диагностируется, а
  * после 3 попыток корень теряется совсем (metadata.nack_detail).
@@ -403,6 +423,9 @@ async function handleJob(
       // Забор файла: хост и ключ берём из коннектора, никогда из ответа модели.
       baseUrl: job.base_url,
       apiKey,
+      // Авторство вложения: без uploaded_by агент не мог удалить собственную
+      // задачу (delete_task считает NULL чужим).
+      uploadedBy: await resolveAgentWorkerId(supabase, job.workspace_id, job.agent_name),
     });
 
     if (files.rejected.length > 0 || files.failed.length > 0) {

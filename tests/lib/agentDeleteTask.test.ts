@@ -400,7 +400,13 @@ describe('delete_task — следы человека', () => {
         },
       ],
       task_attachments: [
-        { id: 'att-1', workspace_id: WS, task_id: 'sub-1', storage_path: 'p1' },
+        {
+          id: 'att-1',
+          workspace_id: WS,
+          task_id: 'sub-1',
+          storage_path: 'p1',
+          uploaded_by: HUMAN_ID,
+        },
       ],
     });
 
@@ -482,7 +488,10 @@ describe('delete_task — следы человека', () => {
 
   it('связь самого агента уходит вместе с задачей', async () => {
     useDb({
-      tasks: [task()],
+      tasks: [
+        task(),
+        { id: 'task-0', workspace_id: WS, parent_task_id: null, created_by: AGENT_WORKER_ID },
+      ],
       task_relations: [
         {
           id: 'rel-1',
@@ -498,6 +507,171 @@ describe('delete_task — следы человека', () => {
 
     expect(result).toMatchObject({ deleted_relation_ids: ['rel-1'] });
     expect(db.task_relations).toHaveLength(0);
+  });
+});
+
+describe('delete_task — авторство следов (миграция 157)', () => {
+  const humanActivity = { code: 409, type: 'task_has_human_activity' };
+
+  it('собственный комментарий агента не блокирует удаление', async () => {
+    useDb({
+      tasks: [task()],
+      task_comments: [
+        {
+          id: 'c-1',
+          workspace_id: WS,
+          task_id: 'task-1',
+          author_id: AGENT_WORKER_ID,
+          deleted_at: null,
+        },
+      ],
+    });
+
+    const result = await call();
+
+    expect(result.success).toBe(true);
+    expect(db.tasks).toHaveLength(0);
+  });
+
+  it('комментарий человека блокирует удаление', async () => {
+    useDb({
+      tasks: [task()],
+      task_comments: [
+        {
+          id: 'c-1',
+          workspace_id: WS,
+          task_id: 'task-1',
+          author_id: HUMAN_ID,
+          deleted_at: null,
+        },
+      ],
+    });
+
+    await expect(call()).rejects.toMatchObject(humanActivity);
+    expect(db.tasks).toHaveLength(1);
+    expect(checkAndDecrementQuota).not.toHaveBeenCalled();
+  });
+
+  it('комментарий без авторства (NULL) блокирует удаление — fail-closed', async () => {
+    useDb({
+      tasks: [task()],
+      task_comments: [
+        {
+          id: 'c-1',
+          workspace_id: WS,
+          task_id: 'task-1',
+          author_id: null,
+          deleted_at: null,
+        },
+      ],
+    });
+
+    await expect(call()).rejects.toMatchObject(humanActivity);
+    expect(db.tasks).toHaveLength(1);
+  });
+
+  it('комментарий человека на подзадаче агента блокирует удаление родителя', async () => {
+    useDb({
+      tasks: [
+        task(),
+        {
+          id: 'sub-1',
+          workspace_id: WS,
+          parent_task_id: 'task-1',
+          created_by: AGENT_WORKER_ID,
+        },
+      ],
+      task_comments: [
+        {
+          id: 'c-1',
+          workspace_id: WS,
+          task_id: 'sub-1',
+          author_id: HUMAN_ID,
+          deleted_at: null,
+        },
+      ],
+    });
+
+    await expect(call()).rejects.toMatchObject(humanActivity);
+    expect(db.tasks).toHaveLength(2);
+  });
+
+  it('собственное вложение агента не блокирует удаление', async () => {
+    useDb({
+      tasks: [task()],
+      task_attachments: [
+        {
+          id: 'att-1',
+          workspace_id: WS,
+          task_id: 'task-1',
+          storage_path: 'p1',
+          uploaded_by: AGENT_WORKER_ID,
+        },
+      ],
+    });
+
+    const result = await call();
+
+    expect(result.success).toBe(true);
+    expect(db.tasks).toHaveLength(0);
+  });
+
+  it('вложение человека блокирует удаление', async () => {
+    useDb({
+      tasks: [task()],
+      task_attachments: [
+        {
+          id: 'att-1',
+          workspace_id: WS,
+          task_id: 'task-1',
+          storage_path: 'p1',
+          uploaded_by: HUMAN_ID,
+        },
+      ],
+    });
+
+    await expect(call()).rejects.toMatchObject(humanActivity);
+    expect(db.tasks).toHaveLength(1);
+  });
+
+  it('вложение без авторства (NULL) блокирует удаление — fail-closed', async () => {
+    useDb({
+      tasks: [task()],
+      task_attachments: [
+        {
+          id: 'att-1',
+          workspace_id: WS,
+          task_id: 'task-1',
+          storage_path: 'p1',
+          uploaded_by: null,
+        },
+      ],
+    });
+
+    await expect(call()).rejects.toMatchObject(humanActivity);
+    expect(db.tasks).toHaveLength(1);
+  });
+
+  it('связь агента со второй задачей ЧЕЛОВЕКА блокирует удаление (A4)', async () => {
+    useDb({
+      tasks: [
+        task(),
+        { id: 'task-0', workspace_id: WS, parent_task_id: null, created_by: HUMAN_ID },
+      ],
+      task_relations: [
+        {
+          id: 'rel-1',
+          workspace_id: WS,
+          from_task_id: 'task-0',
+          to_task_id: 'task-1',
+          created_by: AGENT_WORKER_ID,
+        },
+      ],
+    });
+
+    await expect(call()).rejects.toMatchObject(humanActivity);
+    expect(db.task_relations).toHaveLength(1);
+    expect(db.tasks).toHaveLength(2);
   });
 });
 

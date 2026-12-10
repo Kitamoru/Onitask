@@ -9,12 +9,14 @@ import {
   checkAndDecrementQuota,
   inferComplexity,
   logAgentEvent,
-  resolveAgentWorkerId,
 } from '../../shared/mcpAuth';
+import { requireAgentWorkerId } from '../../shared/agentTaskAccess';
+import { mapCreateRelationError } from '../../shared/taskRelations';
 import {
   invalidParams,
   blockerNotFound,
   workerNotFound,
+  relationTaskDone,
   internalError,
 } from '../../shared/errors';
 import type {
@@ -65,16 +67,22 @@ export async function createTask(
   );
 
   // --- Blocker checks BEFORE any INSERT --------------------------------------
+  // RPC create_task_block_relation откажет завершённому блокеру уже ПОСЛЕ
+  // вставки задачи, поэтому проверяем заранее: отказ до записи не оставляет
+  // сироты.
   let relationCreated = false;
   if (params.blocked_by) {
     const { data: blockerTask } = await supabase
       .from('tasks')
-      .select('id')
+      .select('id, "column"')
       .eq('workspace_id', workspaceId)
       .eq('id', params.blocked_by)
       .maybeSingle();
 
     if (!blockerTask) throw blockerNotFound();
+    if (blockerTask.column === 'done') {
+      throw relationTaskDone('the blocker task is already done');
+    }
 
     // A brand-new task has no outgoing edges, so a dependency cycle is
     // structurally impossible before INSERT. The DB BEFORE trigger performs
@@ -102,7 +110,10 @@ export async function createTask(
   // Own worker (INV-04). Fixes bot_notify recipient resolution (assignment /
   // done / started notifications target tasks.created_by) and the
   // '✍️ Постановщик' line of the unified task card for agent-created tasks.
-  const authorWorkerId = await resolveAgentWorkerId(agentName, workspaceId);
+  // requireAgentWorkerId, а не resolveAgentWorkerId: задача без авторства и
+  // связь без авторства ломают delete_task/remove_relation (NULL считается
+  // чужим), поэтому лучше отказать, чем создать unattributed-строку.
+  const authorWorkerId = await requireAgentWorkerId(agentName, workspaceId);
 
   // --- Workspace task_prefix (INV-11) ----------------------------------------
   const { data: ws } = await supabase
@@ -161,15 +172,42 @@ ${params.description ?? ''}`,
   }
 
   // --- Optional blocks edge -----------------------------------------------------
+  // Через RPC create_task_block_relation (миграция 097), а не прямым INSERT:
+  // RPC синхронизирует is_blocked, проверяет цикл и пишет created_by. Прямой
+  // INSERT оставлял связь без авторства — и агент не мог ни снять, ни удалить
+  // собственную связь (NULL считается чужим).
   if (params.blocked_by) {
-    const { error: relError } = await supabase.from('task_relations').insert({
-      workspace_id: workspaceId, // INV-13: passed explicitly
-      from_task_id: params.blocked_by,
-      to_task_id: newTask.id,
-      relation_type: 'blocks',
-      weight: 1.0,
+    const { error: relError } = await (
+      supabase as unknown as {
+        rpc: (
+          name: string,
+          args: Record<string, unknown>,
+        ) => Promise<{
+          data: unknown;
+          error: { code?: string; message: string } | null;
+        }>;
+      }
+    ).rpc('create_task_block_relation', {
+      p_workspace_id: workspaceId,
+      p_from_task_id: params.blocked_by,
+      p_to_task_id: newTask.id,
+      p_created_by: authorWorkerId,
     });
-    if (!relError) relationCreated = true;
+
+    if (relError) {
+      // Компенсация: задача создана секунду назад (version = 1), никто её не
+      // трогал. Откатываем, чтобы агент не получил «задачу без связи» и не
+      // разбирался, почему блокировка не встала.
+      const { error: rollbackError } = await supabase
+        .from('tasks')
+        .delete()
+        .eq('id', newTask.id as string);
+      if (rollbackError) {
+        console.error('create_task relation rollback failed:', rollbackError);
+      }
+      throw mapCreateRelationError(relError.message);
+    }
+    relationCreated = true;
   }
 
   // --- Memento / audit trail -----------------------------------------------------

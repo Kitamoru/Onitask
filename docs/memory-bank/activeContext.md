@@ -5040,3 +5040,39 @@ select tool, transport, count(*) as calls
 from agent_tool_usage group by 1, 2 order by calls desc;
 ```
 
+---
+
+## 2026-12-10 — MCP: связи, комментарии, квота, статус агента
+
+**Миграция** `157_agent_relations_comments_status.sql` (применена через MCP):
+бэкфилл 29 `task_relations.created_by` (обе задачи созданы одним агентом) и
+2 `task_attachments.uploaded_by` (через `execution_id → task_executions.agent_name`);
+`agent_events_tool_check` и список квоты дополнены `add_relation` / `remove_relation`
+/ `add_comment` / `get_agent_status`.
+
+**Новые инструменты** (`src/app/api/mcp/route.ts` + домен):
+
+- `add_relation` / `remove_relation` — симметричная пара (`task_id`,
+  `related_task_id`, `direction`), права на ОБЕ задачи + потолок владельца ключа,
+  запрет при открытом `task_executions.status='open'`, идемпотентные
+  `already_exists` / `already_removed` без RPC, квоты и аудита. Снять можно
+  только связь, созданную самим агентом (NULL = чужой, fail-closed).
+- `add_comment` — создатель или исполнитель БЕЗ потолка владельца ключа; квоту
+  не расходует, уведомлений и санитизации нет; аудит пишет.
+- `get_agent_status` — тот же RPC квоты с `p_cost = 0` + `counted_tools`.
+
+**Изменено:** `delete_task` (собственные комментарии/вложения/связи не блокируют;
+блокируют чужие и NULL; связь уходит только если вторая задача тоже создана
+агентом); `create_task.blocked_by` → RPC `create_task_block_relation` с откатом
+задачи при отказе RPC; `create_subtask` без минутного лимита; `uploaded_by`
+в обоих путях загрузки вложений (ops_terminal и agent-runtime); текст отказа
+квоты теперь содержит used/max и время сброса.
+
+**Проверки:** `npm run type-check` ✅, `npm run lint` — 0 errors, `npm test` —
+87 файлов / 1056 тестов ✅. SQL-проверка бэкфилла: 0 NULL-связей, 18 атрибутированных
+вложений.
+
+**НЕ СДЕЛАНО:** передеплой `agent-runtime` — CLI без токена
+(`unexpected deploy status 401`). Команда:
+`npx supabase functions deploy agent-runtime --project-ref atarmvtzvlwhkheeabeb --no-verify-jwt`.
+

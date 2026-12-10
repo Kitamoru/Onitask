@@ -237,6 +237,32 @@ export function assertAgentCanDelete(
 }
 
 /**
+ * add_comment — комментарий агента в ленту задачи.
+ *
+ * Отличие от assertAgentCanEdit ОСОЗНАННОЕ (решение 2026-12-10, E3): потолок по
+ * владельцу ключа здесь НЕ применяется. Комментарий не меняет состояние задачи
+ * (не двигает, не правит поля, не снимает эскалацию) — это единственный
+ * канал, которым агент отвечает человеку, и запрет комментировать задачу,
+ * которую агент ведёт, оставил бы его без голоса. Правило агента — то же:
+ * создатель или исполнитель (с наследованием владения подзадачи от родителя).
+ */
+export function assertAgentCanComment(
+  task: Pick<AgentTaskRow, 'created_by' | 'assigned_to' | 'column'>,
+  parent: OwnerSubject | null,
+  agentWorkerId: string,
+): void {
+  const permission = getSubtaskPermission(task, parent, {
+    workerId: agentWorkerId,
+    role: null,
+  });
+  if (!permission.canEdit) {
+    throw taskForbidden(
+      'Agent may only comment on tasks it created or is assigned to.',
+    );
+  }
+}
+
+/**
  * move_task(claim) — «взять задачу в работу». Разрешено ровно там, где это
  * разрешено UI-правилом canClaim (backlog + нет исполнителя), либо там, где у
  * стороны уже есть canEdit. Оба участника — агент и владелец ключа.

@@ -28,6 +28,10 @@ import { handoffTask } from '../../../../lib/domain/agent/handoffTask';
 import { sendMessageToChat } from '../../../../lib/domain/agent/sendMessageToChat';
 import { getTaskContext } from '../../../../lib/domain/agent/getTaskContext';
 import { getTaskComments } from '../../../../lib/domain/agent/getTaskComments';
+import { addRelation } from '../../../../lib/domain/agent/addRelation';
+import { removeRelation } from '../../../../lib/domain/agent/removeRelation';
+import { addComment } from '../../../../lib/domain/agent/addComment';
+import { getAgentStatus } from '../../../../lib/domain/agent/getAgentStatus';
 import { undo } from '../../../../lib/domain/agent/undo';
 import {
   opsLeaseCore,
@@ -252,6 +256,59 @@ const TOOLS = [
       },
       required: ['task_id'],
     },
+  },
+  {
+    name: 'add_relation',
+    description:
+      'Link two tasks with an explicit blocks relation. direction = "blocked_by": task_id waits for related_task_id; ' +
+      '"blocks": task_id blocks related_task_id. The agent must be the creator or assignee of BOTH tasks ' +
+      '(and the user who issued the API key must be allowed to edit both). Refused while an execution is open on either task. ' +
+      'Calling it again with the same pair is safe: returns already_exists = true without a second mutation. Costs one mutation of the daily quota.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+        related_task_id: { type: 'string' },
+        direction: { type: 'string', enum: ['blocked_by', 'blocks'] },
+      },
+      required: ['task_id', 'related_task_id', 'direction'],
+    },
+  },
+  {
+    name: 'remove_relation',
+    description:
+      'Remove a blocks relation created by THIS agent (symmetric with add_relation: same task_id / related_task_id / direction). ' +
+      'A relation created by a human, or with unknown authorship, cannot be removed by an agent (403 relation_not_owned). ' +
+      'Refused while an execution is open on either task. Removing an already-removed relation returns already_removed = true. Costs one mutation of the daily quota.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+        related_task_id: { type: 'string' },
+        direction: { type: 'string', enum: ['blocked_by', 'blocks'] },
+      },
+      required: ['task_id', 'related_task_id', 'direction'],
+    },
+  },
+  {
+    name: 'add_comment',
+    description:
+      'Add a comment to a task (1..2000 characters). Allowed when the agent created the task or is its assignee. ' +
+      'Free: no quota cost, no rate limit. The comment appears in the task comments feed (get_task_comments).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+        body: { type: 'string', maxLength: 2000 },
+      },
+      required: ['task_id', 'body'],
+    },
+  },
+  {
+    name: 'get_agent_status',
+    description:
+      'Read-only: how much of the daily AI mutation quota is left (used / max / remaining, UTC reset time) and which tools count against it.',
+    inputSchema: { type: 'object', properties: {} },
   },
   {
     name: 'ops_lease',
@@ -533,6 +590,28 @@ async function dispatchTool(
         cursor_id: args.cursor_id as string | undefined,
         limit: args.limit as number | undefined,
       });
+    case 'add_relation':
+      return addRelation({
+        ...base,
+        task_id: args.task_id as string,
+        related_task_id: args.related_task_id as string,
+        direction: args.direction as 'blocked_by' | 'blocks',
+      });
+    case 'remove_relation':
+      return removeRelation({
+        ...base,
+        task_id: args.task_id as string,
+        related_task_id: args.related_task_id as string,
+        direction: args.direction as 'blocked_by' | 'blocks',
+      });
+    case 'add_comment':
+      return addComment({
+        ...base,
+        task_id: args.task_id as string,
+        body: args.body as string,
+      });
+    case 'get_agent_status':
+      return getAgentStatus(base);
     case 'ops_lease':
       return opsLeaseCore(opsCtx(ctx), args);
     case 'ops_heartbeat':

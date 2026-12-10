@@ -137,6 +137,11 @@ export async function persistRunAttachments(
     baseUrl: string;
     /** Ключ агента — авторизация GET к его собственному API. */
     apiKey: string;
+    /**
+     * workers.id агента — авторство вложения. NULL (воркер не найден) оставляет
+     * вложение без автора: delete_task считает такое чужим (fail-closed).
+     */
+    uploadedBy?: string | null;
   },
 ): Promise<AttachmentIngest> {
   const review = reviewAttachments(opts.raw);
@@ -215,7 +220,7 @@ export async function persistRunAttachments(
       mime_type: mime,
       size_bytes: bytes.length,
       storage_path: storagePath,
-      uploaded_by: null,
+      uploaded_by: opts.uploadedBy ?? null,
       author_type: 'agent',
       source: 'hosted_runtime',
     });

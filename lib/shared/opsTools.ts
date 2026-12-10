@@ -13,7 +13,7 @@ import {
   OpsApiError,
   type OpsRequestContext,
 } from './opsTransport';
-import { getSupabaseClient } from './mcpAuth';
+import { getSupabaseClient, resolveAgentWorkerId } from './mcpAuth';
 import {
   validateAttachments,
   uploadAttachmentToStorage,
@@ -99,6 +99,13 @@ async function persistTerminalAttachments(
   const supabase = getSupabaseClient();
   const taskId = requireUuid(body.task_id, 'task_id');
 
+  // Авторство вложения (с 2026-12-10): без uploaded_by агент не мог удалить
+  // собственную задачу — delete_task считает NULL чужим. Воркер агента уже
+  // существует (его создаёт каждый аутентифицированный вызов), поэтому здесь
+  // только резолвим id; ошибка резолва даёт null — fail-closed на стороне
+  // delete_task, а не падение уже выполненного терминала.
+  const uploadedBy = await resolveAgentWorkerId(ctx.agentName, ctx.workspaceId);
+
   // Уже загруженные для этого execution (retry) — пропускаем по имени
   const { data: existing } = await supabase
     .from('task_attachments')
@@ -120,7 +127,7 @@ async function persistTerminalAttachments(
       contentBase64: input.content_base64,
       source: 'mcp',
       authorType: 'agent',
-      uploadedBy: null,
+      uploadedBy,
     });
     manifest.push(meta);
   }

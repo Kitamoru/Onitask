@@ -12,6 +12,7 @@ import {
   toolNotPermitted,
   agentNotAllowed,
   invalidParams,
+  quotaExceeded,
 } from './errors';
 
 // ============================================================================
@@ -29,12 +30,16 @@ export type McpToolName =
   | 'get_task_context'
   | 'get_task_comments'
   | 'get_subtasks'
+  | 'get_agent_status'
   | 'create_task'
   | 'create_subtask'
   | 'update_task'
   | 'move_task'
   | 'escalate_task'
   | 'handoff_task'
+  | 'add_relation'
+  | 'remove_relation'
+  | 'add_comment'
   | 'send_message_to_chat'
   | 'delete_task'
   | 'undo';
@@ -281,11 +286,20 @@ export function bearerFromHeaders(headers: Headers): string | null {
 // Rate limit — Postgres count over agent_events (no Redis, contract §10)
 // ============================================================================
 
+/**
+ * Минутный лимит создания задач (contract §10): Postgres-счётчик строк
+ * agent_events с tool='create_task' за 60 секунд.
+ *
+ * С create_subtask лимит снят намеренно (2026-12-10): планирование дробит
+ * задачу на десятки подзадач за раз, и лимит 50/мин ронял планирование
+ * посреди работы. Защита от спама остаётся: дневная квота мутаций считает
+ * create_subtask наравне с остальными, а потолок 10 подзадач на родителя
+ * задан в БД (tasks_subtask_index_check).
+ */
 export async function checkTaskCreationRateLimit(
   workspaceId: string,
   agentName: string,
-  maxPerMinute: number,
-  tool: 'create_task' | 'create_subtask' = 'create_task'
+  maxPerMinute: number
 ): Promise<void> {
   const supabase = getSupabaseClient();
   const { count, error } = await supabase
@@ -293,7 +307,7 @@ export async function checkTaskCreationRateLimit(
     .select('id', { count: 'exact', head: true })
     .eq('workspace_id', workspaceId)
     .eq('agent_name', agentName)
-    .eq('tool', tool)
+    .eq('tool', 'create_task')
     .gte(
       'created_at',
       new Date(Date.now() - RATE_LIMIT_WINDOW_SECONDS * 1000).toISOString()
@@ -318,16 +332,55 @@ export async function checkTaskCreationRateLimit(
 // Atomic quota (A-3) — RPC check_and_decrement_quota returns jsonb
 // ============================================================================
 
-export async function checkAndDecrementQuota(
+/**
+ * Снимок дневной квоты мутаций. Один источник и для проверки перед мутацией
+ * (checkAndDecrementQuota), и для read-only get_agent_status — иначе агент
+ * видел бы остаток, расходящийся с тем, что реально откажет.
+ */
+export interface AgentQuotaSnapshot {
+  success: boolean;
+  used: number;
+  max: number;
+  remaining: number;
+}
+
+function parseQuotaSnapshot(data: unknown): AgentQuotaSnapshot {
+  const raw = (data ?? {}) as {
+    success?: boolean;
+    used?: number;
+    max?: number;
+    remaining?: number;
+  };
+  const max = Number(raw.max ?? 0);
+  const used = Number(raw.used ?? 0);
+  const remaining = Math.max(Number(raw.remaining ?? 0), 0);
+  return { success: raw.success !== false, used, max, remaining };
+}
+
+/**
+ * Следующий сброс квоты — полночь UTC (RPC считает сутки по
+ * `date_trunc('day', now()) AT TIME ZONE 'UTC'`).
+ */
+export function quotaResetAtUtc(now: Date = new Date()): Date {
+  return new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0, 0)
+  );
+}
+
+/**
+ * Прочитать квоту БЕЗ списания (p_cost = 0). Расход квоты вообще не хранится
+ * отдельным счётчиком: RPC считает строки agent_events за сутки, поэтому
+ * «списание» происходит в момент записи аудита мутации.
+ */
+export async function readAgentQuota(
   workspaceId: string,
-  agentName: string,
-  cost: number = QUOTA_COST_MUTATION
-): Promise<void> {
+  agentName: string
+): Promise<AgentQuotaSnapshot> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('check_and_decrement_quota', {
     p_workspace_id: workspaceId,
     p_agent_name: agentName,
-    p_cost: cost,
+    p_cost: 0,
   });
 
   if (error) {
@@ -335,14 +388,28 @@ export async function checkAndDecrementQuota(
     throw new DomainError(500, 'internal_error', 'Quota check failed.');
   }
 
-  // RPC returns jsonb: { success: boolean, remaining, max, used }
-  if (data && typeof data === 'object' && data.success === false) {
-    throw new DomainError(
-      422,
-      'quota_exceeded',
-      'AI mutation quota exhausted. Use send_message_to_chat (separate light limit) or wait for quota reset.'
-    );
-  }
+  return parseQuotaSnapshot(data);
+}
+
+export async function checkAndDecrementQuota(
+  workspaceId: string,
+  agentName: string,
+  cost: number = QUOTA_COST_MUTATION
+): Promise<void> {
+  const snapshot = await readAgentQuota(workspaceId, agentName);
+  if (snapshot.success && snapshot.remaining >= cost) return;
+
+  const resetAt = quotaResetAtUtc();
+  const hoursLeft = Math.max(
+    Math.ceil((resetAt.getTime() - Date.now()) / (60 * 60 * 1000)),
+    1
+  );
+
+  throw quotaExceeded(
+    `Daily AI mutation quota exhausted: ${snapshot.used} of ${snapshot.max} mutations used today. ` +
+      `The quota resets at 00:00 UTC (in ~${hoursLeft}h). ` +
+      'Wait for the reset or ask a human to raise the limit.'
+  );
 }
 
 // ============================================================================

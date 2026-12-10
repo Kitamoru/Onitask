@@ -19,6 +19,8 @@ interface CallLog {
   removed: string[];
   /** Байты, которые реально ушли в Storage — проверяем доставку, а не манифест. */
   uploadedBytes: Uint8Array[];
+  /** Полные строки task_attachments — проверяем авторство, а не только имя. */
+  rows: Record<string, unknown>[];
 }
 
 /**
@@ -29,7 +31,7 @@ function makeClient(opts: { existing?: string[] } = {}): {
   client: unknown;
   log: CallLog;
 } {
-  const log: CallLog = { uploads: [], inserts: [], removed: [], uploadedBytes: [] };
+  const log: CallLog = { uploads: [], inserts: [], removed: [], uploadedBytes: [], rows: [] };
   const stored = new Set(opts.existing ?? []);
 
   const storage = {
@@ -63,6 +65,7 @@ function makeClient(opts: { existing?: string[] } = {}): {
           }
           stored.add(row.filename);
           log.inserts.push(row.filename);
+          log.rows.push(row as Record<string, unknown>);
           return { error: null };
         },
       };
@@ -104,6 +107,31 @@ describe('persistRunAttachments: дедуп по имени файла', () => {
     expect(log.inserts).toEqual(['otchet.txt']);
   });
 
+  it('авторство вложения пишется из uploadedBy (delete_task считает NULL чужим)', async () => {
+    const { client, log } = makeClient();
+    await persistRunAttachments(client, {
+      ...baseOpts,
+      uploadedBy: 'worker-agent-1',
+      raw: [{ filename: 'otchet.txt', content_base64: TEXT }],
+    });
+
+    expect(log.rows[0]).toMatchObject({
+      uploaded_by: 'worker-agent-1',
+      author_type: 'agent',
+      source: 'hosted_runtime',
+    });
+  });
+
+  it('без uploadedBy вложение остаётся без автора (fail-closed, а не падение)', async () => {
+    const { client, log } = makeClient();
+    await persistRunAttachments(client, {
+      ...baseOpts,
+      raw: [{ filename: 'otchet.txt', content_base64: TEXT }],
+    });
+
+    expect(log.rows[0]).toMatchObject({ uploaded_by: null });
+  });
+
   it('два одинаковых имени в одной пачке не дают второй вставки', async () => {
     // Регресс: `already` собирался из БД один раз и внутрь цикла не
     // пополнялся. Второй элемент с тем же именем ловил UNIQUE и попадал в
@@ -137,7 +165,7 @@ describe('persistRunAttachments: дедуп по имени файла', () => {
 
   it('ошибка вставки откатывает объект из Storage', async () => {
     // Стерно-тест на откат: без remove() в Storage остаётся сирота.
-    const log: CallLog = { uploads: [], inserts: [], removed: [], uploadedBytes: [] };
+    const log: CallLog = { uploads: [], inserts: [], removed: [], uploadedBytes: [], rows: [] };
     const client = {
       storage: {
         from: () => ({

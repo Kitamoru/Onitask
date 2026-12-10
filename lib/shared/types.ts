@@ -403,3 +403,81 @@ export interface DeleteTaskResult {
   deleted_relation_ids: string[];
   deleted_at: string;
 }
+
+// ============================================================================
+// add_relation / remove_relation — явные связи «blocks» (RPC 097)
+// ============================================================================
+
+/**
+ * `blocked_by` — related_task_id блокирует task_id (task_id ждёт related).
+ * `blocks`     — task_id блокирует related_task_id.
+ */
+export type RelationDirection = 'blocked_by' | 'blocks';
+
+export interface RelationParams extends DomainContext {
+  task_id: string;
+  related_task_id: string;
+  direction: RelationDirection;
+}
+
+/** Зависимая задача (to_task_id): её is_blocked и version меняет связь. */
+export interface RelationAffectedTask {
+  id: string;
+  is_blocked: boolean;
+  version: number;
+}
+
+export interface AddRelationResult {
+  relation_id: string;
+  /** Повторный вызов с той же парой: связь уже была, мутации не было. */
+  already_exists: boolean;
+  affected_task: RelationAffectedTask | null;
+}
+
+export interface RemoveRelationResult {
+  relation_id: string | null;
+  /** Связи уже не было: повторный вызов безопасен, мутации не было. */
+  already_removed: boolean;
+  affected_task: RelationAffectedTask | null;
+}
+
+// ============================================================================
+// add_comment — комментарий агента в ленту задачи (task_comments, миг. 076)
+// ============================================================================
+
+export interface AddCommentParams extends DomainContext {
+  task_id: string;
+  /** 1..2000 символов (CHECK task_comments_body_check). */
+  body: string;
+}
+
+export interface AddCommentResult {
+  comment: {
+    id: string;
+    task_id: string;
+    author_name: string;
+    author_type: 'agent';
+    body: string;
+    created_at: string;
+  };
+}
+
+// ============================================================================
+// get_agent_status — read-only снимок дневной квоты мутаций
+// ============================================================================
+
+export interface GetAgentStatusParams extends DomainContext {}
+
+export interface GetAgentStatusResult {
+  agent_name: string;
+  quota: {
+    used: number;
+    max: number;
+    remaining: number;
+    /** ISO 8601: полночь UTC — момент сброса счётчика. */
+    resets_at: string;
+    exhausted: boolean;
+  };
+  /** Инструменты, которые расходуют дневную квоту (список RPC check_and_decrement_quota). */
+  counted_tools: string[];
+}

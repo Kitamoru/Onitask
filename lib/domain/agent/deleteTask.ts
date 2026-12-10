@@ -82,6 +82,9 @@ export async function deleteTask(
   if (task.version !== params.version) throw versionConflict();
 
   // --- Следы человека ---------------------------------------------------------
+  // Принцип: удаление уносит с задачей только то, что создал сам агент. Любой
+  // след другого автора (включая NULL — авторство не установлено) блокирует
+  // удаление целиком, fail-closed.
   const { data: subtaskRows } = await supabase
     .from('tasks')
     .select('id, created_by')
@@ -95,55 +98,92 @@ export async function deleteTask(
 
   // Чужая подзадача — чужой вклад: каскад унёс бы её вместе с родителем.
   if (subtasks.some((row) => (row.created_by ?? null) !== agentWorkerId)) {
-    throw taskHasHumanActivity('it has subtasks created by someone else');
+    throw taskHasHumanActivity(
+      'it has subtasks created by someone else — ask a human to delete or reassign them first',
+    );
   }
 
-  const { count: commentCount } = await supabase
+  // Комментарии: блокируют только ЧУЖИЕ. Собственные комментарии агента
+  // удаляются вместе с задачей (иначе агент, отчитавшийся о работе, не смог бы
+  // убрать свою же задачу).
+  const taskScope = [params.task_id, ...subtaskIds];
+  const { data: commentRows } = await supabase
     .from('task_comments')
-    .select('id', { count: 'exact', head: true })
+    .select('id, author_id')
     .eq('workspace_id', workspaceId)
-    .eq('task_id', params.task_id)
+    .in('task_id', taskScope)
     .is('deleted_at', null);
-  if ((commentCount ?? 0) > 0) {
-    throw taskHasHumanActivity('it has comments');
+  const comments = (commentRows ?? []) as Array<{
+    id: string;
+    author_id: string | null;
+  }>;
+  if (comments.some((row) => (row.author_id ?? null) !== agentWorkerId)) {
+    throw taskHasHumanActivity(
+      'it has comments written by someone else — ask a human to review them first',
+    );
   }
 
-  const { data: ownAttachments } = await supabase
+  // Вложения: блокируют только ЧУЖИЕ. uploaded_by = воркер агента (MCP-путь
+  // ops_terminal и hosted-runtime пишут его с 2026-12-10); NULL — авторство не
+  // установлено, считается чужим.
+  const { data: attachmentRows } = await supabase
     .from('task_attachments')
-    .select('id')
+    .select('id, uploaded_by')
     .eq('workspace_id', workspaceId)
-    .eq('task_id', params.task_id);
-  if ((ownAttachments ?? []).length > 0) {
-    throw taskHasHumanActivity('it has attachments');
-  }
-
-  if (subtaskIds.length > 0) {
-    const { data: subtaskAttachments } = await supabase
-      .from('task_attachments')
-      .select('id')
-      .eq('workspace_id', workspaceId)
-      .in('task_id', subtaskIds);
-    if ((subtaskAttachments ?? []).length > 0) {
-      throw taskHasHumanActivity('its subtasks have attachments');
-    }
+    .in('task_id', taskScope);
+  const attachments = (attachmentRows ?? []) as Array<{
+    id: string;
+    uploaded_by: string | null;
+  }>;
+  if (attachments.some((row) => (row.uploaded_by ?? null) !== agentWorkerId)) {
+    throw taskHasHumanActivity(
+      'it has attachments uploaded by someone else — ask a human to remove them first',
+    );
   }
 
   // Связь затрагивает ДРУГУЮ задачу: удаление молча пересчитало бы её
-  // блокировки. Чужая связь (created_by не этот агент, включая NULL —
-  // авторство не установлено) блокирует удаление.
+  // блокировки. Связь уходит с задачей, только если её создал этот агент И
+  // вторая задача тоже создана агентом (A4).
   const { data: relationRows } = await supabase
     .from('task_relations')
-    .select('id, created_by')
+    .select('id, from_task_id, to_task_id, created_by')
     .eq('workspace_id', workspaceId)
     .or(`from_task_id.eq.${params.task_id},to_task_id.eq.${params.task_id}`);
   const relations = (relationRows ?? []) as Array<{
     id: string;
+    from_task_id: string;
+    to_task_id: string;
     created_by: string | null;
   }>;
+
   if (relations.some((row) => (row.created_by ?? null) !== agentWorkerId)) {
     throw taskHasHumanActivity(
       'it is linked to another task by a relation created by someone else',
     );
+  }
+
+  const otherTaskIds = Array.from(
+    new Set(
+      relations.map((row) =>
+        row.from_task_id === params.task_id ? row.to_task_id : row.from_task_id,
+      ),
+    ),
+  );
+  if (otherTaskIds.length > 0) {
+    const { data: otherRows } = await supabase
+      .from('tasks')
+      .select('id, created_by')
+      .eq('workspace_id', workspaceId)
+      .in('id', otherTaskIds);
+    const others = (otherRows ?? []) as Array<{
+      id: string;
+      created_by: string | null;
+    }>;
+    if (others.some((row) => (row.created_by ?? null) !== agentWorkerId)) {
+      throw taskHasHumanActivity(
+        'it is linked to a task created by someone else — removing the task would silently change that task\'s blockers; remove the relation first (remove_relation) or ask a human',
+      );
+    }
   }
 
   // --- Квота (A-3) ------------------------------------------------------------

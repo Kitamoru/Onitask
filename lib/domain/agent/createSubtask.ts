@@ -12,7 +12,6 @@
 
 import {
   getSupabaseClient,
-  checkTaskCreationRateLimit,
   checkAndDecrementQuota,
   logAgentEvent,
 } from '../../shared/mcpAuth';
@@ -57,13 +56,9 @@ export async function createSubtask(
     throw invalidParams('parent_task_id is required.');
   }
 
-  // --- Rate limit (тот же счётчик, но по своему tool'у) ------------------------
-  await checkTaskCreationRateLimit(
-    workspaceId,
-    agentName,
-    key.maxTasksPerMinute,
-    'create_subtask',
-  );
+  // Минутного лимита здесь нет намеренно (2026-12-10): планирование создаёт
+  // десятки подзадач подряд, и лимит 50/мин ронял его посреди работы. Остаются
+  // дневная квота мутаций (checkAndDecrementQuota) и потолок 10 подзадач.
 
   // --- Родитель + права ----------------------------------------------------------
   const parentTask = await loadAgentTask(workspaceId, params.parent_task_id);

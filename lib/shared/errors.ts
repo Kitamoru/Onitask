@@ -102,6 +102,57 @@ export const taskHasHumanActivity = (detail: string) =>
     `Task has human activity and cannot be deleted by an agent: ${detail}. Ask a human to resolve it.`,
   );
 
+/**
+ * add_relation / remove_relation: задача не может блокировать саму себя.
+ * Проверяется до RPC, чтобы не тратить квоту и не писать аудит на заведомо
+ * отказной вызов (RPC поднимает то же исключение 'task_cannot_block_itself').
+ */
+export const relationSelfLink = () =>
+  new DomainError(
+    400,
+    'relation_self_link',
+    'A task cannot be linked to itself. Pass two different task ids.',
+  );
+
+/**
+ * add_relation: одна из задач уже в done. RPC create_task_block_relation
+ * поднимает 'blocker_already_done' / 'dependent_already_done'.
+ */
+export const relationTaskDone = (detail: string) =>
+  new DomainError(
+    409,
+    'relation_task_done',
+    `Relation refused: ${detail}.`,
+  );
+
+/** add_relation / remove_relation: у затронутой задачи открыт execution. */
+export const relationActiveExecution = (detail: string) =>
+  new DomainError(
+    409,
+    'relation_active_execution',
+    `Relation refused: ${detail}. Adding or removing a relation changes is_blocked and version of the dependent task, which would break the running execution's CAS. Wait for it to finish.`,
+  );
+
+/** remove_relation: связь создана не этим агентом (включая NULL — fail-closed). */
+export const relationNotOwned = () =>
+  new DomainError(
+    403,
+    'relation_not_owned',
+    'This relation was not created by this agent. An agent may only remove relations it created itself; ask a human to remove someone else\'s relation.',
+  );
+
+/** remove_relation: связь существует, но не инцидентна переданной задаче. */
+export const relationNotForTask = () =>
+  new DomainError(
+    404,
+    'relation_not_for_task',
+    'The relation does not belong to the given task_id.',
+  );
+
+/** add_comment: тело комментария. */
+export const commentBodyInvalid = (detail: string) =>
+  new DomainError(400, 'invalid_params', detail);
+
 /** SUB-01: подзадачу нельзя назначить AI-агенту (ADR-2026-09-30). */
 export const subtaskAssigneeForbidden = () =>
   new DomainError(
@@ -146,12 +197,14 @@ export const circularDependency = () =>
     'blocked_by creates a dependency cycle. Task cannot block itself transitively.'
   );
 
-export const quotaExceeded = () =>
-  new DomainError(
-    422,
-    'quota_exceeded',
-    'AI mutation quota exhausted. Use send_message_to_chat (separate light limit) or wait for quota reset.'
-  );
+/**
+ * Квота мутаций исчерпана. Текст собирает вызывающий (checkAndDecrementQuota):
+ * «использовано X из Y, сброс в 00:00 UTC» — агент должен понимать, сколько
+ * осталось и когда ждать, а не разбирать общий отказ.
+ */
+export const quotaExceeded = (
+  message = 'AI mutation quota exhausted. Wait for the daily reset or ask a human to raise the limit.'
+) => new DomainError(422, 'quota_exceeded', message);
 
 export const rateLimited = (retryAfterSeconds: number) =>
   new DomainError(
