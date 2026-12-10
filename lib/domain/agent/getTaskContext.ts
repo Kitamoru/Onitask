@@ -116,6 +116,13 @@ export async function getTaskContext(
 
   if (taskError || !task) throw taskNotFound();
 
+  // full_id не колонка tasks: префикс доски + номер, у подзадачи — PREFIX-N-SUB-i.
+  // Считает task_full_id(p_task_id); задача уже отфильтрована по workspace_id выше.
+  // Сбой расчёта не роняет контекст — отдаём '' (поле строковое по контракту).
+  const { data: fullId } = await supabase.rpc('task_full_id', {
+    p_task_id: params.task_id,
+  });
+
   // --- Column history ------------------------------------------------------------
   const columnHistory = await getTaskColumnHistory(workspaceId, params.task_id);
 
@@ -220,7 +227,7 @@ export async function getTaskContext(
     success: true,
     task: {
       id: task.id as string,
-      full_id: (task.full_id as string) ?? '',
+      full_id: typeof fullId === 'string' ? fullId : '',
       task_number: (task.task_number as number) ?? 0,
       title: task.title as string,
       description: (task.description as string | null) ?? null,

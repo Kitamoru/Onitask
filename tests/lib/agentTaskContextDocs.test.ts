@@ -76,6 +76,9 @@ function buildClient() {
     },
     rpc: async (name: string) => {
       rpcCalls.push(name);
+      if (name === 'task_full_id') {
+        return { data: 'ONIT-39', error: null };
+      }
       return {
         data: [
           {
@@ -133,7 +136,8 @@ describe('get_task_context — include_docs', () => {
 
     expect(result.relevant_docs).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(rpcCalls).toHaveLength(0);
+    // task_full_id — дешёвый локальный RPC, а match_doc_chunks быть не должно.
+    expect(rpcCalls).toEqual(['task_full_id']);
     fetchSpy.mockRestore();
   });
 
@@ -152,10 +156,36 @@ describe('get_task_context — include_docs', () => {
     const result = await call({ include_docs: true });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(rpcCalls).toEqual(['match_doc_chunks']);
+    expect(rpcCalls).toEqual(['task_full_id', 'match_doc_chunks']);
     expect(result.relevant_docs).toEqual([
       { filename: 'doc.md', section: 'Раздел', content: 'текст', similarity: 0.9 },
     ]);
     fetchSpy.mockRestore();
+  });
+});
+
+describe('get_task_context — full_id', () => {
+  it('full_id приходит из task_full_id, а не из колонки tasks', async () => {
+    const { client } = buildClient();
+    vi.mocked(getSupabaseClient).mockReturnValue(client as never);
+
+    const result = await call();
+
+    // В строке tasks колонки full_id нет — раньше здесь было ''.
+    expect(result.task.full_id).toBe('ONIT-39');
+  });
+
+  it('сбой task_full_id не роняет контекст: full_id = ""', async () => {
+    const { client } = buildClient();
+    client.rpc = (async () => ({
+      data: null,
+      error: { message: 'boom' },
+    })) as never;
+    vi.mocked(getSupabaseClient).mockReturnValue(client as never);
+
+    const result = await call();
+
+    expect(result.success).toBe(true);
+    expect(result.task.full_id).toBe('');
   });
 });
