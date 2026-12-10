@@ -233,6 +233,47 @@ describe('get_tasks_by_column — контракт с RPC', () => {
   });
 });
 
+describe('get_tasks_by_column — fields', () => {
+  it('без fields описания в ответе нет и в SQL флаг не уходит', async () => {
+    const { rpcCalls } = useClient({
+      rpcResult: { total: 1, truncated: false, next_cursor: null, tasks: [row()] },
+    });
+
+    const result = await call();
+
+    expect(rpcCalls[0].args.p_include_description).toBe(false);
+    expect('description' in result.tasks[0]).toBe(false);
+  });
+
+  it("fields: ['description'] — флаг уходит в SQL, описание попадает в задачу", async () => {
+    const { rpcCalls } = useClient({
+      rpcResult: {
+        total: 1,
+        truncated: false,
+        next_cursor: null,
+        tasks: [row({ description: 'описание задачи' })],
+      },
+    });
+
+    const result = await call({ fields: ['description'] });
+
+    expect(rpcCalls[0].args.p_include_description).toBe(true);
+    expect(result.tasks[0].description).toBe('описание задачи');
+  });
+
+  it('неизвестное поле — invalid_params, RPC не вызывается', async () => {
+    const { rpcCalls } = useClient({
+      rpcResult: { total: 0, truncated: false, next_cursor: null, tasks: [] },
+    });
+
+    await expect(call({ fields: ['comments'] })).rejects.toMatchObject({
+      code: 400,
+      type: 'invalid_params',
+    });
+    expect(rpcCalls).toHaveLength(0);
+  });
+});
+
 describe('get_tasks_by_column — assigned_to_me', () => {
   it('воркер агента не найден — пустой результат с полными полями, RPC не вызывается', async () => {
     const { rpcCalls } = useClient({ worker: null });

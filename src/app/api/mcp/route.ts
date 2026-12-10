@@ -64,6 +64,12 @@ const TOOLS = [
         limit: { type: 'number', maximum: 200 },
         assigned_to_me: { type: 'boolean' },
         sort_by_blocking_value: { type: 'boolean' },
+        fields: {
+          type: 'array',
+          items: { type: 'string', enum: ['description'] },
+          description:
+            "Extra fields to include. Only 'description' is supported: without it task descriptions are omitted, and reading them costs one get_task_context call per task.",
+        },
         cursor: {
           type: 'string',
           description: 'next_cursor from the previous page (opaque)',
@@ -74,7 +80,7 @@ const TOOLS = [
   {
     name: 'find_tasks',
     description:
-      'Search tasks of this workspace by full id (e.g. ONIT-42), task number, or a title substring. ' +
+      'Search tasks of this workspace by full id (e.g. ONIT-42), task number, task UUID, or a title substring. ' +
       'Read-only. Subtasks are hidden unless include_subtasks=true (they have no task number). ' +
       'The response carries total/truncated/next_cursor; page with cursor while truncated is true.',
     inputSchema: {
@@ -82,6 +88,11 @@ const TOOLS = [
       properties: {
         query: { type: 'string', maxLength: 200 },
         include_subtasks: { type: 'boolean' },
+        column: {
+          type: 'string',
+          enum: ['backlog', 'in_progress', 'review', 'done'],
+          description: 'Search only in this column; omit to search the whole board.',
+        },
         limit: { type: 'number', maximum: 200 },
         cursor: { type: 'string', description: 'next_cursor from the previous page' },
       },
@@ -520,12 +531,14 @@ async function dispatchTool(
         assigned_to_me: args.assigned_to_me as boolean | undefined,
         sort_by_blocking_value: args.sort_by_blocking_value as boolean | undefined,
         cursor: args.cursor as string | undefined,
+        fields: args.fields as string[] | undefined,
       });
     case 'find_tasks':
       return findTasks({
         ...base,
         query: args.query as string,
         include_subtasks: args.include_subtasks as boolean | undefined,
+        column: args.column as never,
         limit: args.limit as number | undefined,
         cursor: args.cursor as string | undefined,
       });

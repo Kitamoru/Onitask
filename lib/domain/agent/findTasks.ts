@@ -1,10 +1,11 @@
 // lib/domain/agent/findTasks.ts
 // Поиск задач по доске. Read-only — квота не списывается.
 //
-// Поиск идёт через agent_find_tasks (миграция 159): изоляция по доске, сверка
-// префикса full_id с префиксом ДОСКИ, точный поиск по task_number, нечёткий по
-// названию (pg_trgm). Подзадачи скрыты по умолчанию — у всех текущих подзадач
-// task_number NULL, поэтому поиск по номеру их не находил бы вовсе.
+// Поиск идёт через agent_find_tasks (миграция 159, UUID и фильтр колонки — 162):
+// изоляция по доске, сверка префикса full_id с префиксом ДОСКИ, точный поиск по
+// task_number и по UUID, нечёткий по названию (pg_trgm). Подзадачи скрыты по
+// умолчанию — у всех текущих подзадач task_number NULL, поэтому поиск по номеру
+// их не находил бы вовсе.
 
 import { getSupabaseClient } from '../../shared/mcpAuth';
 import { invalidParams, internalError } from '../../shared/errors';
@@ -19,6 +20,7 @@ import type {
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 200;
 const MAX_QUERY_LENGTH = 200;
+const VALID_COLUMNS = ['backlog', 'in_progress', 'review', 'done'] as const;
 
 interface FindPayload {
   total?: number;
@@ -51,12 +53,24 @@ export async function findTasks(
 
   const cursor = params.cursor ? decodeCursor(params.cursor) : null;
 
+  // Фильтр по колонке (ONIT-101). Проверяем до RPC: опечатка в колонке должна
+  // быть отказом, а не пустой выдачей.
+  if (
+    params.column !== undefined &&
+    !VALID_COLUMNS.includes(params.column as (typeof VALID_COLUMNS)[number])
+  ) {
+    throw invalidParams(
+      `Invalid column. Must be one of: ${VALID_COLUMNS.join(', ')}`
+    );
+  }
+
   const { data, error } = await supabase.rpc('agent_find_tasks', {
     p_workspace_id: workspaceId,
     p_query: query,
     p_include_subtasks: params.include_subtasks === true,
     p_limit: limit,
     p_cursor: cursor,
+    p_column: params.column ?? null,
   });
 
   if (error) {
@@ -68,6 +82,11 @@ export async function findTasks(
       );
     }
     if (message.includes('empty_query')) throw invalidParams('query is required.');
+    if (message.includes('invalid_column')) {
+      throw invalidParams(
+        `Invalid column. Must be one of: ${VALID_COLUMNS.join(', ')}`
+      );
+    }
     if (message.includes('invalid_cursor')) {
       throw invalidParams('cursor is not a valid pagination cursor.');
     }

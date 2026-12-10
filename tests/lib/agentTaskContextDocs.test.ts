@@ -1,10 +1,10 @@
 /**
  * get_task_context — блок документов (Doc RAG).
  *
- * Документы — самый дорогой блок ответа (внешний embeddings-запрос + RPC +
- * чанки), поэтому с 2026-12-10 он грузится только по явному include_docs.
- * Тест проверяет поведение: без флага наружу не ходит ничего, с флагом — блок
- * собирается.
+ * Документы — самый дорогой блок ответа, поэтому с 2026-12-10 он грузится только
+ * по явному include_docs, а сам RAG (эмбеддинг, гейты, поиск чанков) живёт в
+ * Edge-функции doc-rag (ONIT-98). Тест проверяет поведение роута: без флага
+ * наружу не ходит ничего, с флагом — один вызов Edge и не больше двух чанков.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -119,15 +119,17 @@ const call = async (over: Record<string, unknown> = {}) => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  process.env.NEURALDEEP_KEY = 'test-key';
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'http://localhost:54321';
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role';
 });
 
 afterEach(() => {
-  delete process.env.NEURALDEEP_KEY;
+  delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
 });
 
 describe('get_task_context — include_docs', () => {
-  it('по умолчанию документы не грузятся: ни внешнего запроса, ни RPC', async () => {
+  it('по умолчанию документы не грузятся: ни вызова Edge, ни RPC поиска', async () => {
     const { client, rpcCalls } = buildClient();
     vi.mocked(getSupabaseClient).mockReturnValue(client as never);
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
@@ -141,25 +143,73 @@ describe('get_task_context — include_docs', () => {
     fetchSpy.mockRestore();
   });
 
-  it('include_docs=true — блок собирается', async () => {
+  it('include_docs=true — один вызов Edge-функции и чанки из её ответа', async () => {
     const { client, rpcCalls } = buildClient();
     vi.mocked(getSupabaseClient).mockReturnValue(client as never);
-    const fetchSpy = vi
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        new Response(JSON.stringify({ data: [{ embedding: [0.1, 0.2] }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          docs: [
+            { filename: 'doc.md', section: 'Раздел', content: 'текст', similarity: 0.9 },
+          ],
         }),
-      );
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
 
     const result = await call({ include_docs: true });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
-    expect(rpcCalls).toEqual(['task_full_id', 'match_doc_chunks']);
+    const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('http://localhost:54321/functions/v1/doc-rag');
+    expect((init.headers as Record<string, string>).Authorization).toBe(
+      'Bearer service-role',
+    );
+    expect(JSON.parse(init.body as string)).toEqual({
+      workspace_id: WS,
+      task_id: 'task-1',
+    });
+    // Поиск чанков уехал в Edge: роут сам match_doc_chunks не зовёт.
+    expect(rpcCalls).toEqual(['task_full_id']);
     expect(result.relevant_docs).toEqual([
       { filename: 'doc.md', section: 'Раздел', content: 'текст', similarity: 0.9 },
     ]);
+    fetchSpy.mockRestore();
+  });
+
+  it('не больше двух чанков, даже если Edge вернул больше', async () => {
+    const { client } = buildClient();
+    vi.mocked(getSupabaseClient).mockReturnValue(client as never);
+    const doc = (n: number) => ({
+      filename: `doc-${n}.md`,
+      section: '',
+      content: 'x',
+      similarity: 0.5,
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ docs: [doc(1), doc(2), doc(3)] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    const result = await call({ include_docs: true });
+
+    expect(result.relevant_docs).toHaveLength(2);
+    fetchSpy.mockRestore();
+  });
+
+  it('сбой Edge деградирует в null, контекст не падает', async () => {
+    const { client } = buildClient();
+    vi.mocked(getSupabaseClient).mockReturnValue(client as never);
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('boom', { status: 500 }));
+
+    const result = await call({ include_docs: true });
+
+    expect(result.success).toBe(true);
+    expect(result.relevant_docs).toBeNull();
     fetchSpy.mockRestore();
   });
 });

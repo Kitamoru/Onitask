@@ -64,6 +64,15 @@ export async function getTasksByColumn(
 
   const cursor = params.cursor ? decodeCursor(params.cursor) : null;
 
+  // fields: единственное поддерживаемое поле — description (ONIT-95). Неизвестное
+  // значение — отказ, а не молчаливый ответ без поля: агент решил бы, что описания
+  // у задачи нет.
+  const fields = params.fields ?? [];
+  if (!Array.isArray(fields) || fields.some((f) => f !== 'description')) {
+    throw invalidParams("fields supports only 'description'.");
+  }
+  const includeDescription = fields.includes('description');
+
   // assigned_to_me → воркер агента (INV-04 auto-create мог ещё не отработать).
   let agentWorkerId: string | null = null;
   if (params.assigned_to_me) {
@@ -95,6 +104,7 @@ export async function getTasksByColumn(
     p_sort_by_blocking_value: params.sort_by_blocking_value === true,
     p_limit: limit,
     p_cursor: cursor,
+    p_include_description: includeDescription,
   });
 
   if (error || !data) {
@@ -126,6 +136,8 @@ export async function getTasksByColumn(
     ...(typeof t.blocking_value === 'number'
       ? { blocking_value: t.blocking_value }
       : {}),
+    // Ключа description в ответе нет вовсе, если fields его не запрашивал.
+    ...('description' in t ? { description: (t.description as string | null) ?? null } : {}),
   }));
 
   return {

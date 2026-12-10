@@ -20,59 +20,38 @@ import type {
 /**
  * Релевантные фрагменты документов доски для агента (Doc RAG).
  *
- * Модель `e5-large` и префикс `query:` — те же, что в F-03. Сторона здесь именно
- * запрос: вектор задачи в tasks.embedding сохранён с `passage:`. Смешивать нельзя.
- *
- * Любая ошибка деградирует в null: контекст агента не должен падать из-за
- * справочного блока (A-6).
+ * С 2026-12-10 (ONIT-98) весь RAG живёт в Edge-функции `doc-rag`: эмбеддинг,
+ * гейты и поиск чанков. Vercel-роут наружу к модели не ходит и ключа
+ * NEURALDEEP_KEY в своём окружении не держит — он только зовёт функцию
+ * service_role-ключом. Любая ошибка деградирует в null: контекст агента не
+ * должен падать из-за справочного блока (A-6).
  */
 async function getRelevantDocs(
-  supabase: ReturnType<typeof getSupabaseClient>,
   workspaceId: string,
-  task: { title: string; description?: string | null },
+  taskId: string
 ): Promise<GetTaskContextResult['relevant_docs']> {
   try {
-    const { data: settings } = await supabase
-      .from('workspace_settings')
-      .select('data_sharing_level, doc_kb_config')
-      .eq('workspace_id', workspaceId)
-      .maybeSingle();
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !serviceRoleKey) return null;
 
-    const docKbEnabled = (settings as any)?.doc_kb_config?.enabled === true;
-    const sharingLevel = (settings as any)?.data_sharing_level ?? 'standard';
-    if (!docKbEnabled || sharingLevel === 'minimal') return null;
-
-    const apiKey = process.env.NEURALDEEP_KEY || '';
-    if (!apiKey) return null;
-
-    const queryText = `${task.title} ${task.description ?? ''}`.trim();
-    if (!queryText) return null;
-
-    const res = await fetch('https://api.neuraldeep.ru/v1/embeddings', {
+    const res = await fetch(`${url}/functions/v1/doc-rag`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${serviceRoleKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ model: 'e5-large', input: `query: ${queryText}` }),
+      body: JSON.stringify({ workspace_id: workspaceId, task_id: taskId }),
     });
     if (!res.ok) return null;
 
-    const embedding = (await res.json())?.data?.[0]?.embedding;
-    if (!Array.isArray(embedding)) return null;
+    const payload = (await res.json()) as { docs?: unknown };
+    if (!Array.isArray(payload.docs) || payload.docs.length === 0) return null;
 
-    const isFullLevel = sharingLevel === 'full';
-    const { data: chunks, error } = await supabase.rpc('match_doc_chunks', {
-      query_embedding: embedding,
-      match_count: isFullLevel ? 10 : 3,
-      min_similarity: isFullLevel ? 0 : 0.68,
-      p_workspace_id: workspaceId,
-    });
-    if (error || !chunks || chunks.length === 0) return null;
-
-    return chunks.map((c: any) => ({
+    // Лимит двух чанков держит Edge; здесь — страховка от регресса контракта.
+    return payload.docs.slice(0, 2).map((c: any) => ({
       filename: c.filename ?? '',
-      section: c.meta_headers?.h2 ?? c.meta_headers?.h1 ?? '',
+      section: c.section ?? '',
       content: c.content ?? '',
       similarity: typeof c.similarity === 'number' ? c.similarity : 0,
     }));
@@ -175,11 +154,10 @@ export async function getTaskContext(
   // --- Relevant docs (Doc RAG) ------------------------------------------------------------
   // Долго стоял заглушкой `const relevantDocs = null`, то есть агент физически не
   // видел документы доски, хотя RPC match_doc_chunks и таблица чанков готовы.
-  // Гейты те же, что в F-03 (INV-15): KB выключен → не идём; data_sharing_level
-  // 'minimal' → контент документов наружу не уходит. С 2026-12-10 блок грузится
-  // только по явному include_docs.
+  // С 2026-12-10 блок грузится только по явному include_docs, а сам RAG уехал в
+  // Edge-функцию doc-rag (ONIT-98): гейты и эмбеддинг — там.
   const relevantDocs = includeDocs
-    ? await getRelevantDocs(supabase, workspaceId, task)
+    ? await getRelevantDocs(workspaceId, params.task_id)
     : null;
 
   // --- Subgraph (A-12) --------------------------------------------------------------------

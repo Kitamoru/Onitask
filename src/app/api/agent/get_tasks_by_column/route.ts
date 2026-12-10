@@ -13,6 +13,7 @@ export async function POST(req: Request) {
       assigned_to_me: body.assigned_to_me as boolean | undefined,
       sort_by_blocking_value: body.sort_by_blocking_value as boolean | undefined,
       cursor: body.cursor as string | undefined,
+      fields: body.fields as string[] | undefined,
     })
   );
 }

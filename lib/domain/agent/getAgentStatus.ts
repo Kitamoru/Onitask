@@ -23,6 +23,9 @@ export const QUOTA_WORK_TOOLS = [
   'move_task',
   'escalate_task',
   'handoff_task',
+  // ops_terminal пишет событие и расходует рабочий счётчик (миграция 163).
+  // ops_lease квоту только проверяет, но события не пишет, поэтому здесь его нет.
+  'ops_terminal',
 ] as const;
 
 export const QUOTA_BOARD_TOOLS = [

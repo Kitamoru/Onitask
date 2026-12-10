@@ -113,6 +113,52 @@ describe('find_tasks — валидация', () => {
   });
 });
 
+describe('find_tasks — UUID и фильтр колонки', () => {
+  it('UUID уходит в SQL как есть: разбор префикса его не портит', async () => {
+    const { rpcCalls } = useClient({
+      rpcResult: { total: 1, truncated: false, next_cursor: null, tasks: [row()] },
+    });
+
+    const uuid = '9abd4398-6738-460e-8543-082f23a846a5';
+    await call({ query: uuid });
+
+    expect(rpcCalls[0].args.p_query).toBe(uuid);
+  });
+
+  it('column уходит в SQL, без него — null', async () => {
+    const { rpcCalls } = useClient({
+      rpcResult: { total: 1, truncated: false, next_cursor: null, tasks: [row()] },
+    });
+
+    await call({ column: 'in_progress' });
+    await call();
+
+    expect(rpcCalls[0].args.p_column).toBe('in_progress');
+    expect(rpcCalls[1].args.p_column).toBeNull();
+  });
+
+  it('невалидная колонка — invalid_params, RPC не вызывается', async () => {
+    const { rpcCalls } = useClient({
+      rpcResult: { total: 0, truncated: false, next_cursor: null, tasks: [] },
+    });
+
+    await expect(call({ column: 'archive' })).rejects.toMatchObject({
+      code: 400,
+      type: 'invalid_params',
+    });
+    expect(rpcCalls).toHaveLength(0);
+  });
+
+  it('invalid_column из RPC — invalid_params, а не 500', async () => {
+    useClient({ rpcError: { message: 'invalid_column' } });
+
+    await expect(call()).rejects.toMatchObject({
+      code: 400,
+      type: 'invalid_params',
+    });
+  });
+});
+
 describe('find_tasks — контракт с RPC', () => {
   it('в SQL уходят доска, запрос, флаг подзадач, лимит и курсор', async () => {
     const { rpcCalls } = useClient({

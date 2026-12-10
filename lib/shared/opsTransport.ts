@@ -145,7 +145,15 @@ export async function opsQuota(workspaceId: string, agentName: string): Promise<
       throw new OpsApiError(503, 'quota_unavailable', 'Quota check failed; ops mutation rejected (fail-closed).');
     }
     if (data && typeof data === 'object' && (data as { success?: boolean }).success === false) {
-      throw new OpsApiError(429, 'rate_limited', 'AI mutation quota exhausted. Retry after quota reset.');
+      // Время сброса — из того же ответа RPC: агент должен знать, когда ждать.
+      const resetsAt = (data as { resets_at?: unknown }).resets_at;
+      throw new OpsApiError(
+        429,
+        'rate_limited',
+        typeof resetsAt === 'string'
+          ? `AI mutation quota exhausted. The quota resets at ${resetsAt}.`
+          : 'AI mutation quota exhausted. Retry after quota reset.',
+      );
     }
   } catch (err) {
     if (err instanceof OpsApiError) throw err;

@@ -24,6 +24,8 @@ export interface TaskPreview {
   blocking_value?: number;
   /** Родитель, если задача — подзадача (find_tasks с include_subtasks). */
   parent_task_id?: string | null;
+  /** Описание задачи — только когда листинг запрошен с fields: ['description']. */
+  description?: string | null;
   /**
    * Migration 051: reason of the last review→in_progress return.
    * Same value as tasks.metadata.last_fix_reason (read path only).
@@ -54,6 +56,12 @@ export interface GetTasksByColumnParams extends DomainContext {
   assigned_to_me?: boolean;
   sort_by_blocking_value?: boolean; // only column='backlog'
   /**
+   * Дополнительные поля в ответе. Поддерживается только 'description':
+   * без него описания в листинге нет, и ради них приходилось звать
+   * get_task_context на каждую задачу (ONIT-95).
+   */
+  fields?: string[];
+  /**
    * Непрозрачный keyset-курсор из next_cursor предыдущей страницы.
    * Ключ сортировки всегда заканчивается на (created_at, id) — поэтому страницы
    * не перемешиваются и не повторяются.
@@ -76,10 +84,12 @@ export interface GetTasksByColumnResult {
 // ============================================================================
 
 export interface FindTasksParams extends DomainContext {
-  /** full_id («ONIT-42»), номер задачи или подстрока названия. */
+  /** full_id («ONIT-42»), номер задачи, UUID задачи или подстрока названия. */
   query: string;
   /** Подзадачи по умолчанию скрыты: у них нет task_number. */
   include_subtasks?: boolean;
+  /** Искать только в этой колонке; без значения — по всей доске. */
+  column?: TaskColumn;
   limit?: number; // default 20, max 200
   cursor?: string;
 }

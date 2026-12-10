@@ -10,6 +10,7 @@ export async function POST(req: Request) {
       agentName: ctx.agentName,
       query: body.query as string,
       include_subtasks: body.include_subtasks as boolean | undefined,
+      column: body.column as never,
       limit: body.limit as number | undefined,
       cursor: body.cursor as string | undefined,
     })
