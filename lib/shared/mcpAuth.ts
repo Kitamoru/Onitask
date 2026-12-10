@@ -334,7 +334,23 @@ export async function checkTaskCreationRateLimit(
 // ============================================================================
 
 /**
- * Снимок дневной квоты мутаций. Один источник и для проверки перед мутацией
+ * Квота с 2026-12-10 разделена на два независимых счётчика (миграция 160):
+ *  · work  — работа агента: create_task, move_task, escalate_task, handoff_task;
+ *  · board — дешёвые и частые досковые операции: update_task, create_subtask,
+ *    delete_task, add_relation, remove_relation.
+ * Раньше один счётчик смешивал оба вида: досковые операции съедали лимит,
+ * предназначенный для работы.
+ */
+export type QuotaKind = 'work' | 'board';
+
+export interface AgentQuotaBucket {
+  used: number;
+  max: number;
+  remaining: number;
+}
+
+/**
+ * Снимок дневной квоты. Один источник и для проверки перед мутацией
  * (checkAndDecrementQuota), и для read-only get_agent_status — иначе агент
  * видел бы остаток, расходящийся с тем, что реально откажет.
  */
@@ -343,19 +359,43 @@ export interface AgentQuotaSnapshot {
   used: number;
   max: number;
   remaining: number;
+  kind: QuotaKind;
+  /** ISO 8601: полночь UTC — момент сброса счётчиков. */
+  resets_at: string;
+  work: AgentQuotaBucket;
+  board: AgentQuotaBucket;
 }
 
-function parseQuotaSnapshot(data: unknown): AgentQuotaSnapshot {
+function parseBucket(raw: unknown): AgentQuotaBucket {
+  const b = (raw ?? {}) as Partial<AgentQuotaBucket>;
+  const max = Number(b.max ?? 0);
+  const used = Number(b.used ?? 0);
+  return { used, max, remaining: Math.max(Number(b.remaining ?? max - used), 0) };
+}
+
+function parseQuotaSnapshot(data: unknown, kind: QuotaKind): AgentQuotaSnapshot {
   const raw = (data ?? {}) as {
     success?: boolean;
     used?: number;
     max?: number;
     remaining?: number;
+    resets_at?: string;
+    work?: unknown;
+    board?: unknown;
   };
   const max = Number(raw.max ?? 0);
   const used = Number(raw.used ?? 0);
   const remaining = Math.max(Number(raw.remaining ?? 0), 0);
-  return { success: raw.success !== false, used, max, remaining };
+  return {
+    success: raw.success !== false,
+    used,
+    max,
+    remaining,
+    kind,
+    resets_at: raw.resets_at ?? quotaResetAtUtc().toISOString(),
+    work: parseBucket(raw.work),
+    board: parseBucket(raw.board),
+  };
 }
 
 /**
@@ -375,13 +415,15 @@ export function quotaResetAtUtc(now: Date = new Date()): Date {
  */
 export async function readAgentQuota(
   workspaceId: string,
-  agentName: string
+  agentName: string,
+  kind: QuotaKind = 'work'
 ): Promise<AgentQuotaSnapshot> {
   const supabase = getSupabaseClient();
   const { data, error } = await supabase.rpc('check_and_decrement_quota', {
     p_workspace_id: workspaceId,
     p_agent_name: agentName,
     p_cost: 0,
+    p_kind: kind,
   });
 
   if (error) {
@@ -389,26 +431,33 @@ export async function readAgentQuota(
     throw new DomainError(500, 'internal_error', 'Quota check failed.');
   }
 
-  return parseQuotaSnapshot(data);
+  return parseQuotaSnapshot(data, kind);
 }
 
+/**
+ * Проверить квоту перед мутацией. kind обязан соответствовать инструменту:
+ * work — create_task / move_task / escalate_task / handoff_task,
+ * board — update_task / create_subtask / delete_task / add_relation / remove_relation.
+ */
 export async function checkAndDecrementQuota(
   workspaceId: string,
   agentName: string,
+  kind: QuotaKind = 'work',
   cost: number = QUOTA_COST_MUTATION
 ): Promise<void> {
-  const snapshot = await readAgentQuota(workspaceId, agentName);
+  const snapshot = await readAgentQuota(workspaceId, agentName, kind);
   if (snapshot.success && snapshot.remaining >= cost) return;
 
-  const resetAt = quotaResetAtUtc();
+  const resetAt = new Date(snapshot.resets_at);
   const hoursLeft = Math.max(
     Math.ceil((resetAt.getTime() - Date.now()) / (60 * 60 * 1000)),
     1
   );
+  const label = kind === 'board' ? 'board operations' : 'work mutations';
 
   throw quotaExceeded(
-    `Daily AI mutation quota exhausted: ${snapshot.used} of ${snapshot.max} mutations used today. ` +
-      `The quota resets at 00:00 UTC (in ~${hoursLeft}h). ` +
+    `Daily AI ${label} quota exhausted: ${snapshot.used} of ${snapshot.max} used today. ` +
+      `The quota resets at ${snapshot.resets_at} (in ~${hoursLeft}h). ` +
       'Wait for the reset or ask a human to raise the limit.'
   );
 }

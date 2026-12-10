@@ -23,6 +23,10 @@ vi.mock('@core/shared/mcpAuth', () => ({
     used: 1,
     max: 100,
     remaining: 99,
+    kind: 'work',
+    resets_at: '2026-12-11T00:00:00.000Z',
+    work: { used: 1, max: 100, remaining: 99 },
+    board: { used: 0, max: 500, remaining: 500 },
   })),
   quotaResetAtUtc: vi.fn(() => new Date('2026-12-11T00:00:00.000Z')),
 }));
@@ -191,6 +195,7 @@ describe('add_relation', () => {
       },
     });
     expect(checkAndDecrementQuota).toHaveBeenCalledTimes(1);
+    expect(checkAndDecrementQuota).toHaveBeenCalledWith(WS, 'agent-1', 'board');
     expect(vi.mocked(logAgentEvent).mock.calls[0][2]).toBe('add_relation');
   });
 
@@ -355,6 +360,7 @@ describe('remove_relation', () => {
       },
     });
     expect(checkAndDecrementQuota).toHaveBeenCalledTimes(1);
+    expect(checkAndDecrementQuota).toHaveBeenCalledWith(WS, 'agent-1', 'board');
     expect(vi.mocked(logAgentEvent).mock.calls[0][2]).toBe('remove_relation');
   });
 

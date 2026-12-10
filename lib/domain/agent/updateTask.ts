@@ -190,7 +190,7 @@ export async function updateTask(
   }
 
   // --- Квота (A-3) -------------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName);
+  await checkAndDecrementQuota(workspaceId, agentName, 'board');
 
   const updatedFields = Object.keys(patch);
 

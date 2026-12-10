@@ -22,6 +22,10 @@ vi.mock('@core/shared/mcpAuth', () => ({
     used: 7,
     max: 100,
     remaining: 93,
+    kind: 'work',
+    resets_at: '2026-12-11T00:00:00.000Z',
+    work: { used: 7, max: 100, remaining: 93 },
+    board: { used: 160, max: 500, remaining: 340 },
   })),
   quotaResetAtUtc: vi.fn(() => new Date('2026-12-11T00:00:00.000Z')),
 }));
@@ -200,37 +204,47 @@ describe('add_comment', () => {
 });
 
 describe('get_agent_status', () => {
-  it('возвращает снимок квоты и список учитываемых инструментов', async () => {
+  it('возвращает оба счётчика квоты и списки учитываемых инструментов', async () => {
     const result = await getAgentStatus(ctx);
     if (!result.success) throw new Error('expected success');
 
     expect(result).toMatchObject({
       agent_name: 'agent-1',
       quota: {
-        used: 7,
-        max: 100,
-        remaining: 93,
+        work: { used: 7, max: 100, remaining: 93 },
+        board: { used: 160, max: 500, remaining: 340 },
         resets_at: '2026-12-11T00:00:00.000Z',
-        exhausted: false,
       },
     });
-    expect(result.counted_tools).toContain('add_relation');
-    expect(result.counted_tools).toContain('remove_relation');
-    expect(result.counted_tools).not.toContain('add_comment');
+    expect(result.counted_tools.work).toContain('create_task');
+    expect(result.counted_tools.work).toContain('move_task');
+    expect(result.counted_tools.board).toContain('add_relation');
+    expect(result.counted_tools.board).toContain('remove_relation');
+    // Комментарий не меняет состояние задачи — квоту не расходует.
+    expect(result.counted_tools.work).not.toContain('add_comment');
+    expect(result.counted_tools.board).not.toContain('add_comment');
+    // Рабочие инструменты не должны попадать в досковый счётчик и наоборот.
+    expect(result.counted_tools.work).not.toContain('update_task');
+    expect(result.counted_tools.board).not.toContain('create_task');
     expect(readAgentQuota).toHaveBeenCalledWith(WS, 'agent-1');
   });
 
-  it('исчерпанная квота помечается exhausted', async () => {
+  it('исчерпанный счётчик виден как remaining = 0, второй при этом цел', async () => {
     vi.mocked(readAgentQuota).mockResolvedValueOnce({
       success: false,
       used: 100,
       max: 100,
       remaining: 0,
+      kind: 'work',
+      resets_at: '2026-12-11T00:00:00.000Z',
+      work: { used: 100, max: 100, remaining: 0 },
+      board: { used: 12, max: 500, remaining: 488 },
     });
 
     const result = await getAgentStatus(ctx);
     if (!result.success) throw new Error('expected success');
 
-    expect(result.quota).toMatchObject({ exhausted: true, remaining: 0 });
+    expect(result.quota.work).toMatchObject({ remaining: 0, used: 100 });
+    expect(result.quota.board).toMatchObject({ remaining: 488 });
   });
 });

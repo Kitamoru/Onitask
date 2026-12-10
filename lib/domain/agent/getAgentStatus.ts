@@ -6,7 +6,7 @@
 // расходящийся с тем, что реально откажет. В agent_events не пишет — как и
 // остальные read-only инструменты.
 
-import { readAgentQuota, quotaResetAtUtc } from '../../shared/mcpAuth';
+import { readAgentQuota } from '../../shared/mcpAuth';
 import type {
   GetAgentStatusParams,
   GetAgentStatusResult,
@@ -14,21 +14,29 @@ import type {
 } from '../../shared/types';
 
 /**
- * Инструменты, расходующие дневную квоту. Должен совпадать со списком в
- * check_and_decrement_quota (миграция 157) — при добавлении мутации имя
- * вносится в оба места.
+ * Инструменты, расходующие дневную квоту. Должны совпадать со списками в
+ * check_and_decrement_quota (миграция 160) — при добавлении мутации имя
+ * вносится в оба места, иначе она снова станет безлимитной.
  */
-export const QUOTA_COUNTED_TOOLS = [
+export const QUOTA_WORK_TOOLS = [
   'create_task',
   'move_task',
   'escalate_task',
   'handoff_task',
+] as const;
+
+export const QUOTA_BOARD_TOOLS = [
   'update_task',
   'create_subtask',
   'delete_task',
   'add_relation',
   'remove_relation',
 ] as const;
+
+export const QUOTA_COUNTED_TOOLS = [
+  ...QUOTA_WORK_TOOLS,
+  ...QUOTA_BOARD_TOOLS,
+];
 
 export async function getAgentStatus(
   params: GetAgentStatusParams,
@@ -40,13 +48,15 @@ export async function getAgentStatus(
   return {
     success: true,
     agent_name: agentName,
+    // Оба счётчика всегда: агент должен видеть, какой из них исчерпан.
     quota: {
-      used: snapshot.used,
-      max: snapshot.max,
-      remaining: snapshot.remaining,
-      resets_at: quotaResetAtUtc().toISOString(),
-      exhausted: !snapshot.success || snapshot.remaining <= 0,
+      work: snapshot.work,
+      board: snapshot.board,
+      resets_at: snapshot.resets_at,
     },
-    counted_tools: [...QUOTA_COUNTED_TOOLS],
+    counted_tools: {
+      work: [...QUOTA_WORK_TOOLS],
+      board: [...QUOTA_BOARD_TOOLS],
+    },
   };
 }

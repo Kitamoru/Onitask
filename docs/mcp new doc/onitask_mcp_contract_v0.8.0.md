@@ -173,19 +173,34 @@ function isToolAllowed(
 
 | Tool | Описание | Квота | agent_events |
 |------|----------|-------|--------------|
-| `get_tasks_by_column` | Задачи по колонке | Нет | ✅ |
+| `get_tasks_by_column` | Задачи по колонке (постранично) | Нет | ✅ |
+| `find_tasks` | Поиск задач доски | Нет | ❌ pure read |
 | `get_workspace_settings` | Настройки workspace | Нет | ❌ pure read |
 | `get_task_context` | Полный контекст задачи | Нет | ❌ pure read |
-| `create_task` | Создать задачу | Да | ✅ |
-| `move_task` | Переместить задачу | Да | ✅ |
-| `escalate_task` | Эскалировать человеку | Да | ✅ |
-| `handoff_task` | Передать другому агенту | Да | ✅ |
+| `get_agent_status` | Остаток квоты (оба счётчика) | Нет | ❌ pure read |
+| `create_task` | Создать задачу | work | ✅ |
+| `move_task` | Переместить задачу | work | ✅ |
+| `escalate_task` | Эскалировать человеку | work | ✅ |
+| `handoff_task` | Передать другому агенту | work | ✅ |
+| `update_task` | Изменить поля задачи | board | ✅ |
+| `create_subtask` | Создать подзадачу | board | ✅ |
+| `delete_task` | Удалить задачу | board | ✅ |
+| `add_relation` / `remove_relation` | Связи задач | board | ✅ |
 | `send_message_to_chat` | Сообщение в Telegram | Да (лёгкая) | ✅ |
 | `undo` | Отменить своё действие | Нет | ✅ |
 
 Набор, права и лимиты **одинаковы** для MCP и REST — отличается только envelope.
 
 `send_message_to_chat` при `quota_exceeded` на мутациях задач **остаётся доступным** (отдельный лёгкий лимит).
+
+**Два счётчика квоты (миграция 160, с 2026-12-10).** `work` — работа агента
+(`create_task`, `move_task`, `escalate_task`, `handoff_task`); `board` — дешёвые
+досковые операции (`update_task`, `create_subtask`, `delete_task`,
+`add_relation`, `remove_relation`). Счётчики независимы: досковые операции
+больше не съедают рабочий лимит. Лимиты: `workspace_settings.agent_quotas`
+(per-agent override, раньше был мёртвым кодом) → `ai_mutations_per_day`
+(work) и `board_ops_per_day` (board, по умолчанию 500). `get_agent_status`
+возвращает оба счётчика и `resets_at`.
 
 ---
 

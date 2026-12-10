@@ -116,7 +116,7 @@ export async function addRelation(
   }
 
   // --- Квота (A-3) ------------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName);
+  await checkAndDecrementQuota(workspaceId, agentName, 'board');
 
   // --- Запись через RPC --------------------------------------------------------
   const { data: relationId, error } = await (

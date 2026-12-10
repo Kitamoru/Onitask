@@ -137,6 +137,8 @@ export async function opsQuota(workspaceId: string, agentName: string): Promise<
       p_workspace_id: workspaceId,
       p_agent_name: agentName,
       p_cost: 1,
+      // Аренда — рабочая единица, поэтому счётчик work (миграция 160).
+      p_kind: 'work',
     });
     if (error) {
       console.error('Ops quota RPC error:', error);

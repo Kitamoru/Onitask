@@ -510,14 +510,13 @@ export interface GetAgentStatusParams extends DomainContext {}
 
 export interface GetAgentStatusResult {
   agent_name: string;
+  /** Два независимых дневных счётчика (миграция 160). */
   quota: {
-    used: number;
-    max: number;
-    remaining: number;
-    /** ISO 8601: полночь UTC — момент сброса счётчика. */
+    work: { used: number; max: number; remaining: number };
+    board: { used: number; max: number; remaining: number };
+    /** ISO 8601: полночь UTC — момент сброса счётчиков. */
     resets_at: string;
-    exhausted: boolean;
   };
-  /** Инструменты, которые расходуют дневную квоту (список RPC check_and_decrement_quota). */
-  counted_tools: string[];
+  /** Инструменты, которые расходуют дневную квоту (списки RPC check_and_decrement_quota). */
+  counted_tools: { work: string[]; board: string[] };
 }

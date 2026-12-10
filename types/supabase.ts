@@ -2733,6 +2733,7 @@ export type Database = {
         Row: {
           agent_quotas: Json
           ai_mutations_per_day: number | null
+          board_ops_per_day: number | null
           context_stale: boolean
           data_sharing_level: string
           deadline_signals: Json | null
@@ -2753,6 +2754,7 @@ export type Database = {
         Insert: {
           agent_quotas?: Json
           ai_mutations_per_day?: number | null
+          board_ops_per_day?: number | null
           context_stale?: boolean
           data_sharing_level?: string
           deadline_signals?: Json | null
@@ -2773,6 +2775,7 @@ export type Database = {
         Update: {
           agent_quotas?: Json
           ai_mutations_per_day?: number | null
+          board_ops_per_day?: number | null
           context_stale?: boolean
           data_sharing_level?: string
           deadline_signals?: Json | null
@@ -3278,7 +3281,12 @@ export type Database = {
         }[]
       }
       check_and_decrement_quota: {
-        Args: { p_agent_name: string; p_cost?: number; p_workspace_id: string }
+        Args: {
+          p_agent_name: string
+          p_cost?: number
+          p_workspace_id: string
+          p_kind?: string
+        }
         Returns: Json
       }
       consume_bot_task_draft: {

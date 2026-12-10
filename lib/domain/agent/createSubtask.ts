@@ -136,7 +136,7 @@ export async function createSubtask(
   }
 
   // --- Квота (A-3) -----------------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName);
+  await checkAndDecrementQuota(workspaceId, agentName, 'board');
 
   const { data: created, error: insertError } = await supabase
     .from('tasks')

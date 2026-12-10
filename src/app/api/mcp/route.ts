@@ -333,7 +333,10 @@ const TOOLS = [
   {
     name: 'get_agent_status',
     description:
-      'Read-only: how much of the daily AI mutation quota is left (used / max / remaining, UTC reset time) and which tools count against it.',
+      'Read-only: how much of the daily AI quota is left. Two independent counters — ' +
+      'work (create_task, move_task, escalate_task, handoff_task) and board (update_task, ' +
+      'create_subtask, delete_task, add_relation, remove_relation) — each with used / max / ' +
+      'remaining, the UTC reset time, and the tools that count against it.',
     inputSchema: { type: 'object', properties: {} },
   },
   {

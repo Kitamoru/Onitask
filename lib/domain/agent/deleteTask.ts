@@ -93,7 +93,7 @@ export async function deleteTask(
   });
 
   // --- Квота (A-3) ------------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName);
+  await checkAndDecrementQuota(workspaceId, agentName, 'board');
 
   // Снимок ДО удаления: единственное, что останется от задачи в аудите.
   const snapshot = await getTaskById(workspaceId, params.task_id);
