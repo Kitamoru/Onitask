@@ -34,11 +34,36 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+/**
+ * Вызывающий — service_role. Сравнивать заголовок с Deno.env
+ * SUPABASE_SERVICE_ROLE_KEY нельзя: в окружении Edge ключ может быть другой
+ * формы (legacy JWT против нового sb_secret_), и тогда честный вызов из Vercel
+ * получает 403. Поэтому читаем роль из самого токена — её подделать нельзя,
+ * подпись проверяет шлюз (verify_jwt = true).
+ */
+function isServiceRoleToken(authHeader: string): boolean {
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(
+      atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')),
+    );
+    return payload?.role === 'service_role';
+  } catch {
+    return false;
+  }
+}
+
 serve(async (req: Request) => {
   if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
 
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
-  if (!serviceKey || req.headers.get('Authorization') !== `Bearer ${serviceKey}`) {
+  const authHeader = req.headers.get('Authorization') ?? '';
+  const authorized =
+    (serviceKey !== '' && authHeader === `Bearer ${serviceKey}`) ||
+    isServiceRoleToken(authHeader);
+  if (!authorized) {
     return json({ error: 'forbidden' }, 403);
   }
 
