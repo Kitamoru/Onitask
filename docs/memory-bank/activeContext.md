@@ -5072,7 +5072,11 @@ from agent_tool_usage group by 1, 2 order by calls desc;
 87 файлов / 1056 тестов ✅. SQL-проверка бэкфилла: 0 NULL-связей, 18 атрибутированных
 вложений.
 
-**НЕ СДЕЛАНО:** передеплой `agent-runtime` — CLI без токена
-(`unexpected deploy status 401`). Команда:
-`npx supabase functions deploy agent-runtime --project-ref atarmvtzvlwhkheeabeb --no-verify-jwt`.
+**Деплой.** Коммит `ad74f08` запушен в `origin/main`. `agent-runtime` передеплоен
+(версия 27, `verify_jwt: false`), логи функции — 200 без ошибок. Миграция зарегистрирована
+в проде как `20261210181349 agent_relations_comments_status`.
+
+**Проверка в проде (ручная).** Новые инструменты MCP: `add_relation` / `remove_relation` /
+`add_comment` / `get_agent_status`; атрибуция вложений в hosted-runtime проверяется
+на следующем прогоне агента с файлом.
 
