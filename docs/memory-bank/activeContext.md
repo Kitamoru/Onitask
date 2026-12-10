@@ -81,9 +81,11 @@ Edge Functions не выкатывались: они не трогают изм�
 - `get_agent_status` → `quota.work` 0/300 и `quota.board` 0/500, `resets_at`;
 - `get_task_context` → `relevant_docs: null` (без `include_docs`).
 
-**Найдено попутно (не исправлено):** `get_task_context` отдаёт `task.full_id: ""` —
-в домене читается колонка `tasks.full_id`, которой нет (full_id вычисляется из
-префикса доски). В листинге и поиске full_id корректный.
+**Исправлено (коммит 69ed15f, в проде):** `get_task_context` отдавал
+`task.full_id: ""` — читалась колонка `tasks.full_id`, которой в схеме нет.
+Теперь `full_id` считает существующий RPC `task_full_id(p_task_id)` (префикс
+доски + номер, у подзадачи `PREFIX-N-SUB-i`); сбой RPC деградирует в `''`.
+Проверено в проде: `ONIT-39`. Тесты 1102/92, type-check и lint чисто.
 
 ---
 
