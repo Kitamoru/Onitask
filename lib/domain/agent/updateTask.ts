@@ -195,7 +195,7 @@ export async function updateTask(
   const updatedFields = Object.keys(patch);
 
   // Memento: снимок ДО по тем же полям (для undo).
-  const stateBefore: Record<string, unknown> = {};
+  const stateBefore: Record<string, unknown> = { version: task.version };
   for (const field of updatedFields) {
     stateBefore[field] = (task as unknown as Record<string, unknown>)[field] ?? null;
   }

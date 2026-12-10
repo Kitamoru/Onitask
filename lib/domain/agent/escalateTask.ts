@@ -52,7 +52,7 @@ export async function escalateTask(
   // --- Current state (for Memento) ------------------------------------------------
   const { data: currentTask } = await supabase
     .from('tasks')
-    .select('needs_human, escalation_reason, metadata, created_by, assigned_to, "column", parent_task_id')
+    .select('needs_human, escalation_reason, metadata, created_by, assigned_to, "column", parent_task_id, version')
     .eq('workspace_id', workspaceId)
     .eq('id', params.task_id)
     .maybeSingle();
@@ -105,6 +105,9 @@ export async function escalateTask(
     {
       needs_human: currentTask.needs_human,
       escalation_reason: currentTask.escalation_reason,
+      // version до мутации: undo сверяет её, чтобы не затирать правки, которые
+      // случились после события (триггер bump_task_version: +1 на UPDATE).
+      version: currentTask.version,
     }
   );
 

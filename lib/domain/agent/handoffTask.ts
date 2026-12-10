@@ -146,6 +146,9 @@ export async function handoffTask(
       handoff_to: currentTask.handoff_to,
       handoff_notes: currentTask.handoff_notes,
       column: currentTask.column,
+      // version до мутации: undo сверяет её, чтобы не затирать правки, которые
+      // случились после события (триггер bump_task_version: +1 на UPDATE).
+      version: currentTask.version,
     }
   );
 
