@@ -67,6 +67,24 @@
 **Не задеплоено:** веб-приложение (Vercel, по push в `main`). Миграции 158–160
 в проде.
 
+**ДЕПЛОЙ 2026-12-10 (выполнен).** Push `aa657ca..249082e` в `origin/main` →
+Vercel `dpl_864Su6mNADTocCgm93k4oPYUKwyD`, статус **Ready**, алиасы
+`onitask-vadim-ivanovs-projects.vercel.app` и `onitask-git-main-…`.
+Edge Functions не выкатывались: они не трогают изменённые контракты.
+
+Смоук в проде временным ключом `DeploySmoke` (удалён вместе с воркером и
+строками `agent_tool_usage`; осталось 2 ключа — `Cline`, `Minimax`):
+- `tools/list` отдаёт `find_tasks` и `get_tasks_by_column` с `cursor`/лимитом 200;
+- листинг: страница 1 = ONIT-39/45/52, страница 2 по `next_cursor` = ONIT-53/54/55,
+  `total: 50`, `truncated: true`, пересечений нет;
+- `find_tasks "ONIT-39"` → ровно одна задача, `parent_task_id: null`;
+- `get_agent_status` → `quota.work` 0/300 и `quota.board` 0/500, `resets_at`;
+- `get_task_context` → `relevant_docs: null` (без `include_docs`).
+
+**Найдено попутно (не исправлено):** `get_task_context` отдаёт `task.full_id: ""` —
+в домене читается колонка `tasks.full_id`, которой нет (full_id вычисляется из
+префикса доски). В листинге и поиске full_id корректный.
+
 ---
 
 
