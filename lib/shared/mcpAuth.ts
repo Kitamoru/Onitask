@@ -34,6 +34,7 @@ export type McpToolName =
   | 'get_agent_status'
   | 'create_task'
   | 'create_subtask'
+  | 'complete_subtask'
   | 'update_task'
   | 'move_task'
   | 'escalate_task'

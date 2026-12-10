@@ -306,9 +306,10 @@ function isToolAllowed(toolName: string, permissions: KeyConfig): boolean {
 `create_task` ограничен **50 задачами в минуту** per agent per workspace (rolling window 60s).
 Настраивается через `mcp_api_keys[key].max_tasks_per_minute` (Master §6.4).
 
-**Обоснование порога:** NeuralDeep Hub limit 60 RPM (shared). Каждый `create_task`
-порождает enrichment job → 1 embed + 1 LLM call = 2 RPM. 50 tasks/min = 100 RPM demand,
-но queue сглаживает пики. Фактически: очередь обрабатывает ~30 jobs/min в cold path.
+**Обоснование порога (уточнено 2026-12-10):** защита от агентского цикла, который создаёт
+задачи без остановки. Прежнее обоснование — «NeuralDeep Hub limit 60 RPM (shared), каждый
+`create_task` порождает enrichment job → 1 embed + 1 LLM call» — устарело: enrichment на каждый
+`create_task` больше не запускается, и порог к лимитам внешней модели не привязан.
 
 ```typescript
 // app/api/mcp/create_task/route.ts

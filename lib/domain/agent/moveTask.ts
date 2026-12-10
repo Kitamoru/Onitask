@@ -24,6 +24,7 @@ import {
   versionConflict,
   internalError,
   taskEscalated,
+  subtaskCompletionRequired,
   DomainError,
 } from '../../shared/errors';
 import type {
@@ -61,10 +62,9 @@ export async function moveTask(
     );
   }
 
-  // --- Atomic quota (A-3) ------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName);
-
   // --- Current state -------------------------------------------------------------
+  // Квота списывается НИЖЕ — после проверки прав и гвардов, чтобы заведомо
+  // запрещённый вызов (чужая задача, подзадача в done) её не тратил.
   const { data: currentTask, error: fetchError } = await supabase
     .from('tasks')
     .select('*')
@@ -94,6 +94,15 @@ export async function moveTask(
 
   // escalate_task: агент обязан остановиться, пока человек не разобрался.
   if (currentTask.needs_human === true) throw taskEscalated();
+
+  // --- Подзадача в «Сделано» — только через complete_subtask (SUB-01, 164) ----
+  // Результат подзадачи обязателен и публикуется в ленту родителя. Через
+  // move_task агент закрыл бы подзадачу молча — обход обязательного результата.
+  // Человеческий путь (submit_task → review_action) этим гвардом не задет:
+  // он ходит не через агентскую поверхность.
+  if (currentTask.parent_task_id && params.target_column === 'done') {
+    throw subtaskCompletionRequired();
+  }
 
   // --- Review approval guard (миграция 049) ---------------------------------
   // Задача без назначенного reviewer в 'review' требует человеческого
@@ -152,6 +161,11 @@ export async function moveTask(
     version: currentTask.version,
     is_inbox: currentTask.is_inbox,
   };
+
+  // --- Atomic quota (A-3) ------------------------------------------------------
+  // Здесь, а не в начале: вызов, отклонённый правами или гвардом выше, квоту
+  // не списывает.
+  await checkAndDecrementQuota(workspaceId, agentName);
 
   // --- Optimistic update (INV-09): WHERE id AND version ------------------------------
   const updateData: Record<string, unknown> = {

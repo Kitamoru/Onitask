@@ -21,6 +21,7 @@ import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceS
 import { createTask } from '../../../../lib/domain/agent/createTask';
 import { updateTask } from '../../../../lib/domain/agent/updateTask';
 import { createSubtask } from '../../../../lib/domain/agent/createSubtask';
+import { completeSubtask } from '../../../../lib/domain/agent/completeSubtask';
 import { deleteTask } from '../../../../lib/domain/agent/deleteTask';
 import { getSubtasks } from '../../../../lib/domain/agent/getSubtasks';
 import { moveTask } from '../../../../lib/domain/agent/moveTask';
@@ -177,6 +178,28 @@ const TOOLS = [
       type: 'object',
       properties: { task_id: { type: 'string' } },
       required: ['task_id'],
+    },
+  },
+  {
+    name: 'complete_subtask',
+    description:
+      'Close your own subtask with a mandatory result. The result is written and the subtask is moved to done in ONE atomic update; ' +
+      'the result is then published as a comment in the PARENT task feed. ' +
+      'result is required and must not be empty (max 1200 chars). Requires version (optimistic locking). ' +
+      'Allowed only for a subtask with no assignee that this agent created itself; a subtask assigned to a human is closed by that human through review. ' +
+      'move_task cannot move a subtask to done — this is the only way.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', description: 'UUID of the SUBTASK (not the parent).' },
+        version: { type: 'number', description: 'Current subtask version (CAS).' },
+        result: {
+          type: 'string',
+          maxLength: 1200,
+          description: 'What was done. Mandatory, must not be empty.',
+        },
+      },
+      required: ['task_id', 'version', 'result'],
     },
   },
   {
@@ -581,6 +604,13 @@ async function dispatchTool(
       });
     case 'get_subtasks':
       return getSubtasks({ ...base, task_id: args.task_id as string });
+    case 'complete_subtask':
+      return completeSubtask({
+        ...base,
+        task_id: args.task_id as string,
+        version: args.version as number,
+        result: args.result as string,
+      });
     case 'move_task':
       return moveTask({
         ...base,

@@ -223,6 +223,28 @@ export interface GetSubtasksResult {
   subtasks: SubtaskPreview[];
 }
 
+/**
+ * complete_subtask (SUB-01, миграция 164) — единственный способ агента закрыть
+ * подзадачу. Результат обязателен и записывается ТЕМ ЖЕ UPDATE, что и перевод
+ * в `done`, поэтому «закрытая подзадача без результата» невозможна.
+ */
+export interface CompleteSubtaskParams extends DomainContext {
+  /** UUID подзадачи (не родителя). */
+  task_id: string;
+  /** REQUIRED (INV-09): оптимистичная блокировка. */
+  version: number;
+  /** Обязательный непустой результат, 1..1200 символов. */
+  result: string;
+}
+
+export interface CompleteSubtaskResult {
+  subtask_id: string;
+  parent_task_id: string;
+  column: 'done';
+  version: number;
+  completed_at: string;
+}
+
 // ============================================================================
 // move_task (§4.4)
 // ============================================================================

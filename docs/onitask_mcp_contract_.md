@@ -213,7 +213,9 @@ function isToolAllowed(toolName: string, permissions: KeyConfig): boolean {
 
 **Rate Limit (v0.7.0):** максимум **50 задач/минуту** per agent per workspace (rolling window 60s).
 Порог настраивается через `workspace_settings.mcp_api_keys[key].max_tasks_per_minute` (default 50).
-Выбор 50/min обусловлен лимитом NeuralDeep Hub 60 RPM (каждый create → enrichment job).
+Назначение порога (уточнено 2026-12-10): защита от агентского цикла, который создаёт задачи
+без остановки. Прежнее обоснование «лимит NeuralDeep Hub 60 RPM, каждый create → enrichment
+job» устарело: enrichment больше не запускается на каждый `create_task`, и порог к нему не привязан.
 При превышении: `429 task_creation_rate_limit` (см. §6).
 
 **DFS Cycle Check (v0.7.0):** перед созданием ребра `blocks` Route Handler выполняет

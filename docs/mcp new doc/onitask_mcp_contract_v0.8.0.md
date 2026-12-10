@@ -184,6 +184,7 @@ function isToolAllowed(
 | `handoff_task` | Передать другому агенту | work | ✅ |
 | `update_task` | Изменить поля задачи | board | ✅ |
 | `create_subtask` | Создать подзадачу | board | ✅ |
+| `complete_subtask` | Закрыть свою подзадачу с обязательным результатом | work | ✅ |
 | `delete_task` | Удалить задачу | board | ✅ |
 | `add_relation` / `remove_relation` | Связи задач | board | ✅ |
 | `send_message_to_chat` | Сообщение в Telegram | Да (лёгкая) | ✅ |
@@ -322,6 +323,10 @@ Read-only, квота не списывается.
 
 **Rate limit:** max **50/min** per agent × workspace (rolling 60s).  
 Источник: `mcp_agent_keys.max_tasks_per_minute` (default 50).  
+Назначение (уточнено 2026-12-10): защита от агентского цикла, создающего задачи без остановки;
+к лимитам внешней модели порог не привязан. `create_subtask` под этот лимит **не** попадает —
+планирование дробит задачу на десятки подзадач за раз; его защищают дневная квота и потолок
+10 подзадач на родителя.  
 Превышение → `429 task_creation_rate_limit`.
 
 **DFS cycle check:** **до** INSERT задачи и ребра.  
@@ -547,6 +552,54 @@ Post-MVP: compare-and-swap по version.
 
 ---
 
+### 4.10 `complete_subtask`
+
+**REST:** `POST /api/agent/complete_subtask`  
+**MCP:** `tools/call` name=`complete_subtask`
+
+**Запрос:**
+
+```ts
+{
+  agent_name: string;
+  task_id: string;   // UUID ПОДЗАДАЧИ (не родителя)
+  version: number;   // REQUIRED (INV-09)
+  result: string;    // REQUIRED, 1..1200 символов, непустой
+}
+```
+
+**Ответ:**
+
+```ts
+{
+  success: true,
+  subtask_id: string,
+  parent_task_id: string,
+  column: 'done',
+  version: number,
+  completed_at: string
+}
+```
+
+**Семантика (SUB-01, миграция 164).** Единственный способ агента закрыть подзадачу.
+`result` и перевод в `done` пишутся **одним UPDATE** — «закрытая подзадача без
+результата» невозможна. Триггер `merge_subtask_on_done` в той же транзакции
+публикует результат комментарием `source='subtask'` в ленту **родителя** от
+имени агента (`metadata.subtask_result_author`).
+
+**Ограничения:**
+- только подзадача (`parent_task_id IS NOT NULL`); самостоятельная задача → 400;
+- только подзадача **без исполнителя**, созданная **этим агентом**;
+  подзадача с исполнителем-человеком закрывается только человеком через ревью
+  (409 `subtask_assigned_to_human`); чужая подзадача → 403 `task_forbidden`;
+- права наследуются от родителя (то же правило, что у `update_task`);
+- эскалированная подзадача заморожена (409 `task_escalated`);
+- уже в `done` → 409 `subtask_already_done`;
+- `move_task` **не может** перевести подзадачу в `done`
+  (409 `subtask_completion_required`) — иначе результат обходился бы.
+
+---
+
 ## 5. Архитектурные гарантии
 
 | Гарантия | Статус |
@@ -578,6 +631,9 @@ Post-MVP: compare-and-swap по version.
 | 404 | `worker_not_found` | target_agent неизвестен | Refresh |
 | 404 | `blocker_not_found` | `blocked_by` не найден | Убрать / исправить UUID |
 | 409 | `version_conflict` | Параллельное изменение | Refetch + retry |
+| 409 | `subtask_completion_required` | `move_task` подзадачи в `done` | Закрыть через `complete_subtask` |
+| 409 | `subtask_assigned_to_human` | Подзадача назначена человеку | Ждать ревью человека |
+| 409 | `subtask_already_done` | Подзадача уже закрыта | `get_subtasks` |
 | 409 | `already_claimed` | claim, уже чужой | Другая задача |
 | 409 | `circular_dependency` | cycle в blocks | Replan |
 | 422 | `quota_exceeded` | AI quota | §7.4 fallback |
