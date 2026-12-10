@@ -53,14 +53,20 @@ const TOOLS = [
   {
     name: 'get_tasks_by_column',
     description:
-      'List tasks in a board column. Use to see what is queued/in progress/in review.',
+      'List tasks in a board column. Use to see what is queued/in progress/in review. ' +
+      'The response always carries total (tasks in the column) and truncated; ' +
+      'when truncated is true, pass next_cursor as cursor to read the next page.',
     inputSchema: {
       type: 'object',
       properties: {
         column: { type: 'string', enum: ['backlog', 'in_progress', 'review', 'done'] },
-        limit: { type: 'number', maximum: 50 },
+        limit: { type: 'number', maximum: 200 },
         assigned_to_me: { type: 'boolean' },
         sort_by_blocking_value: { type: 'boolean' },
+        cursor: {
+          type: 'string',
+          description: 'next_cursor from the previous page (opaque)',
+        },
       },
     },
   },
@@ -490,6 +496,7 @@ async function dispatchTool(
         limit: args.limit as number | undefined,
         assigned_to_me: args.assigned_to_me as boolean | undefined,
         sort_by_blocking_value: args.sort_by_blocking_value as boolean | undefined,
+        cursor: args.cursor as string | undefined,
       });
     case 'get_workspace_settings':
       return getWorkspaceSettings(base);

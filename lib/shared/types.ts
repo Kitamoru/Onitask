@@ -48,13 +48,25 @@ export type DomainResult<T> =
 
 export interface GetTasksByColumnParams extends DomainContext {
   column?: TaskColumn;
-  limit?: number; // default 20, max 50
+  limit?: number; // default 20, max 200
   assigned_to_me?: boolean;
   sort_by_blocking_value?: boolean; // only column='backlog'
+  /**
+   * Непрозрачный keyset-курсор из next_cursor предыдущей страницы.
+   * Ключ сортировки всегда заканчивается на (created_at, id) — поэтому страницы
+   * не перемешиваются и не повторяются.
+   */
+  cursor?: string;
 }
 
 export interface GetTasksByColumnResult {
   tasks: TaskPreview[];
+  /** Сколько задач в колонке всего, а не только на этой странице. */
+  total: number;
+  /** true, если после этой страницы остались задачи. Всегда присутствует. */
+  truncated: boolean;
+  /** Курсор следующей страницы; null, когда truncated = false. */
+  next_cursor: string | null;
 }
 
 // ============================================================================

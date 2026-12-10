@@ -8,6 +8,11 @@ export async function POST(req: Request) {
     getTasksByColumn({
       key: ctx,
       agentName: ctx.agentName,
+      column: body.column as never,
+      limit: body.limit as number | undefined,
+      assigned_to_me: body.assigned_to_me as boolean | undefined,
+      sort_by_blocking_value: body.sort_by_blocking_value as boolean | undefined,
+      cursor: body.cursor as string | undefined,
     })
   );
 }

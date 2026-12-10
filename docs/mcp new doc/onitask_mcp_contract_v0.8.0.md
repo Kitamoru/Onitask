@@ -203,9 +203,10 @@ function isToolAllowed(
   workspace_id?:           string;
   agent_name:              string;
   column:                  "backlog" | "in_progress" | "review" | "done";
-  limit?:                  number;   // default 20, max 50
+  limit?:                  number;   // default 20, max 200
   assigned_to_me?:         boolean;
   sort_by_blocking_value?: boolean;  // только column='backlog'
+  cursor?:                 string;   // next_cursor предыдущей страницы (непрозрачный)
 }
 ```
 
@@ -215,13 +216,18 @@ function isToolAllowed(
 {
   success: true;
   tasks: TaskPreview[];
+  total: number;          // задач в колонке всего, а не только на странице
+  truncated: boolean;     // true → после страницы есть задачи, листать по next_cursor
+  next_cursor: string | null;  // null, когда truncated = false
   // TaskPreview: id, title, column, assigned_to, reviewer_id,
   //              version, is_inbox, is_blocked, full_id, task_number
   // + blocking_value?: number  при sort_by_blocking_value=true
 }
 ```
 
-**Smart Backlog:** `blocking_value` = число downstream задач, которые разблокирует completion (depth-1 `blocks`).
+**Smart Backlog:** `blocking_value` = число downstream задач, которые разблокирует completion (depth-1 `blocks`). Сортировка применяется ко ВСЕЙ колонке, а не к странице.
+
+**Пагинация:** keyset-курсор по `(created_at, id)` (миграция 158, `agent_list_tasks_by_column`) — страницы не перемешиваются и не повторяются; `truncated` присутствует всегда, молчаливой обрезки нет.
 
 ---
 
