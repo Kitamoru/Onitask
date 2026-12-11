@@ -5639,5 +5639,10 @@ workspace → 0 строк; Edge-функция отвечает живыми в
 - Onitask MCP по-прежнему недоступен: комментарии и статусы ONIT-92/89/105 на
   доске не обновлены.
 - Supabase PAT снова опубликован в чате — отозвать/ротировать.
-- Файлы `RiskPulse.tsx`, `RiskPulseSheet.tsx`, `OperatorQueueSheet.tsx` ещё
-  экспортируются — уборка после проверки зависимостей.
+
+**Уборка после ONIT-89 (сделано в этом же заходе).** Удалены
+`src/components/board/RiskPulse.tsx`, `src/components/flowboard/RiskPulseSheet.tsx`,
+`src/components/flowboard/OperatorQueueSheet.tsx` и их экспорты, тип `SignalData`
+и проп `signals` из `src/types/flowboard.ts`, осиротевшие клиентские обёртки
+`getEscalations` / `getAllEscalations` и `formatEscalationAge`. Роут
+`/api/tasks/escalations` и его тест не тронуты — серверный API остаётся.

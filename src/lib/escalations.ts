@@ -15,12 +15,3 @@ export function escalationReasonLabel(reason: string | null | undefined): string
 export function escalationSummary(reason: string | null | undefined): string {
   return escalationReasonLabel(reason);
 }
-
-export function formatEscalationAge(hoursPending: number): string {
-  const safeHours = Math.max(0, Math.floor(hoursPending));
-  if (safeHours < 1) return 'меньше часа';
-  if (safeHours < 24) return `${safeHours} ч`;
-  const days = Math.floor(safeHours / 24);
-  const hours = safeHours % 24;
-  return hours > 0 ? `${days} д ${hours} ч` : `${days} д`;
-}

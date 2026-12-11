@@ -1,5 +1,4 @@
 import type {
-  EscalationsResponse,
   HandoffEscalationResponse,
   HandoffTarget,
   RetryEscalationResponse,
@@ -19,24 +18,6 @@ function getErrorMessage(payload: unknown, fallback: string): string {
     if (typeof error === 'string' && error) return error;
   }
   return fallback;
-}
-
-export async function getEscalations(workspaceId: string): Promise<EscalationsResponse> {
-  return getEscalationQueue(`/api/tasks/escalations?workspace_id=${encodeURIComponent(workspaceId)}`);
-}
-
-export async function getAllEscalations(): Promise<EscalationsResponse> {
-  return getEscalationQueue('/api/tasks/escalations?scope=all');
-}
-
-async function getEscalationQueue(url: string): Promise<EscalationsResponse> {
-  const initData = getTelegramInitData();
-  const response = await fetch(url, { headers: { 'x-init-data': initData } });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(getErrorMessage(payload, 'Не удалось загрузить эскалации'));
-  }
-  return payload as EscalationsResponse;
 }
 
 export async function retryEscalation(

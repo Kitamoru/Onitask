@@ -19,10 +19,6 @@ export { RelatedTasksSection } from './RelatedTasksSection';
 export { RelatedTaskPickerSheet } from './RelatedTaskPickerSheet';
 export { WorkerSelectSheet, shouldConfirmAssignment } from './WorkerSelectSheet';
 export type { WorkerSelectSheetProps } from './WorkerSelectSheet';
-export { OperatorQueueSheet } from './OperatorQueueSheet';
-export type { OperatorQueueSheetProps } from './OperatorQueueSheet';
-export { RiskPulseSheet } from './RiskPulseSheet';
-export type { RiskPulseSheetProps, RiskPulseSignal } from './RiskPulseSheet';
 export { SwipeDebugPanel } from './SwipeDebugPanel';
 export type {
   FlowBoardProps,

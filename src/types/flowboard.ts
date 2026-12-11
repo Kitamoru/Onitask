@@ -42,19 +42,6 @@ export interface SprintInfo {
   doneTasks?: number;
 }
 
-// ─── Signals (Risk Pulse) ────────────────────────────────────────────────────
-
-export interface SignalData {
-  /** Unique signal identifier */
-  id: string;
-  /** Signal label: "Люди", "Процессы", "Эскалации" */
-  label: string;
-  /** Count of issues for this signal */
-  count: number;
-  /** Human-readable description (optional — hidden when absent) */
-  description?: string;
-}
-
 // ─── Task Status Cards ───────────────────────────────────────────────────────
 
 export interface TaskStatusData {
@@ -173,8 +160,6 @@ export interface FlowBoardProps {
   sprintEnabled?: boolean;
   /** Active sprint info */
   sprint?: SprintInfo;
-  /** Risk pulse signals */
-  signals: SignalData[];
   /** Task status cards */
   taskStatuses: TaskStatusData[];
   /** Team members (humans + agents) */
