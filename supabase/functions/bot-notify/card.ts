@@ -58,7 +58,9 @@ export type NotifyContext =
   | 'cascade'
   | 'handoff'
   /** DUP-01: возможный дубликат задачи (process_duplicate_check, §5.3). */
-  | 'duplicate';
+  | 'duplicate'
+  /** ONIT-92: задача назначена на pull-агента, который её ещё не забрал. */
+  | 'waiting_agent';
 
 export const STATUS_LABELS: Record<string, string> = {
   backlog: 'В очереди',
@@ -243,6 +245,8 @@ export function buildHeader(
       return `🤝 ${noun} <b>${id}</b> передана`;
     case 'duplicate':
       return `👯 Похоже на дубликат · <b>${id}</b>`;
+    case 'waiting_agent':
+      return `⏳ ${noun} <b>${id}</b> ждёт агента`;
     default:
       return `📋 ${noun} <b>${id}</b>`;
   }
@@ -304,6 +308,8 @@ export function buildTaskNotifyCard(
     duplicateOfFullId?: string;
     /** DUP-01: similarity 0..1 от find_duplicate_tasks. */
     similarity?: number;
+    /** ONIT-92: имя агента, который задачу ещё не забрал. */
+    agentName?: string;
   }
 ): {
   text: string;
@@ -365,6 +371,15 @@ export function buildTaskNotifyCard(
   if (context === 'done_approved') {
     extraLines.push('');
     extraLines.push('Задача перенесена в Сделано.');
+  }
+  if (context === 'waiting_agent') {
+    extraLines.push('');
+    extraLines.push(
+      extras?.agentName
+        ? `Агент ${escapeHtml(extras.agentName)} задачу ещё не забрал — у него нет активного подключения.`
+        : 'Агент задачу ещё не забрал — у него нет активного подключения.',
+    );
+    extraLines.push('Задача ждёт, пока агент возьмёт её в работу.');
   }
   if (context === 'duplicate' && extras?.duplicateOfFullId) {
     extraLines.push('');

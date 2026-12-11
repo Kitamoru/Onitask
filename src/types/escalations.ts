@@ -42,5 +42,26 @@ export interface RetryEscalationResponse {
   updated_at: string;
   retry_started: boolean;
   dispatch_created: boolean;
+  /** ONIT-84: ответ человека сохранён комментарием и в metadata задачи. */
+  answer_saved?: boolean;
   already_resolved: boolean;
+}
+
+export interface HandoffEscalationResponse {
+  success: true;
+  task_id: string;
+  assigned_to: string;
+  assigned_to_name: string | null;
+  needs_human: false;
+  escalation_reason: null;
+  version: number;
+  updated_at: string;
+  dispatch_cancelled: number;
+  already_resolved: boolean;
+}
+
+export interface HandoffTarget {
+  id: string;
+  display_name: string | null;
+  role_title: string | null;
 }

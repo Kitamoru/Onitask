@@ -29,6 +29,23 @@ const ERROR_MESSAGES: Record<string, string> = {
   agent_not_assigned: 'Задача не назначена активному AI-агенту',
 };
 
+/** Ответ агенту — тот же лимит, что CHECK task_comments_body_check. */
+const MAX_ANSWER_LENGTH = 2000;
+
+/** Тело необязательно: «Попробовать снова» зовёт роут без него. */
+async function readAnswer(request: NextRequest): Promise<string | null> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return null;
+  }
+  const raw = (body as { answer?: unknown } | null)?.answer;
+  if (typeof raw !== 'string') return null;
+  const answer = raw.trim();
+  return answer.length > 0 ? answer : null;
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },
@@ -43,6 +60,13 @@ export async function POST(
     }
 
     const { id: taskId } = await params;
+    const answer = await readAnswer(request);
+    if (answer && answer.length > MAX_ANSWER_LENGTH) {
+      return NextResponse.json(
+        { error: 'Ответ не должен превышать 2000 символов' },
+        { status: 400 },
+      );
+    }
     const supabase = createServerClient();
     const { data: task, error: taskError } = await supabase
       .from('tasks')
@@ -65,6 +89,7 @@ export async function POST(
       p_workspace_id: task.workspace_id,
       p_task_id: taskId,
       p_actor_worker_id: actor.id,
+      p_answer: answer,
     });
     const result = data as Record<string, unknown> | null;
     const code = result?.error && typeof result.error === 'object'

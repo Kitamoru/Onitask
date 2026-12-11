@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, type ReactNode } from 'react';
 import { SectionHeader as DeskSectionHeader, Button } from '@/components/ui/desk-ui';
 import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
 import { SprintCard } from '@/components/sprint/SprintCard';
@@ -54,13 +54,6 @@ export interface SprintInfo {
   doneTasks?: number;
   /** IDs of tasks assigned to this sprint (for edit sheet pre-selection) */
   taskIds?: string[];
-}
-
-export interface SignalData {
-  id: string;
-  label: string;
-  count: number;
-  description?: string;
 }
 
 export interface TaskStatusData {
@@ -127,7 +120,15 @@ export interface FlowBoardProps {
   sprint?: SprintInfo;
   /** Board evaluation settings */
   evaluation: EvaluationConfig;
-  signals: SignalData[];
+  /**
+   * Виджет «Требует внимания» (ADR-2026-12-11 · RISK-00) — заменяет блок
+   * сигналов Risk Pulse. Считает всё сервер, сюда приходит готовый узел.
+   */
+  attentionSlot?: ReactNode;
+  /** Поле поиска по задачам (ONIT-105) — узел приходит с экрана. */
+  searchSlot?: ReactNode;
+  /** Идёт поиск: колонки статусов скрываются, виджет внимания остаётся. */
+  searchActive?: boolean;
   taskStatuses: TaskStatusData[];
   workers: WorkerCardData[];
   agents: AgentCardData[];
@@ -144,8 +145,6 @@ export interface FlowBoardProps {
   workspaceId?: string;
   /** Called when a task status card (column) is clicked — opens task bottom sheet */
     onColumnClick?: (column: string, label: string, accentColor: string) => void;
-  /** Called when a risk pulse signal is clicked. */
-  onSignalClick?: (signalId: string) => void;
   /** Called when the worker bottom sheet should open. */
   onWorkerClick?: (worker: WorkerCardData) => void;
   /** Called when the agent bottom sheet should open. */
@@ -406,69 +405,6 @@ export function SprintCompressedInfo({ sprint }: { sprint?: SprintInfo }) {
         <span style={{ fontFamily: 'var(--font-family-display)', fontSize: 'var(--text-body-sm)', color: 'var(--color-text-muted)' }}>/ {totalSelected || '-'}</span>
       </div>
     </NotchedPanel>
-  );
-}
-
-function SignalCard({ signal, onClick }: { signal: SignalData; onClick?: () => void }) {
-  return (
-    <div
-      onClick={onClick}
-      onKeyDown={(event) => {
-        if (!onClick || (event.key !== 'Enter' && event.key !== ' ')) return;
-        event.preventDefault();
-        onClick();
-      }}
-      role={onClick ? 'button' : undefined}
-      tabIndex={onClick ? 0 : undefined}
-      aria-label={onClick ? `Открыть сигнал ${signal.label}` : undefined}
-      className={onClick ? 'cursor-pointer transition-opacity hover:opacity-80 active:opacity-60' : undefined}
-    >
-    <NotchedPanel
-      corner="action"
-      radius={4}
-      notch={8}
-      borderWidth={1}
-      border="var(--color-line)"
-      fill="var(--color-surface)"
-      contentClassName="flex flex-col gap-2 p-3"
-    >
-      <span
-        style={{
-          fontFamily: 'Inter Display, system-ui, sans-serif',
-          fontSize: '16px',
-          lineHeight: '20px',
-          fontWeight: 500,
-          color: signal.count <= 3 ? 'var(--color-signal-green)' : '#FAFAFA',
-        }}
-      >
-        {signal.count}
-      </span>
-      <div className="flex flex-col gap-0.5">
-        <span
-          style={{
-            fontFamily: 'Inter Display, system-ui, sans-serif',
-            fontSize: '12px',
-            lineHeight: '14px',
-            fontWeight: 500,
-            color: '#8B8B8B',
-          }}
-        >
-          {signal.label}
-        </span>
-        <span
-          style={{
-            fontFamily: 'Inter Display, system-ui, sans-serif',
-            fontSize: '12px',
-            lineHeight: '14px',
-            fontWeight: 500,
-            color: '#8B8B8B',
-          }}
-        >
-          {signal.description}
-        </span>
-      </div>
-    </NotchedPanel>
-    </div>
   );
 }
 
@@ -735,7 +671,9 @@ export function FlowBoard({
   currentDate = 'Четверг, 20 мая',
   sprintEnabled = false,
   sprint,
-  signals = [],
+  attentionSlot,
+  searchSlot,
+  searchActive = false,
   taskStatuses = [],
   workers = [],
   agents = [],
@@ -748,7 +686,6 @@ export function FlowBoard({
   workspaceId,
   evaluation,
   onColumnClick,
-  onSignalClick,
   onWorkerClick,
   onAgentClick,
   onToggleView,
@@ -1017,33 +954,14 @@ export function FlowBoard({
         </div>
       )}
 
-       {/* Signals section — 3-column grid on mobile, responsive on larger screens */}
-       {signals.length > 0 && (
-         <div className="flex flex-col gap-4">
-           <DeskSectionHeader title="Сигналы" />
-           <div
-             className="grid w-full"
-             style={{
-               gridTemplateColumns: `repeat(${signals.length}, minmax(0, 1fr))`,
-               gap: 'var(--spacing-2)',
-               // Ensure cards don't overflow on small screens
-               minWidth: 0,
-             }}
-             aria-label="Сигналы команды"
-           >
-            {signals.map((signal) => (
-              <SignalCard
-                 key={signal.id}
-                 signal={signal}
-                 onClick={onSignalClick ? () => onSignalClick(signal.id) : undefined}
-               />
-            ))}
-          </div>
-        </div>
-      )}
+       {/* Виджет «Требует внимания» — вход в очередь (ADR RISK-00) */}
+       {attentionSlot}
 
-       {/* Task statuses section — 2-column grid */}
-       {taskStatuses.length > 0 && (
+       {/* Поле поиска по задачам (ONIT-105) */}
+       {searchSlot}
+
+       {/* Task statuses section — 2-column grid (скрыта на время поиска) */}
+       {!searchActive && taskStatuses.length > 0 && (
          <div className="flex flex-col gap-4">
            <DeskSectionHeader title="Статусы задач" />
            <div

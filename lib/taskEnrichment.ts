@@ -200,6 +200,8 @@ export interface EnrichedTask {
   subtask_index: number | null;
   // Additional fields that exist on the raw task row but are not used for enrichment
   story_points?: number | null;
+  /** ONIT-92: задача ждёт pull-агента (вьюха waiting_agent_tasks, не колонка tasks). */
+  waits_for_agent?: boolean;
   embedding?: any;
   embedding_hash?: any;
   embedding_updated_at?: any;

@@ -7,12 +7,12 @@ import { useTelegramAuth } from "@/hooks/useTelegramAuth";
 import { useData } from "@/contexts/DataContext";
 import { useBoardCounts } from "@/hooks/useBoardCounts";
 import { BOARD_COUNTS_QUERY_KEY } from "@/lib/api/boardCounts";
-import { OperatorQueueSheet, RiskPulseSheet, type RiskPulseSignal } from "@/components/flowboard";
+import { AttentionQueueSheet, AttentionWidget } from "@/components/attention";
+import { TaskSearch } from "@/components/search";
 import { useTaskNavigator } from "@/hooks/useTaskNavigator";
-import { RiskPulse, BoardCard } from "@/components/board";
+import { BoardCard } from "@/components/board";
 import { Button } from "@/components/ui/desk-ui/Button";
-import type { RiskPulseData, BoardCardData } from "@/components/board";
-import type { BoardCountsData } from "@/lib/api/boardCounts";
+import type { BoardCardData } from "@/components/board";
 import { OrbitLoader } from "@/components/shared/OrbitLoader";
 
 /** Сброс скролла при переходе на страницу */
@@ -68,7 +68,6 @@ export default function BoardsPage() {
   }, [authLoading, loadBoardsData, queryClient, state.activeWorkspaceId]);
 
   const workspaces = state.workspaces.items;
-  const workspaceNames = Object.fromEntries(workspaces.map((ws) => [ws.id, ws.name]));
   const statsLoading = countsQuery.isPending && !counts;
 
   const zeroStats = { inQueue: 0, inWork: 0, onReview: 0, done: 0 };
@@ -82,16 +81,10 @@ export default function BoardsPage() {
     sprint: counts?.sprintsByWorkspace[ws.id],
   }));
 
-  const [showEscalationQueue, setShowEscalationQueue] = useState(false);
-  const [riskPulseSignal, setRiskPulseSignal] = useState<RiskPulseSignal | null>(null);
-
-  const riskData: RiskPulseData =
-    counts?.riskData ?? { people: 0, processes: 0, escalations: 0 };
-  const riskBreakdown = (counts as BoardCountsData | undefined)?.riskBreakdown ?? {
-    people: [],
-    processes: { reviewBacklog: [], stuck: [], orphanBlockers: [] },
-    escalations: [],
-  };
+  const [showAttentionQueue, setShowAttentionQueue] = useState(false);
+  // На время поиска карточки досок и кнопка «Добавить доску» скрываются,
+  // виджет «Требует внимания» остаётся (ONIT-105-SUB-1).
+  const [searchActive, setSearchActive] = useState(false);
 
   // ── Auth loading ────────────────────────────────────────────────────────
   const bgStyle = { background: 'var(--color-bg-primary-dark, #0A0A0A)' };
@@ -205,16 +198,22 @@ export default function BoardsPage() {
         </p>
 
         <div className="mt-6 flex flex-col gap-5">
-          <RiskPulse
-            data={riskData}
-            loading={statsLoading}
-            hidePeople={Object.values(counts?.cognitiveWeightEnabledByWorkspace ?? {}).length > 0 && Object.values(counts?.cognitiveWeightEnabledByWorkspace ?? {}).every((enabled) => !enabled)}
-             onSignalClick={(signal) => {
-              if (signal === 'escalations') setShowEscalationQueue(true);
-              if (signal === 'people' || signal === 'processes') setRiskPulseSignal(signal);
+          <AttentionWidget scope="all" onOpen={() => setShowAttentionQueue(true)} />
+
+          <TaskSearch
+            scope="all"
+            onActiveChange={setSearchActive}
+            onOpenTask={(hit) => {
+              void openTask({
+                taskId: hit.id,
+                workspaceId: hit.workspace_id,
+                source: "search",
+              });
             }}
           />
 
+          {!searchActive && (
+            <>
           {/* Empty state */}
           {boardCards.length === 0 ? (
             <div className="flex flex-col items-center gap-3 py-8">
@@ -262,55 +261,27 @@ export default function BoardsPage() {
               Добавить доску
             </Button>
           )}
+            </>
+          )}
         </div>
 
         <div className="h-20" />
       </div>
-      <OperatorQueueSheet
-        open={showEscalationQueue}
-        onClose={() => setShowEscalationQueue(false)}
+      <AttentionQueueSheet
+        open={showAttentionQueue}
+        onClose={() => setShowAttentionQueue(false)}
         scope="all"
         onOpenTask={(item) => {
+          if (!item.task_id) return;
           void openTask({
-            taskId: item.id,
+            taskId: item.task_id,
             workspaceId: item.workspace_id,
-            source: 'global_escalation_queue',
+            source: 'attention_queue',
           });
         }}
-        onRetried={() => {
+        onTaskChanged={() => {
           void queryClient.invalidateQueries({ queryKey: BOARD_COUNTS_QUERY_KEY });
         }}
-      />
-
-      <RiskPulseSheet
-        open={riskPulseSignal !== null}
-        onClose={() => setRiskPulseSignal(null)}
-        signal={riskPulseSignal}
-        metrics={{
-          risk: riskData,
-          riskBreakdown,
-          evaluation: {
-            storyPointsEnabled: false,
-            cognitiveWeightEnabled: false,
-            storyPointValues: [1, 2, 3, 5, 8],
-            hoursPerSp: {},
-          },
-          workers: [],
-          alerts: [],
-          columnHealth: [],
-          sprints: [],
-          velocity: undefined,
-          cached_at: new Date().toISOString(),
-          cache_ttl: { columns: 0, workers: 0, alerts: 0 },
-        } as any}
-        onOpenWorker={(workerId) => {
-          setRiskPulseSignal(null);
-        }}
-        onOpenTask={(taskId, workspaceId) => {
-          setRiskPulseSignal(null);
-          void openTask({ taskId, workspaceId, source: 'risk_pulse' });
-        }}
-        workspaceNames={workspaceNames}
       />
     </main>
   );

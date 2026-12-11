@@ -1,0 +1,74 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearSemanticSearchCache,
+  searchTasksLexical,
+  searchTasksSemantic,
+} from '@/lib/api/search';
+
+/**
+ * Клиентский кеш смыслового канала.
+ *
+ * Критерий ONIT-105-SUB-4 «повторный запрос без внешнего вызова» проверяется
+ * здесь по РЕАЛЬНОМУ вызову, а не по тексту: счётчик fetch растёт только на
+ * первом запросе.
+ */
+
+const fetchMock = vi.fn();
+
+beforeEach(() => {
+  clearSemanticSearchCache();
+  fetchMock.mockReset();
+  fetchMock.mockResolvedValue({
+    ok: true,
+    json: async () => ({ success: true, data: { items: [] } }),
+  });
+  vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('searchTasksSemantic', () => {
+  it('повторный запрос не доходит до сети', async () => {
+    await searchTasksSemantic({ scope: 'all', query: 'поиск задач' });
+    await searchTasksSemantic({ scope: 'all', query: 'поиск задач' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('другой запрос и другой скоуп — снова запрос', async () => {
+    await searchTasksSemantic({ scope: 'all', query: 'поиск задач' });
+    await searchTasksSemantic({ scope: 'all', query: 'миграция базы' });
+    await searchTasksSemantic({ scope: 'workspace', workspaceId: 'ws-1', query: 'поиск задач' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('пробелы в запросе не обходят кеш', async () => {
+    await searchTasksSemantic({ scope: 'all', query: 'поиск   задач' });
+    await searchTasksSemantic({ scope: 'all', query: ' поиск задач ' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('searchTasksLexical', () => {
+  it('лексика не кешируется: каждый вызов идёт в сеть', async () => {
+    await searchTasksLexical({ scope: 'all', query: 'поиск задач' });
+    await searchTasksLexical({ scope: 'all', query: 'поиск задач' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('ошибка ответа не выдаётся за пустой результат', async () => {
+    fetchMock.mockResolvedValue({
+      ok: false,
+      json: async () => ({ error: 'not_a_member' }),
+    });
+
+    await expect(searchTasksLexical({ scope: 'all', query: 'x' })).rejects.toThrow(
+      'not_a_member',
+    );
+  });
+});

@@ -1,0 +1,154 @@
+'use server';
+
+/**
+ * POST /api/search — поиск по задачам (ONIT-105).
+ *
+ * mode = 'lexical'  — синхронно, RPC `search_tasks_lexical` (номер/UUID + trgm + FTS);
+ * mode = 'semantic' — отдельный запрос в Edge-функцию `task-search` (e5-large,
+ *                     префикс `query: `). Лексика не ждёт семантику: клиент
+ *                     запускает оба запроса независимо и сливает через RRF.
+ *
+ * scope = 'workspace' (Flow Board) | 'all' («Стол») — как у виджета «Требует внимания».
+ * workspace_id из тела не доверяем: членство проверяется по workers, чужой id → 403.
+ */
+
+import { NextRequest, NextResponse } from 'next/server';
+import { createServerClient } from '../../../../lib/supabase';
+import { authenticateRequest } from '../../../../lib/api-auth';
+
+const MAX_QUERY_CHARS = 200;
+const DEFAULT_LIMIT = 20;
+const SEMANTIC_TIMEOUT_MS = 15_000;
+
+function mapLexicalRow(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    workspace_id: String(row.workspace_id),
+    title: typeof row.title === 'string' ? row.title : '',
+    task_number: typeof row.task_number === 'number' ? row.task_number : null,
+    column: typeof row.column_name === 'string' ? row.column_name : null,
+    priority: typeof row.priority === 'string' ? row.priority : null,
+    channel: typeof row.channel === 'string' ? row.channel : 'trgm',
+  };
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    const body = await req.json();
+    const initData = body.init_data as string | undefined;
+    const scope = body.scope as string | undefined;
+    const mode = body.mode as string | undefined;
+    const requestedWorkspaceId = body.workspace_id as string | undefined;
+    const query = typeof body.query === 'string' ? body.query.trim() : '';
+    const limit = typeof body.limit === 'number' ? body.limit : DEFAULT_LIMIT;
+
+    const auth = await authenticateRequest(initData);
+    if (!auth.authenticated) {
+      return NextResponse.json(
+        { error: auth.error || 'Не авторизован' },
+        { status: auth.status || 401 },
+      );
+    }
+    if (scope !== 'workspace' && scope !== 'all') {
+      return NextResponse.json({ error: 'invalid_scope' }, { status: 400 });
+    }
+    if (mode !== 'lexical' && mode !== 'semantic') {
+      return NextResponse.json({ error: 'invalid_mode' }, { status: 400 });
+    }
+    if (!query) {
+      return NextResponse.json({ error: 'empty_query' }, { status: 400 });
+    }
+    if (query.length > MAX_QUERY_CHARS) {
+      return NextResponse.json({ error: 'query_too_long' }, { status: 400 });
+    }
+
+    const supabase = createServerClient();
+    const anySupabase = supabase as any;
+    const profileId = auth.profileId!;
+
+    const { data: userWorkers, error: userWorkersError } = await supabase
+      .from('workers')
+      .select('workspace_id')
+      .eq('source_id', profileId)
+      .eq('is_active', true);
+    if (userWorkersError) {
+      console.error('search: workers query error', userWorkersError);
+      return NextResponse.json({ error: 'database_error' }, { status: 500 });
+    }
+
+    const memberWorkspaceIds = (userWorkers || [])
+      .map((w: { workspace_id: string | null }) => w.workspace_id)
+      .filter((id: string | null | undefined): id is string => Boolean(id));
+
+    let workspaceIds = memberWorkspaceIds;
+    if (scope === 'workspace') {
+      if (!requestedWorkspaceId) {
+        return NextResponse.json({ error: 'workspace_id_required' }, { status: 400 });
+      }
+      if (!memberWorkspaceIds.includes(requestedWorkspaceId)) {
+        return NextResponse.json({ error: 'not_a_member' }, { status: 403 });
+      }
+      workspaceIds = [requestedWorkspaceId];
+    }
+
+    if (workspaceIds.length === 0) {
+      return NextResponse.json({ success: true, data: { items: [] } });
+    }
+
+    if (mode === 'lexical') {
+      const { data, error } = await anySupabase.rpc('search_tasks_lexical', {
+        p_workspace_ids: workspaceIds,
+        p_query: query,
+        p_limit: limit,
+      });
+      if (error) {
+        console.error('search: lexical rpc error', error);
+        return NextResponse.json({ error: 'database_error' }, { status: 500 });
+      }
+      return NextResponse.json({
+        success: true,
+        data: { items: (data || []).map(mapLexicalRow) },
+      });
+    }
+
+    // --- Смысловой канал: эмбеддинг считает Edge (A-01), ключ там же ---------
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !serviceRoleKey) {
+      return NextResponse.json({ success: true, data: { items: [], reason: 'no_config' } });
+    }
+
+    try {
+      const res = await fetch(`${url}/functions/v1/task-search`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${serviceRoleKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ query, workspace_ids: workspaceIds, limit }),
+        signal: AbortSignal.timeout(SEMANTIC_TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        // Лексика уже показана — смысл деградирует в пустой список, а не в 500.
+        return NextResponse.json({
+          success: true,
+          data: { items: [], reason: `edge_${res.status}` },
+        });
+      }
+      const payload = (await res.json()) as { items?: unknown; reason?: string };
+      return NextResponse.json({
+        success: true,
+        data: {
+          items: Array.isArray(payload.items) ? payload.items : [],
+          reason: payload.reason ?? null,
+        },
+      });
+    } catch (edgeError) {
+      console.error('search: task-search edge error', edgeError);
+      return NextResponse.json({ success: true, data: { items: [], reason: 'edge_error' } });
+    }
+  } catch (err) {
+    console.error('search: unexpected error', err);
+    return NextResponse.json({ error: 'internal_error' }, { status: 500 });
+  }
+}

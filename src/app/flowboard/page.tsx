@@ -2,12 +2,13 @@
 
 import React, { Suspense, useEffect, useMemo, useCallback, useState, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
-import { FlowBoard, OnboardingModal, InviteModal, ColumnTasksSheet, TaskViewEdit, WorkerSheet, SwipeDebugPanel, ResultStepSheet, AgentConnectorSheet, AgentSheet, OperatorQueueSheet, RiskPulseSheet, type RiskPulseSignal } from '@/components/flowboard';
+import { FlowBoard, OnboardingModal, InviteModal, ColumnTasksSheet, TaskViewEdit, WorkerSheet, SwipeDebugPanel, ResultStepSheet, AgentConnectorSheet, AgentSheet } from '@/components/flowboard';
+import { AttentionQueueSheet, AttentionWidget } from '@/components/attention';
+import { TaskSearch } from '@/components/search';
 import { StreamView } from '@/components/stream';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
 import type {
   SprintInfo,
-  SignalData,
   TaskStatusData,
   WorkerCardData,
   AgentCardData,
@@ -95,8 +96,9 @@ function FlowBoardPageContent() {
     }
   }, [isStreamView, router]);
   const [showInviteModal, setShowInviteModal] = useState(false);
-  const [showEscalationQueue, setShowEscalationQueue] = useState(false);
-  const [riskPulseSignal, setRiskPulseSignal] = useState<RiskPulseSignal | null>(null);
+  const [showAttentionQueue, setShowAttentionQueue] = useState(false);
+  // ONIT-105: на время поиска колонки статусов скрываются, виджет внимания остаётся.
+  const [searchActive, setSearchActive] = useState(false);
   // Stage 15: «Добавить агента» открывает форму коннектора (endpoint + key),
   // а не страницу MCP-ключей — см. AgentConnectorSheet.
   const [showAgentSheet, setShowAgentSheet] = useState(false);
@@ -205,18 +207,6 @@ function FlowBoardPageContent() {
 
   const sprintEnabled = metrics?.sprintEnabled ?? false;
   const sprint = useMemo<SprintInfo | undefined>(() => metrics?.sprint ?? undefined, [metrics]);
-
-  const signals = useMemo<SignalData[]>(() => {
-    if (!metrics) return [];
-    const risk = metrics.risk;
-    const baseSignals: SignalData[] = [
-      { id: 'processes', label: 'Процессы', count: risk.processes },
-      { id: 'escalations', label: 'Эскалации', count: risk.escalations },
-    ];
-    return metrics.evaluation.cognitiveWeightEnabled
-      ? [{ id: 'people', label: 'Люди', count: risk.people }, ...baseSignals]
-      : baseSignals;
-  }, [metrics]);
 
   const taskStatuses = useMemo<TaskStatusData[]>(() => {
     if (!metrics) return [];
@@ -505,27 +495,6 @@ function FlowBoardPageContent() {
       console.error('Refresh metrics error:', err);
     }
   }, [loadBoardsData, state.activeWorkspaceId, state.metrics.lastUpdated]);
-
-  const handleEscalationRetried = useCallback((taskId: string, version: number, updatedAt: string) => {
-    const task = tasks.find((item) => item.id === taskId);
-    if (task) {
-      dispatch({
-        type: 'PATCH_TASK',
-        payload: {
-          ...task,
-          needs_human: false,
-          escalation_reason: null,
-          version,
-          updated_at: updatedAt,
-        },
-      });
-    }
-    setSelectedTask((current) => current?.id === taskId
-      ? { ...current, needs_human: false, escalation_reason: null, version, updated_at: updatedAt }
-      : current);
-    invalidateBoardCounts();
-    void refreshMetrics({ force: true });
-  }, [dispatch, invalidateBoardCounts, refreshMetrics, tasks]);
 
   // Callback for after invite/boarding — forces a full metrics refresh so new colleagues appear
   const handleBoardCreate = useCallback(async () => {
@@ -824,7 +793,28 @@ function FlowBoardPageContent() {
           currentDate={currentDate.charAt(0).toUpperCase() + currentDate.slice(1)}
           sprintEnabled={sprintEnabled}
           sprint={sprint}
-          signals={signals}
+          attentionSlot={
+            <AttentionWidget
+              scope="workspace"
+              workspaceId={state.activeWorkspaceId ?? undefined}
+              onOpen={() => setShowAttentionQueue(true)}
+            />
+          }
+          searchSlot={
+            <TaskSearch
+              scope="workspace"
+              workspaceId={state.activeWorkspaceId ?? undefined}
+              onActiveChange={setSearchActive}
+              onOpenTask={(hit) => {
+                void openTask({
+                  taskId: hit.id,
+                  workspaceId: hit.workspace_id,
+                  source: 'search',
+                });
+              }}
+            />
+          }
+          searchActive={searchActive}
           taskStatuses={taskStatuses}
           workers={workers}
           evaluation={metrics?.evaluation ?? {
@@ -843,51 +833,30 @@ function FlowBoardPageContent() {
           initData={tgInitData}
           workspaceId={state.activeWorkspaceId ?? undefined}
           onColumnClick={handleColumnClick}
-          onSignalClick={(signalId) => {
-            if (signalId === 'escalations') setShowEscalationQueue(true);
-            if (signalId === 'people' || signalId === 'processes') setRiskPulseSignal(signalId);
-          }}
           onWorkerClick={handleWorkerClick}
           onAgentClick={setSelectedAgent}
           onToggleView={toggleView}
         />
       )}
 
-      <RiskPulseSheet
-        open={riskPulseSignal !== null}
-        onClose={() => setRiskPulseSignal(null)}
-        signal={riskPulseSignal}
-        metrics={metrics ?? null}
-        onOpenWorker={(workerId) => {
-          const worker = workers.find((item) => item.id === workerId);
-          if (worker) {
-            setRiskPulseSignal(null);
-            setSelectedWorker(worker);
-          }
+      <AttentionQueueSheet
+        open={showAttentionQueue}
+        onClose={() => setShowAttentionQueue(false)}
+        scope="workspace"
+        workspaceId={state.activeWorkspaceId ?? undefined}
+        onOpenTask={(item) => {
+          if (!item.task_id) return;
+          void openTask({
+            taskId: item.task_id,
+            workspaceId: item.workspace_id,
+            source: 'attention_queue',
+          });
         }}
-        onOpenTask={(taskId, workspaceId) => {
-          setRiskPulseSignal(null);
-          void openTask({ taskId, workspaceId, source: 'risk_pulse' });
+        onTaskChanged={() => {
+          invalidateBoardCounts();
+          void refreshMetrics({ force: true });
         }}
-        workspaceNames={Object.fromEntries(state.workspaces.items.map((ws) => [ws.id, ws.name]))}
       />
-
-      {state.activeWorkspaceId && (
-        <OperatorQueueSheet
-          open={showEscalationQueue}
-          onClose={() => setShowEscalationQueue(false)}
-          workspaceId={state.activeWorkspaceId}
-           onOpenTask={(item) => {
-             void openTask({
-               taskId: item.id,
-               workspaceId: item.workspace_id,
-               source: 'operator_queue',
-             });
-           }}
-
-          onRetried={handleEscalationRetried}
-        />
-      )}
 
       {/* Invite modal for adding colleagues */}
       <InviteModal

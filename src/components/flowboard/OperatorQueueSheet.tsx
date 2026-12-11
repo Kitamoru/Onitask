@@ -4,8 +4,14 @@ import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Loader2 } from 'lucide-react';
 import { BottomSheet } from '@/components/ui/BottomSheet';
-import { Button, Card, SectionHeader } from '@/components/ui/desk-ui';
-import { getAllEscalations, getEscalations, retryEscalation } from '@/lib/api/escalations';
+import { Button, Card, SectionHeader, TextArea } from '@/components/ui/desk-ui';
+import {
+  getAllEscalations,
+  getEscalations,
+  getHandoffTargets,
+  handoffEscalation,
+  retryEscalation,
+} from '@/lib/api/escalations';
 import { formatEscalationAge } from '@/lib/escalations';
 import type { EscalationQueueItem } from '@/types/escalations';
 
@@ -16,12 +22,19 @@ export interface OperatorQueueSheetProps {
   scope?: 'workspace' | 'all';
   onOpenTask: (item: EscalationQueueItem) => void;
   onRetried: (taskId: string, version: number, updatedAt: string) => void;
+  /** ONIT-84: задача передана человеку — вызывающий обновляет исполнителя. */
+  onHandedOff?: (taskId: string, assignedTo: string, version: number, updatedAt: string) => void;
 }
 
-export function OperatorQueueSheet({ open, onClose, workspaceId, scope = 'workspace', onOpenTask, onRetried }: OperatorQueueSheetProps) {
+const MAX_ANSWER_LENGTH = 2000;
+
+export function OperatorQueueSheet({ open, onClose, workspaceId, scope = 'workspace', onOpenTask, onRetried, onHandedOff }: OperatorQueueSheetProps) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ['escalations', scope, workspaceId ?? 'all'] as const, [scope, workspaceId]);
   const [retryItem, setRetryItem] = useState<EscalationQueueItem | null>(null);
+  const [answerItem, setAnswerItem] = useState<EscalationQueueItem | null>(null);
+  const [answerText, setAnswerText] = useState('');
+  const [handoffItem, setHandoffItem] = useState<EscalationQueueItem | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const query = useQuery({
     queryKey,
@@ -33,7 +46,9 @@ export function OperatorQueueSheet({ open, onClose, workspaceId, scope = 'worksp
     staleTime: 15_000,
   });
   const retryMutation = useMutation({
-    mutationFn: retryEscalation,
+    // Обёртка обязательна: react-query передаёт вторым аргументом контекст,
+    // а retryEscalation вторым аргументом принимает ответ агента.
+    mutationFn: (taskId: string) => retryEscalation(taskId),
     onSuccess: (result) => {
       onRetried(result.task_id, result.version, result.updated_at);
       setRetryItem(null);
@@ -45,6 +60,43 @@ export function OperatorQueueSheet({ open, onClose, workspaceId, scope = 'worksp
       void queryClient.invalidateQueries({ queryKey });
     },
   });
+  // ONIT-84: ответ агенту — тот же атомарный RPC, но с текстом ответа.
+  const answerMutation = useMutation({
+    mutationFn: ({ taskId, answer }: { taskId: string; answer: string }) =>
+      retryEscalation(taskId, answer),
+    onSuccess: (result) => {
+      onRetried(result.task_id, result.version, result.updated_at);
+      setAnswerItem(null);
+      setAnswerText('');
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey });
+    },
+    onError: (error) => {
+      setActionError(error instanceof Error ? error.message : 'Не удалось отправить ответ');
+      void queryClient.invalidateQueries({ queryKey });
+    },
+  });
+  const handoffMutation = useMutation({
+    mutationFn: ({ taskId, targetWorkerId }: { taskId: string; targetWorkerId: string }) =>
+      handoffEscalation(taskId, targetWorkerId),
+    onSuccess: (result) => {
+      onRetried(result.task_id, result.version, result.updated_at);
+      onHandedOff?.(result.task_id, result.assigned_to, result.version, result.updated_at);
+      setHandoffItem(null);
+      setActionError(null);
+      void queryClient.invalidateQueries({ queryKey });
+    },
+    onError: (error) => {
+      setActionError(error instanceof Error ? error.message : 'Не удалось передать задачу');
+      void queryClient.invalidateQueries({ queryKey });
+    },
+  });
+  const targetsQuery = useQuery({
+    queryKey: ['handoff-targets', handoffItem?.workspace_id ?? null],
+    queryFn: () => getHandoffTargets(handoffItem!.workspace_id),
+    enabled: Boolean(handoffItem),
+    staleTime: 30_000,
+  });
   const items = query.data?.items ?? [];
   const isRetrying = (taskId: string) => retryMutation.isPending && retryMutation.variables === taskId;
 
@@ -54,6 +106,22 @@ export function OperatorQueueSheet({ open, onClose, workspaceId, scope = 'worksp
   };
   const confirmRetry = () => {
     if (retryItem?.can_retry) retryMutation.mutate(retryItem.id);
+  };
+  const submitAnswer = () => {
+    const answer = answerText.trim();
+    if (!answerItem || answer.length === 0 || answerMutation.isPending) return;
+    answerMutation.mutate({ taskId: answerItem.id, answer });
+  };
+  const closeAnswer = () => {
+    if (answerMutation.isPending) return;
+    setAnswerItem(null);
+    setAnswerText('');
+    setActionError(null);
+  };
+  const closeHandoff = () => {
+    if (handoffMutation.isPending) return;
+    setHandoffItem(null);
+    setActionError(null);
   };
 
   return (
@@ -107,6 +175,20 @@ export function OperatorQueueSheet({ open, onClose, workspaceId, scope = 'worksp
                 <Button variant="solid" disabled={!item.can_retry || retryMutation.isPending} onClick={() => { setActionError(null); setRetryItem(item); }}>
                   {isRetrying(item.id) && <Loader2 className="h-4 w-4 animate-spin" />}Попробовать снова
                 </Button>
+                <Button
+                  variant="outline"
+                  disabled={!item.can_retry || answerMutation.isPending}
+                  onClick={() => { setActionError(null); setAnswerText(''); setAnswerItem(item); }}
+                >
+                  Ответить агенту
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={item.column === 'done' || handoffMutation.isPending}
+                  onClick={() => { setActionError(null); setHandoffItem(item); }}
+                >
+                  Передать человеку
+                </Button>
                 <Button variant="outline" onClick={() => handleOpenTask(item)}>Открыть задачу</Button>
               </article>
             </Card>
@@ -144,6 +226,84 @@ export function OperatorQueueSheet({ open, onClose, workspaceId, scope = 'worksp
             disabled={retryMutation.isPending}
             onClick={() => setRetryItem(null)}
           >
+            Отмена
+          </Button>
+        </div>
+      </BottomSheet>
+      <BottomSheet open={Boolean(answerItem)} onClose={closeAnswer} stacked>
+        <div className="flex flex-col gap-4 px-4 pb-6">
+          <div className="flex flex-col gap-2">
+            <h3 className="text-[17px] font-semibold text-text">Ответить агенту</h3>
+            <p className="text-sm leading-5 text-text-muted">
+              Ответ уйдёт комментарием в задачу и попадёт агенту в контекст следующей попытки.
+            </p>
+          </div>
+          <TextArea
+            value={answerText}
+            onChange={setAnswerText}
+            placeholder="Что нужно знать агенту…"
+            maxLength={MAX_ANSWER_LENGTH}
+            disabled={answerMutation.isPending}
+            aria-label="Ответ агенту"
+          />
+          {actionError && (
+            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">{actionError}</p>
+          )}
+          <Button
+            variant="solid"
+            disabled={answerMutation.isPending || answerText.trim().length === 0}
+            onClick={submitAnswer}
+          >
+            {answerMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}Отправить ответ
+          </Button>
+          <Button variant="outline" disabled={answerMutation.isPending} onClick={closeAnswer}>
+            Отмена
+          </Button>
+        </div>
+      </BottomSheet>
+      <BottomSheet open={Boolean(handoffItem)} onClose={closeHandoff} stacked>
+        <div className="flex flex-col gap-4 px-4 pb-6">
+          <div className="flex flex-col gap-2">
+            <h3 className="text-[17px] font-semibold text-text">Передать человеку?</h3>
+            <p className="text-sm leading-5 text-text-muted">
+              Агент не смог выполнить задачу. Выберите исполнителя: задача уйдёт ему без агента,
+              история и файлы сохранятся.
+            </p>
+          </div>
+          {targetsQuery.isLoading && (
+            <div className="flex items-center gap-2 py-6 text-sm text-text-muted" role="status">
+              <Loader2 className="h-4 w-4 animate-spin" />Загружаем участников
+            </div>
+          )}
+          {targetsQuery.isError && (
+            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">
+              Не удалось загрузить участников
+            </p>
+          )}
+          {targetsQuery.isSuccess && targetsQuery.data.length === 0 && (
+            <p className="text-sm text-text-muted">В доске нет активных людей</p>
+          )}
+          {(targetsQuery.data ?? []).map((target) => (
+            <Button
+              key={target.id}
+              variant="outline"
+              disabled={handoffMutation.isPending}
+              onClick={() => {
+                if (handoffItem) {
+                  handoffMutation.mutate({ taskId: handoffItem.id, targetWorkerId: target.id });
+                }
+              }}
+            >
+              {handoffMutation.isPending && handoffMutation.variables?.targetWorkerId === target.id && (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              )}
+              {target.display_name || 'Без имени'}
+            </Button>
+          ))}
+          {actionError && (
+            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">{actionError}</p>
+          )}
+          <Button variant="outline" disabled={handoffMutation.isPending} onClick={closeHandoff}>
             Отмена
           </Button>
         </div>

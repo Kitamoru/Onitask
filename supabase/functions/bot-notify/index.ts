@@ -128,6 +128,8 @@ async function processJob(job: {
       await processTaskReviewNotification(job);
     } else if (alertType === 'deadline_approaching') {
       await processDeadlineNotification(job);
+    } else if (alertType === 'agent_waits_pickup') {
+      await processAgentWaitsPickupNotification(job);
     } else if (
       alertType === 'task_assignment' ||
       alertType === 'member_added'
@@ -272,6 +274,50 @@ async function processDeadlineNotification(job: {
       taskCard.replyMarkup
     );
     // FILE-02: reply-маппинг message_id → task_id
+    if (messageId) {
+      await rememberBotTaskMessage({
+        taskId: job.payload.task_id as string,
+        workspaceId: job.workspace_id,
+        chatId: telegramId,
+        messageId,
+      });
+    }
+  }
+}
+
+// ============================================================================
+// agent_waits_pickup — DM постановщику (ONIT-92).
+// Задача назначена на агента без активного коннектора: никто её не заберёт,
+// пока агент сам не придёт за ней. Эмиттер — ветка «иначе» trg_agent_dispatch_push.
+// ============================================================================
+
+async function processAgentWaitsPickupNotification(job: {
+  id: string;
+  workspace_id: string;
+  payload: Record<string, unknown>;
+}): Promise<void> {
+  const recipients = await resolveTaskRecipients(job, {
+    preferReviewer: false,
+    preferCreator: true,
+  });
+  if (!recipients.length) {
+    console.error(
+      `[bot-notify] Job ${job.id}: no recipient telegram_id for agent_waits_pickup (task_id=${job.payload.task_id ?? 'none'})`
+    );
+    return;
+  }
+
+  const card = await buildTaskCardData(job, {});
+  const taskCard = buildTaskNotifyCard(card, 'waiting_agent', {
+    agentName: job.payload.agent_name as string | undefined,
+  });
+
+  for (const telegramId of recipients) {
+    const messageId = await sendTelegramMessage(
+      telegramId,
+      taskCard.text,
+      taskCard.replyMarkup
+    );
     if (messageId) {
       await rememberBotTaskMessage({
         taskId: job.payload.task_id as string,

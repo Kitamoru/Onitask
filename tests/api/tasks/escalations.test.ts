@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { NextRequest } from 'next/server';
 import { GET } from '@/app/api/tasks/escalations/route';
 import { POST } from '@/app/api/tasks/[id]/escalations/retry/route';
+import { POST as HANDOFF_POST } from '@/app/api/tasks/[id]/escalations/handoff/route';
 import {
   authenticateRequest,
   extractInitData,
@@ -21,6 +22,10 @@ vi.mock('@core/supabase', () => ({ createServerClient: vi.fn() }));
 const task = { workspace_id: 'ws-1' };
 const params = { params: Promise.resolve({ id: 'task-1' }) };
 const request = () => ({ headers: { get: () => 'init-data' } }) as unknown as NextRequest;
+const requestWithBody = (body: unknown) => ({
+  headers: { get: () => 'init-data' },
+  json: async () => body,
+}) as unknown as NextRequest;
 const getRequest = (workspaceId: string) => ({
   headers: { get: () => 'init-data' },
   nextUrl: { searchParams: new Map([['workspace_id', workspaceId]]) },
@@ -186,9 +191,28 @@ describe('/api/tasks/escalations', () => {
     const res = await POST(request(), params);
     expect(res.status).toBe(200);
     expect(supabase.rpc).toHaveBeenCalledWith('operator_retry_escalation', {
-      p_workspace_id: 'ws-1', p_task_id: 'task-1', p_actor_worker_id: 'worker-1',
+      p_workspace_id: 'ws-1', p_task_id: 'task-1', p_actor_worker_id: 'worker-1', p_answer: null,
     });
     expect(await res.json()).toEqual(successResult());
+  });
+
+  it('POST passes the operator answer to the atomic RPC', async () => {
+    const supabase = makeRetrySupabase({ data: { ...successResult(), answer_saved: true }, error: null });
+    vi.mocked(createServerClient).mockReturnValue(supabase);
+    const res = await POST(requestWithBody({ answer: '  Используй эндпоинт /v2  ' }), params);
+    expect(res.status).toBe(200);
+    expect(supabase.rpc).toHaveBeenCalledWith('operator_retry_escalation', {
+      p_workspace_id: 'ws-1', p_task_id: 'task-1', p_actor_worker_id: 'worker-1',
+      p_answer: 'Используй эндпоинт /v2',
+    });
+  });
+
+  it('POST rejects an answer longer than the comment limit without calling the RPC', async () => {
+    const supabase = makeRetrySupabase({ data: successResult(), error: null });
+    vi.mocked(createServerClient).mockReturnValue(supabase);
+    const res = await POST(requestWithBody({ answer: 'я'.repeat(2001) }), params);
+    expect(res.status).toBe(400);
+    expect(supabase.rpc).not.toHaveBeenCalled();
   });
 
   it('POST maps domain errors to user-facing 409', async () => {
@@ -208,5 +232,74 @@ describe('/api/tasks/escalations', () => {
     const res = await POST(request(), params);
     expect(res.status).toBe(200);
     await expect(res.json()).resolves.toEqual(expect.objectContaining({ already_resolved: true }));
+  });
+});
+
+function handoffResult() {
+  return {
+    success: true,
+    task_id: 'task-1',
+    assigned_to: 'worker-2',
+    assigned_to_name: 'Марина',
+    needs_human: false,
+    escalation_reason: null,
+    version: 4,
+    updated_at: '2026-01-01T00:00:00Z',
+    dispatch_cancelled: 1,
+    already_resolved: false,
+  };
+}
+
+describe('/api/tasks/[id]/escalations/handoff', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(extractInitData).mockResolvedValue('init-data');
+    vi.mocked(authenticateRequest).mockResolvedValue({ authenticated: true, profileId: 'profile-1' });
+    vi.mocked(getActiveWorkerInWorkspace).mockResolvedValue({
+      id: 'worker-1', workspace_id: 'ws-1', source_id: 'profile-1', type: 'human', role: 'member',
+    });
+    vi.mocked(isWorkspaceMember).mockResolvedValue(true);
+  });
+
+  it('returns 401 without authentication', async () => {
+    vi.mocked(authenticateRequest).mockResolvedValue({ authenticated: false, error: 'missing_init_data', status: 401 });
+    expect((await HANDOFF_POST(requestWithBody({ target_worker_id: 'worker-2' }), params)).status).toBe(401);
+  });
+
+  it('returns 400 without a target worker and never calls the RPC', async () => {
+    const supabase = makeRetrySupabase({ data: handoffResult(), error: null });
+    vi.mocked(createServerClient).mockReturnValue(supabase);
+    const res = await HANDOFF_POST(requestWithBody({}), params);
+    expect(res.status).toBe(400);
+    expect(supabase.rpc).not.toHaveBeenCalled();
+  });
+
+  it('maps actor and target to the atomic RPC', async () => {
+    const supabase = makeRetrySupabase({ data: handoffResult(), error: null });
+    vi.mocked(createServerClient).mockReturnValue(supabase);
+    const res = await HANDOFF_POST(requestWithBody({ target_worker_id: 'worker-2' }), params);
+    expect(res.status).toBe(200);
+    expect(supabase.rpc).toHaveBeenCalledWith('operator_handoff_to_human', {
+      p_workspace_id: 'ws-1', p_task_id: 'task-1', p_actor_worker_id: 'worker-1', p_target_worker_id: 'worker-2',
+    });
+    expect(await res.json()).toEqual(handoffResult());
+  });
+
+  it('maps an open execution claim to 409', async () => {
+    vi.mocked(createServerClient).mockReturnValue(makeRetrySupabase({
+      data: { success: false, error: { code: 'task_already_claimed', message: 'open claim' } }, error: null,
+    }));
+    const res = await HANDOFF_POST(requestWithBody({ target_worker_id: 'worker-2' }), params);
+    expect(res.status).toBe(409);
+    await expect(res.json()).resolves.toEqual({ error: 'Сначала остановите выполнение задачи' });
+  });
+
+  it('maps an unknown target to 404', async () => {
+    vi.mocked(createServerClient).mockReturnValue(makeRetrySupabase({
+      data: { success: false, error: { code: 'target_not_found', message: 'no such human' } }, error: null,
+    }));
+    const res = await HANDOFF_POST(requestWithBody({ target_worker_id: 'worker-9' }), params);
+    expect(res.status).toBe(404);
+    await expect(res.json()).resolves.toEqual({ error: 'Участник не найден' });
   });
 });

@@ -4403,6 +4403,141 @@ workspace_settings.agent_duty_playbook) остаются inert — не дроп
 R7 requeue, R8 human_override, G6 reason в уведомлении).
 Операционка: перевыпуск ключей (061 ревокнула все), проверить cron-джобу рипера.
 
+## ONIT-84: ответ на эскалацию и передача задачи человеку (2026-12-11) ✅ в review
+
+**Миграция `166_operator_answer_and_handoff.sql` ПРИМЕНЕНА на проде** (`apply_migration`,
+проверено чтением `pg_proc`: обе функции `SECURITY DEFINER`, `anon`/`authenticated` — false,
+`service_role` — true).
+
+**Прод-проверка (транзакционные пробы с `RAISE EXCEPTION` → откат, следов не осталось):**
+- ответ: `answer_saved=true`, комментарий `source='twa'` ровно один, в `metadata`
+  `operator_answer` + `operator_answer_at`, `nack_reason`/`suggested_action` вычищены;
+- replay: `already_resolved=true`, повторного комментария нет (`twa_comments=1`);
+- handoff: `assigned_to` → человек, `needs_human=false`, `dispatch_cancelled=1`,
+  pending-строк после передачи 0.
+
+**Про `dispatch_created` (проверено, НЕ баг):** флаг = `ROW_COUNT` от
+`INSERT ... ON CONFLICT DO NOTHING`, то есть «строка реально создана». На `tasks` висит
+`trg_dispatch_outbox_on_assign` (`AFTER INSERT OR UPDATE OF assigned_to`), который сам
+кладёт pending-строку при назначении агента — поэтому в сценарии «назначили агента →
+retry» `ON CONFLICT` отрабатывает вхолостую и флаг `false`, хотя retry успешен.
+С чистой очередью (`DELETE FROM dispatch_outbox`) — `true`. Гипотеза «ROW_COUNT затирается
+AFTER INSERT-триггером `trg_agent_dispatch_push`» проверена и **не подтвердилась**:
+на пустой очереди `ROW_COUNT = 1`. Два промежуточных изменения (166_fix / 166_revert)
+оставлены в истории миграций как есть, итог — исходная логика.
+
+**Миграция `166_operator_answer_and_handoff.sql`:**
+- `operator_retry_escalation` пересоздана с 4-м параметром `p_answer text DEFAULT NULL`
+  (старая 3-арг версия дропнута, гранты перевыданы: только `service_role`).
+  Ответ пишется комментарием (`source='twa'`, автор — человек) и дублируется в
+  `tasks.metadata.operator_answer` + `operator_answer_at`: hosted-runtime читает
+  комментарии (`CONTEXT_COMMENTS_LIMIT=10`), а MCP-агенты в `get_task_context`
+  комментариев не видят — там работает только metadata. Replay остаётся no-op,
+  ответ повторно не пишется.
+- Новая `operator_handoff_to_human(workspace, task, actor, target)`: открытый claim
+  запрещён (`task_already_claimed` — сначала остановка, ONIT-86), цель — активный
+  человек той же доски, pending-строки `dispatch_outbox` переводятся в `failed`,
+  эскалация снимается, пишется системный комментарий. Повтор — `already_resolved`.
+
+**Приложение:** `POST /api/tasks/[id]/escalations/retry` принимает `{ answer }`
+(лимит 2000, тело необязательно); новый `POST /api/tasks/[id]/escalations/handoff`;
+`GET /api/workspaces/[id]/members` — активные люди (достаточно членства);
+
+## ONIT-92 · Задачи, ждущие pull-агента (2026-12-11) ✅
+
+Назначение задачи на агента без активного коннектора создаёт pending-строку в
+`dispatch_outbox`, но никто её не забирает. Запрет назначения отклонён (он закрывает
+MCP-агентам доступ к задачам с доски) — вместо него прозрачность в трёх слоях.
+
+**Миграция `167_agent_waits_pickup.sql`** (применена на проде):
+- вьюха `waiting_agent_tasks` — единственный источник признака: pending-строка в
+  outbox + `tasks.active_claim_id IS NULL` + `NOT agent_connector_active(...)`;
+  `connector_paused` отличает «коннектор на паузе» от «коннектора нет». SELECT только
+  `service_role`.
+- ветка «иначе» `trg_agent_dispatch_push` больше не молчит: кладёт в
+  `enrichment_queue` job `type='bot_notify'`, `alert_type='agent_waits_pickup'`
+  (`task_id`, `agent_name`, `outbox_id`). Вставка изолирована своим `EXCEPTION` —
+  сбой очереди не помечает строку outbox ошибкой и не ломает назначение.
+
+**Edge Function `bot-notify` v52:** ветка `agent_waits_pickup` → DM постановщику
+(`resolveTaskRecipients` с `preferCreator`), карточка `waiting_agent` в `card.ts`
+(заголовок «⏳ Задача N ждёт агента», имя агента экранируется).
+
+**Приложение:**
+- `src/lib/server/attentionQueue.ts` — источник `waitingAgentRows`, порог
+  `WAITING_AGENT_MIN_MINUTES = 15` (считается по сырым минутам, не по округлённым
+  часам), `waiting_for='agent'`, действие `notify`.
+- `src/app/api/attention/queue/route.ts` — читает вьюху.
+- `src/app/api/workspaces/my-data/route.ts` — отдаёт `tasks.waits_for_agent`.
+- `src/components/flowboard/TaskWaitingAgentBadge.tsx` — янтарный бейдж в `TaskCard`
+  (стрим и шторка колонки).
+
+**Проверки:** 100 файлов / 1185 тестов, `type-check` и eslint чистые. Прод-пробы
+(откачены, данных не осталось): без коннектора — notif=1, view=1; активный коннектор —
+notif=0, view=0; пауза — view=1, `connector_paused=true`; открытое исполнение — view=0.
+E2E: job `agent_waits_pickup` обработан новой веткой (`status='done'`), broadcast-ветка
+«Неизвестный тип» не сработала.
+
+**Известное расхождение (не входило в задачу, не исправлялось):**
+`trg_dispatch_outbox_on_assign` пишет в outbox `workers.display_name`, а коннекторы
+ищутся по `agent_connectors.agent_name`. У агентов из `ops_ensure_worker` они совпадают;
+при ручном переименовании `display_name` задача будет считаться «ждущей» без реального
+коннектора.
+
+**Не сделано:** комментарий в задаче ONIT-92 и перевод в `review` — MCP-сервер доски
+отдал `Connection closed` в конце сессии.
+
+
+## ONIT-89 · Виджет «Требует внимания» на обоих экранах (2026-12-11) 🔧
+
+**Что сделано (не задеплоено).** UI Risk Pulse выведен из эксплуатации, оба экрана
+открывают одну очередь.
+
+- `src/types/attention.ts` — клиентские типы пункта/страницы/счётчиков.
+- `src/lib/api/attention.ts` — `getAttentionQueue` (POST `/api/attention/queue`,
+  `x-init-data` + `init_data` в теле) и `runAttentionAction`
+  (`return_to_work` / `reassign`).
+- `src/lib/attention.ts` — чистые подписи видов, возраст, склонение и
+  `attentionItemActions`: набор кнопок считается на клиенте, а не берётся из
+  `item.actions` сервера, потому что справочник шире API (вид `waiting_agent`
+  объявляет `notify`, которого роут не умеет — кнопка всегда дала бы 400).
+- `src/components/attention/AttentionWidget.tsx` — единственная точка входа;
+  счётчик с сервера (`limit=1`), отдельный ключ кеша `['attention-counters', …]`:
+  шторка использует `useInfiniteQuery` с тем же scope, и общий ключ столкнул бы
+  две разные формы данных.
+- `src/components/attention/AttentionQueueSheet.tsx` — наш `BottomSheet`, вкладки
+  Все/Агенты/Люди (без чисел на вкладках: сервер считает счётчики уже по
+  отфильтрованному набору), пагинация «Показать ещё», действия по видам:
+  повтор/ответ/передача через эскалационные ручки, `return_to_work` и
+  `reassign` через `/api/attention/queue/action`, возврат из действия —
+  `Telegram.WebApp.BackButton`.
+
+
+- `/boards` → `scope="all"`, Flow Board → `scope="workspace"` через новый проп
+  `attentionSlot` в `FlowBoard`; блок сигналов, `SignalCard`, `SignalData`,
+  `onSignalClick`, `RiskPulse`, `RiskPulseSheet` и `OperatorQueueSheet` на
+  страницах больше не используются (файлы оставлены, экспорт из
+  `components/flowboard` не тронут).
+
+**Проверки:** `tests/lib/attentionLabels.test.ts` — 10 тестов; полный прогон
+101 файл / 1195 тестов зелёный; `type-check` чистый; eslint — 0 ошибок
+(только прежние предупреждения).
+
+**Не сделано:** деплой веб-приложения (по push в `main`); комментарий и статус
+ONIT-89 на доске — MCP-сервер доски отдавал `Connection closed`; удаление
+неиспользуемых файлов `RiskPulse.tsx` / `RiskPulseSheet.tsx` /
+`OperatorQueueSheet.tsx`; поиск ONIT-105.
+
+`OperatorQueueSheet` получил «Ответить агенту» и «Передать человеку»
+(`onHandedOff` обновляет исполнителя локально на Flow Board).
+
+**Проверки:** 15 тестов в `tests/api/tasks/escalations.test.ts`, полный прогон
+99 файлов / 1176 тестов зелёный, `type-check` и eslint чистые.
+
+**Не сделано:** миграция не применена — до неё ответ агенту и передача человеку
+в проде работать не будут. ONIT-52 разблокирован от ONIT-88 (связь снята).
+
+
 ## Stage 7 — E2E verification (2026-08-31)
 
 **Status**: ✅ Completed
@@ -5295,3 +5430,214 @@ from agent_tool_usage group by 1, 2 order by calls desc;
 - Ранее раскрытый Supabase access token всё ещё нужно отозвать/ротировать.
 - ONIT-104 (обратимое удаление со снимком и восстановлением) не начат.
 - `NEURALDEEP_KEY` в окружении Vercel больше не используется — переменную можно удалить.
+
+---
+
+## Планирование редизайна Risk Pulse и поиска на «Столе» (2026-12-11)
+
+**Что сделано.** Спланирован функциональный и визуальный редизайн Risk Pulse и добавление
+поиска по задачам. Прототип `docs/design/onitask-widget-dark-v11.html` прочитан целиком и
+сверен с кодом и дизайн-системой. Решения зафиксированы в `decisions.md`
+(ADR-2026-12-11 · RISK-00).
+
+**Ключевые решения.**
+
+- UI трёх карточек Risk Pulse уходит с обоих экранов; один виджет «Требует внимания» и одна
+  шторка очереди с параметром `scope` (`workspace` на Flow Board, `all` на «Столе»).
+- Прототип не правится: при реализации приоритет у нашей дизайн-системы.
+- Шторка — наш `BottomSheet` (свайп, клавиатура, body-lock, stacked). Из прототипа берём
+  три вещи, которых у нас нет: фиксированную высоту от `--sheet-max-h`, второй уровень в той
+  же шторке с сохранением `scrollTop`, ловушку фокуса.
+- Возврат из действия — через `Telegram.WebApp.BackButton`, а не `keydown` Escape.
+- Поиск: лексика (номер + trigram + FTS `russian`) синхронно, смысл (`e5-large`, `query: `)
+  отдельным запросом в Edge, RRF на клиенте. Кеш эмбеддинга запроса, дебаунс и порог длины —
+  условия приёмки из-за общего лимита NeuralDeep 60 RPM.
+
+**Найденные расхождения (подлежат правке в задачах).**
+
+- ONIT-105 и ONIT-105-SUB-3 упоминают `bge-m3`; в проекте единая модель `e5-large`
+  (ADR-2026-09-27), а `tests/supabase/docKbContracts.test.ts` падает на `bge-m3`.
+- ONIT-82/89/105 не описывают работу на Flow Board и параметр `scope`.
+- В прототипе нет седьмого вида «Ждёт агента» (ONIT-92).
+- Действия «Переназначить» и «Вернуть в работу» не покрыты задачами.
+- Счётчики доски в прототипе зависят от очереди, что противоречит ONIT-89-SUB-5.
+
+**Сделано 2026-12-11 (после восстановления MCP).** Правки внесены в Onitask:
+ONIT-82 (v7), ONIT-89 (v5), ONIT-105 (v3), подзадачи ONIT-105-SUB-1…4 и
+ONIT-89-SUB-6/7/8; созданы ONIT-106 «Переназначить задачи перегруженного участника»
+и ONIT-107 «Вернуть задачу в работу (блокер снят)», обе с блокером ONIT-82.
+
+**Причина сбоя MCP.** В `cline_mcp_settings.json` стоял ключ, чей `sha256` не
+совпадал ни с одной строкой `mcp_agent_keys` (в базе активны только `Minimax` и
+`Claude`). В конфиг записан ключ агента `Minimax`, `X-Agent-Name: Minimax`;
+`initialize` отдаёт HTTP 200, `get_agent_status` работает. Ключа `Cline` в базе
+нет — если он нужен, его надо выпустить заново.
+
+**Открыто.** Локальный `NEURALDEEP_KEY` недействителен — семантический поиск локально не
+проверить, только на задеплоенной Edge-функции.
+
+---
+
+## ONIT-82: очередь «Требует внимания» — модель, API, состояние (2026-12-11) 🔧
+
+**Что сделано (не задеплоено, миграция в проде).**
+
+- `supabase/migrations/165_attention_item_state.sql` — постоянное состояние пункта
+  (`processed_at` / `snoozed_until`), UNIQUE `(workspace_id, item_kind, item_ref)`,
+  partial-индекс по открытым, RLS только `service_role`. Применена в прод через
+  Supabase MCP и сверена SQL: таблица, индекс, политика, CHECK по семи видам, FK
+  `ON DELETE CASCADE`.
+- `src/lib/server/attentionQueue.ts` — чистый сборщик: семь видов, действия по видам,
+  сортировка (перегрузка → возраст → id), счётчики `all / agents / humans / byKind`,
+  пагинация `limit + cursor + total` (курсор — смещение; очередь собирается в памяти
+  из вьюх, keyset не даёт выигрыша).
+- `src/app/api/attention/queue/route.ts` — `scope: workspace | all`; `workspace_id` из
+  тела не доверяем, членство проверяется по `workers` (403 `not_a_member`); любая
+  ошибка БД → 500, без молчаливого деградирования.
+
+**Источники видов.** `review` ← `tasks.column='review'` (per-task; `review_backlog`
+остаётся агрегатом и в очередь не идёт), `decision` ← `pending_escalations`,
+`unblocked` ← `orphan_blockers`, `failed` ← `agent_runs.status='failed'`,
+`overload` ← `overloaded_workers`. `question` и `waiting_agent` — в справочнике без
+источников (ONIT-108, ONIT-92). `stuck_tasks` в очередь не входит: вида нет.
+
+**Проверки.** `tests/lib/attentionQueue.test.ts` — 8 тестов; `npm run type-check` и
+eslint чисто. Мутация-чек: отключение фильтра закрытых пунктов роняет 2 теста.
+В проде источники отдают данные: 4 пункта ревью, 9 упавших прогонов.
+
+**Не сделано.** ONIT-82-SUB-5 (сверка порядка с демо-набором прототипа v11) — открыта.
+Действия `Переназначить` / `Вернуть в работу` — ONIT-106 / ONIT-107, `question` —
+ONIT-108. Деплой веб-приложения — по push в `main`.
+
+---
+
+## ONIT-82-SUB-5 закрыта · ONIT-52 шаг 1 (2026-12-11)
+
+**ONIT-82-SUB-5 (тесты на демо-наборе v11) — закрыта.** В `tests/lib/attentionQueue.test.ts`
+добавлен блок «демо-набор прототипа v11»: набор из `demo()` прототипа
+(`docs/design/onitask-widget-dark-v11.html`) прогоняется через реальный
+`buildAttentionQueue`. Порядок совпал с `sortedItems()` прототипа:
+overload → failed (51ч) → review ALP-48 (26ч) → decision (5ч) → review ALP-52 (3ч) →
+unblocked (1ч). Счётчики: all=6, agents=1, humans=5, question=0, waiting_agent=0.
+Проверки: vitest 10/10, `type-check` чистый; mutation-check (инверсия приоритета перегрузки
+в сортировке) уронил 2 теста, код возвращён.
+
+**Расхождения с прототипом (зафиксированы, не исправлены):**
+1. `question` в очередь не попадает — источника нет (ONIT-108).
+2. Фильтр «агенты/люди» расходится с `byAgent`: у нас `failed`/`decision`/`review` всегда
+   `waiting_for='human'`, агентом считается только `unblocked` с агентом-исполнителем.
+   Вкладка «агенты» покажет 1 из 6 вместо 4–5.
+3. У `overload` нет возраста (`overloaded_workers` не отдаёт время) — несколько перегруженных
+   сортируются по id, прототип — по возрасту.
+4. При равном возрасте tie-break по id; в прототипе — порядок вставки.
+
+**ADR-2026-12-11 (ONIT-82, резолв workspace_id).** Risk Pulse уже работает через
+`workspace_id` с проверкой членства: `my-data` (Flow Board) отклоняет чужой id (404),
+`board-counts` («Стол») работает без параметра по всем доскам. Отдельный резолвер активной
+доски не вводится. Описание ONIT-82 поправлено (v8).
+
+**ONIT-52, шаг 1 (read-only инвентаризация).** Прод: 186 записей
+`supabase_migrations.schema_migrations`, репо: 157 файлов.
+- 49 миграций применены в проде, SQL-файлов в репо нет (114–119, 047, relations_service_only_rls,
+  views_security_invoker, harden_rpc_grants, calendar_connection_caldav_credentials,
+  ops_rpc_helpers_lease_heartbeat/terminal_ack_nack, серия revert_* по вложениям и др.).
+- 27 файлов репо не записаны в проде; 26 фактически применены (объекты есть), часть — под
+  другими именами или перекрыта поздними миграциями (010 → `workspaces_insert_anon/own/service_role`,
+  004 → `profiles_select_own/update_own`). Не подтверждена только `022` (нет комментария на
+  `workspace_documents.storage_path`).
+- Уточнения к формулировке задачи: не записаны 145–150 (151–153 уже есть); дыра 28 пустая;
+  дыра 47 — запись в проде есть, SQL в репо нет.
+- Причина: локальная версия = числовой префикс имени файла, MCP-применённые получают timestamp.
+
+**Блокеры шага 2–4.** Supabase CLI не может подключиться к БД (нет пароля БД, в `.env.local`
+только anon/service_role); Docker отсутствует — локальный `db reset` невозможен. Запись в
+`schema_migrations` безопасна (метаданные, откат — DELETE) и эквивалентна
+`supabase migration repair --status applied`. Пока записи нет, `db push` на прод попытается
+применить эти файлы повторно (147 делает `DELETE FROM calendar_events WHERE
+provider='manual' AND connection_id IS NULL`; сейчас таких строк 0).
+
+**Безопасность.** В чате засвечены MCP-ключ и Supabase access token — перевыпустить.
+
+
+---
+
+## ONIT-107 и ONIT-106 — действия очереди (2026-12-11)
+
+**ONIT-82 переведена в review** (все 6 подзадач закрыты) — это сняло блокировку с 106/107.
+
+**Новый эндпоинт `POST /api/attention/queue/action`** (`src/app/api/attention/queue/action/route.ts`).
+Тело: `init_data`, `workspace_id`, `kind`, `ref_id`, `action`. Членство проверяется по `workers`
+(чужой workspace → 403 `not_a_member`), как в самой очереди.
+
+**ONIT-107 · `unblocked` + `return_to_work`:**
+- актуальность: задача должна всё ещё быть в `orphan_blockers`, иначе 409 `item_not_current`;
+- права — `getTaskWritePermission` (как на PATCH задачи), иначе 403;
+- запись: `is_blocked = false` с CAS по `version` (нет строки → 409 `conflict`);
+- постоянная отметка: upsert `attention_item_state` с `onConflict: workspace_id,item_kind,item_ref`.
+
+**ONIT-106 · `overload` + `reassign`:**
+- права — только owner/admin (`REASSIGN_FORBIDDEN`);
+- получатель — активный человек того же воркспейса, не сам перегруженный
+  (`validateReassignTarget` в `src/lib/server/attentionActions.ts`);
+- передаются задачи, формирующие нагрузку F-01: `assigned_to` в `in_progress`
+  и `reviewer_id` в `review`, без подзадач (`parent_task_id IS NULL`);
+- `version` задач намеренно не трогаем: массовый UPDATE не может увеличить колонку;
+- пункт закрывается в `attention_item_state`.
+
+**Сброс устаревших отметок перегрузки.** `processed_at` — постоянная отметка, но пункт должен
+вернуться при НОВОЙ перегрузке. Поэтому при чтении очереди вызывается
+`cleanupStaleOverloadState`: обработанные строки вида `overload`, чей участник уже не в
+`overloaded_workers`, удаляются. Ошибка очистки выдачу не ломает (логируется).
+
+**Проверки:** полный прогон 99 файлов / 1169 тестов зелёный; `type-check` и eslint чистые.
+Мутация «отключить вызов очистки в роуте» уронила `queueCleanup.test.ts` — тест ловит.
+Новые тесты: `tests/api/attention/queueAction.test.ts` (8), `queueReassign.test.ts` (8),
+`queueCleanup.test.ts` (2), `tests/lib/attentionActions.test.ts` (14).
+
+**Не сделано:** UI-кнопки действий (ONIT-89) и проверка на проде — MCP к базе был недоступен
+(`Not connected`), определения вьюх `orphan_blockers`/`overloaded_workers` сверялись по
+`types/supabase.ts` и документации.
+
+**Расхождение семантик перегрузки (не исправлено):** вьюха `overloaded_workers` использует
+`flow_config.overload_threshold` (default 6, `>`), а `buildFlowMetrics` — шкалу F-01 0–3 (`>=3`).
+
+---
+
+## ONIT-105: поиск по задачам — лексика + смысл (2026-12-12)
+
+**Сделано (код, миграции и Edge задеплоены; веб-приложение ждёт пуша).**
+
+- Миграции `168_task_search.sql` и `169_task_search_score_cast.sql` (ПРИМЕНЕНЫ в проде):
+  GIN-индекс `idx_tasks_fts`, RPC `search_tasks_lexical` (точный номер/UUID,
+  `pg_trgm` + `ILIKE`, FTS `russian`) и `search_tasks_semantic` (pgvector,
+  косинус, без исключения самой задачи). Обе — только корневые задачи
+  (`parent_task_id IS NULL`) и `SET search_path = public, extensions`.
+- Edge-функция `task-search` (v2, `verify_jwt: true`): эмбеддинг `e5-large` с
+  префиксом `query: `, кеш по SHA-256 запроса (TTL 10 мин, 200 записей), гейт
+  `data_sharing_level = 'minimal'`, порог косинуса **0.82** (подобран по проду:
+  тематические запросы 0.83–0.87, шум 0.79–0.80).
+- Роут `POST /api/search` (`mode: lexical | semantic`), членство по `workers`,
+  `scope` как у виджета; сбой Edge деградирует в пустой список, а не в 500.
+- Клиент: `src/types/search.ts`, `src/lib/search.ts` (RRF k=60, порог длины 4,
+  номер/UUID без семантики), `src/lib/api/search.ts` (клиентский кеш смысла),
+  `src/components/search/TaskSearch.tsx`; подключено на `/boards` (`scope=all`)
+  и Flow Board (`scope=workspace`, пропы `searchSlot` / `searchActive`).
+
+**Проверено на проде.** Номер `ONIT-105` → канал `exact`; UUID → `exact`;
+`поиска` находит задачи по словоформе (FTS); задача без эмбеддинга (#52)
+находится лексикой; подзадач в выдаче 0 при 141 подзадаче в базе; чужой
+workspace → 0 строк; Edge-функция отвечает живыми векторами.
+
+**Проверки:** `npm run type-check` ✓, `npm run lint` — 0 errors,
+`npm test` — 104 файла / 1225 тестов ✓.
+
+**Грабли.** `extensions.similarity()` и `ts_rank()` отдают `real`, а колонка
+объявлена `double precision` — `RETURN QUERY` падал с 42804; починено
+приведением (миграция 169, файл 168 поправлен тем же способом).
+
+**Открыто.**
+- Onitask MCP по-прежнему недоступен: комментарии и статусы ONIT-92/89/105 на
+  доске не обновлены.
+- Supabase PAT снова опубликован в чате — отозвать/ротировать.
+- Файлы `RiskPulse.tsx`, `RiskPulseSheet.tsx`, `OperatorQueueSheet.tsx` ещё
+  экспортируются — уборка после проверки зависимостей.

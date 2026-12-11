@@ -218,9 +218,21 @@ export async function POST(req: NextRequest) {
       ((enrichmentResult.data ?? []) as Array<{ task_id: string; story_points: number | null }>)
         .map((row) => [row.task_id, row.story_points]),
     );
+    // ONIT-92: признак «задача ждёт pull-агента» приходит из вьюхи, а не из
+    // tasks: в самой таблице его нет, и он меняется без записи в задачу.
+    const { data: waitingAgentRows } = taskWorkspaceIds.length > 0
+      ? await anySupabase
+          .from('waiting_agent_tasks')
+          .select('task_id')
+          .in('workspace_id', taskWorkspaceIds)
+      : { data: [] as unknown[] };
+    const waitingAgentTaskIds = new Set(
+      ((waitingAgentRows ?? []) as Array<{ task_id: string }>).map((row) => row.task_id),
+    );
     const tasksWithStoryPoints: EnrichedTask[] = tasks.map((task) => ({
       ...task,
       story_points: enrichmentByTask.get(task.id) ?? null,
+      waits_for_agent: waitingAgentTaskIds.has(task.id),
     }));
 
     const relevantTasks = metricsWorkspaceId

@@ -384,6 +384,8 @@ export interface TaskEntity {
   is_inbox: boolean;
   /** Whether task is blocked */
   is_blocked: boolean;
+  /** ONIT-92: задача назначена на pull-агента, который её ещё не забрал */
+  waits_for_agent?: boolean;
   /** Whether task needs human intervention */
   needs_human: boolean;
   /** Escalation reason */

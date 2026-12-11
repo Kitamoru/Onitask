@@ -14,6 +14,54 @@ import { NextRequest, NextResponse } from 'next/server';
 import { authenticateRequest, extractInitData, getActiveWorkerInWorkspace } from '../../../../../../lib/api-auth';
 import { createServerClient } from '../../../../../../lib/supabase';
 
+/**
+ * GET /api/workspaces/[id]/members — активные люди доски.
+ *
+ * Нужен там, где выбирают исполнителя-человека вне карточки задачи
+ * (ONIT-84: «Передать человеку» в очереди эскалаций). Достаточно членства.
+ */
+export async function GET(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  try {
+    const auth = await authenticateRequest(await extractInitData(request));
+    if (!auth.authenticated) {
+      return NextResponse.json(
+        { error: auth.error || 'Не авторизован' },
+        { status: auth.status || 401 },
+      );
+    }
+
+    const { id: workspaceId } = await params;
+    const actorWorker = await getActiveWorkerInWorkspace(auth.profileId!, workspaceId);
+    if (!actorWorker) {
+      return NextResponse.json({ error: 'Доступ запрещён' }, { status: 403 });
+    }
+
+    const supabase = createServerClient();
+    const { data, error } = await supabase
+      .from('workers')
+      .select('id, display_name, role_title')
+      .eq('workspace_id', workspaceId)
+      .eq('type', 'human')
+      .eq('is_active', true)
+      .order('display_name', { ascending: true });
+    if (error) {
+      console.error('members: list error', error);
+      return NextResponse.json({ error: 'Не удалось загрузить участников' }, { status: 500 });
+    }
+
+    return NextResponse.json({ workers: data ?? [] });
+  } catch (err) {
+    console.error('members: unexpected error', err);
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Unknown error' },
+      { status: 500 },
+    );
+  }
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> },

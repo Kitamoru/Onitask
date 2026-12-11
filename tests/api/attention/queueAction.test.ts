@@ -1,0 +1,221 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import type { NextRequest } from 'next/server';
+
+const mockAuthenticateRequest = vi.hoisted(() => vi.fn());
+const mockExtractInitData = vi.hoisted(() => vi.fn());
+const mockIsWorkspaceMember = vi.hoisted(() => vi.fn());
+const mockGetTaskWritePermission = vi.hoisted(() => vi.fn());
+const mockGetActiveWorkerInWorkspace = vi.hoisted(() => vi.fn());
+const mockCreateServerClient = vi.hoisted(() => vi.fn());
+
+vi.mock('@core/api-auth', () => ({
+  authenticateRequest: mockAuthenticateRequest,
+  extractInitData: mockExtractInitData,
+  isWorkspaceMember: mockIsWorkspaceMember,
+  getTaskWritePermission: mockGetTaskWritePermission,
+  getActiveWorkerInWorkspace: mockGetActiveWorkerInWorkspace,
+}));
+vi.mock('@core/supabase', () => ({ createServerClient: mockCreateServerClient }));
+
+import { POST } from '@/app/api/attention/queue/action/route';
+
+const TASK_ROW = {
+  id: 'task-1',
+  workspace_id: 'ws-1',
+  column: 'in_progress',
+  created_by: 'worker-1',
+  assigned_to: 'worker-1',
+  version: 7,
+};
+
+interface TableResult {
+  data?: unknown;
+  error?: unknown;
+}
+
+/**
+ * Клиент-заглушка: маршрут зовёт только select/eq/maybeSingle, update/eq/select/
+ * maybeSingle и upsert. Всё, что он записал, попадает в `calls` — тест проверяет
+ * реальные аргументы, а не наличие вызова в тексте.
+ */
+function makeClient(options: {
+  task?: TableResult;
+  orphan?: TableResult;
+  updated?: TableResult;
+  upsertError?: unknown;
+} = {}) {
+  const calls: {
+    eq: Array<[string, unknown]>;
+    update: Record<string, unknown> | null;
+    upsert: { payload: Record<string, unknown>; options: Record<string, unknown> } | null;
+  } = { eq: [], update: null, upsert: null };
+
+  const from = vi.fn((table: string) => {
+    if (table === 'attention_item_state') {
+      return {
+        upsert: vi.fn(async (payload: Record<string, unknown>, opts: Record<string, unknown>) => {
+          calls.upsert = { payload, options: opts };
+          return { error: options.upsertError ?? null };
+        }),
+      };
+    }
+
+    let isUpdate = false;
+    const chain: Record<string, unknown> = {};
+    chain.select = vi.fn(() => chain);
+    chain.eq = vi.fn((column: string, value: unknown) => {
+      calls.eq.push([column, value]);
+      return chain;
+    });
+    chain.update = vi.fn((payload: Record<string, unknown>) => {
+      isUpdate = true;
+      calls.update = payload;
+      return chain;
+    });
+    chain.maybeSingle = vi.fn(async () => {
+      if (table === 'tasks') {
+        if (isUpdate) return options.updated ?? { data: { id: 'task-1' }, error: null };
+        return options.task ?? { data: TASK_ROW, error: null };
+      }
+      if (table === 'orphan_blockers') return options.orphan ?? { data: { id: 'task-1' }, error: null };
+      return { data: null, error: null };
+    });
+    return chain;
+  });
+
+  return { client: { from }, calls };
+}
+
+function request(body: Record<string, unknown>) {
+  return { json: async () => body } as unknown as NextRequest;
+}
+
+const VALID_BODY = {
+  init_data: 'x',
+  workspace_id: 'ws-1',
+  kind: 'unblocked',
+  ref_id: 'task-1',
+  action: 'return_to_work',
+};
+
+describe('POST /api/attention/queue/action — unblocked · return_to_work', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExtractInitData.mockResolvedValue('init-data');
+    mockAuthenticateRequest.mockResolvedValue({ authenticated: true, profileId: 'profile-1' });
+    mockIsWorkspaceMember.mockResolvedValue(true);
+    mockGetTaskWritePermission.mockResolvedValue({ canEdit: true });
+    mockGetActiveWorkerInWorkspace.mockResolvedValue({ id: 'worker-actor', workspace_id: 'ws-1' });
+  });
+
+  it('401 без авторизации', async () => {
+    mockAuthenticateRequest.mockResolvedValue({
+      authenticated: false,
+      error: 'invalid_init_data',
+      status: 401,
+    });
+    const { client } = makeClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(VALID_BODY));
+
+    expect(response.status).toBe(401);
+    expect(client.from).not.toHaveBeenCalled();
+  });
+
+  it('403 not_a_member — чужой workspace, к базе не ходим', async () => {
+    mockIsWorkspaceMember.mockResolvedValue(false);
+    const { client } = makeClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(VALID_BODY));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'not_a_member' });
+    expect(client.from).not.toHaveBeenCalled();
+  });
+
+  it('400 unsupported_action — чужой вид/действие', async () => {
+    const { client } = makeClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request({ ...VALID_BODY, kind: 'failed', action: 'retry' }));
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'unsupported_action' });
+  });
+
+  it('409 item_not_current — задача уже не в orphan_blockers', async () => {
+    const { client, calls } = makeClient({ orphan: { data: null, error: null } });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(VALID_BODY));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'item_not_current' });
+    expect(calls.update).toBeNull();
+    expect(calls.upsert).toBeNull();
+  });
+
+  it('403 — нет прав на задачу, записи не делаем', async () => {
+    mockGetTaskWritePermission.mockResolvedValue({ canEdit: false });
+    const { client, calls } = makeClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(VALID_BODY));
+
+    expect(response.status).toBe(403);
+    expect(calls.update).toBeNull();
+    expect(calls.upsert).toBeNull();
+  });
+
+  it('409 conflict — версия задачи изменилась, отметку не ставим', async () => {
+    const { client, calls } = makeClient({ updated: { data: null, error: null } });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(VALID_BODY));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'conflict' });
+    expect(calls.upsert).toBeNull();
+  });
+
+  it('снимает блокировку с CAS по version и ставит постоянную отметку', async () => {
+    const { client, calls } = makeClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(VALID_BODY));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      data: { kind: 'unblocked', action: 'return_to_work', ref_id: 'task-1', task_id: 'task-1' },
+    });
+
+    expect(calls.update).toEqual({ is_blocked: false, version: 8 });
+    expect(calls.eq).toContainEqual(['id', 'task-1']);
+    expect(calls.eq).toContainEqual(['version', 7]);
+
+    expect(calls.upsert).not.toBeNull();
+    expect(calls.upsert?.payload).toMatchObject({
+      workspace_id: 'ws-1',
+      item_kind: 'unblocked',
+      item_ref: 'task-1',
+      processed_by: 'worker-actor',
+    });
+    expect(calls.upsert?.payload.processed_at).toBeTruthy();
+    // Конфликтный ключ обязателен: PK таблицы — id, которого в payload нет.
+    expect(calls.upsert?.options).toEqual({ onConflict: 'workspace_id,item_kind,item_ref' });
+  });
+
+  it('500 — ошибка записи состояния не выдаётся за успех', async () => {
+    const { client } = makeClient({ upsertError: { message: 'boom' } });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(VALID_BODY));
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'database_error' });
+  });
+});
+

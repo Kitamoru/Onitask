@@ -49,6 +49,9 @@ describe('Контракт модели эмбеддингов', () => {
     'doc-process': read('supabase', 'functions', 'doc-process', 'index.ts'),
     'task-embed': read('supabase', 'functions', 'task-embed', 'index.ts'),
     'enrich-task': read('supabase', 'functions', 'enrich-task', 'index.ts'),
+    // ONIT-105: поиск по задачам — пятый потребитель эмбеддингов. Он обязан
+    // лежать в том же пространстве, что и векторы задач.
+    'task-search': read('supabase', 'functions', 'task-search', 'index.ts'),
   };
 
   it('все корпусы используют одну модель', () => {
@@ -76,6 +79,8 @@ describe('Контракт модели эмбеддингов', () => {
     expect(files['task-embed']).toMatch(/`\$\{PASSAGE_PREFIX\}\$\{/);
     expect(files['enrich-task']).toContain(`QUERY_PREFIX = '${QUERY_PREFIX}'`);
     expect(files['enrich-task']).toContain(`PASSAGE_PREFIX = '${PASSAGE_PREFIX}'`);
+    // Сторона запроса в поиске — тоже `query:`: вектор задачи записан как passage.
+    expect(files['task-search']).toContain(`QUERY_PREFIX = '${QUERY_PREFIX}'`);
   });
 
   it('enrich-task пишет вектор с passage-префиксом и ищет с query-префиксом', () => {

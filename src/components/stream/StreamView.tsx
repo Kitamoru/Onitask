@@ -5,6 +5,7 @@ import { IconChevronDown } from '@tabler/icons-react';
 import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
 import { CognitiveWeightIndicator, PriorityBadge } from '@/components/flowboard/FlowBoard';
 import { TaskBlockedBadge } from '@/components/flowboard/TaskBlockedBadge';
+import { TaskWaitingAgentBadge } from '@/components/flowboard/TaskWaitingAgentBadge';
 import { UrgencyBadge } from '@/components/flowboard/UrgencyBadge';
 import { COLUMN_ACCENTS } from '@/components/flowboard/ColumnTasksSheet';
 import { formatDueShort } from '@/lib/date';
@@ -273,6 +274,7 @@ export function TaskCard({
       {/* 2. prop-list — badges row (wrap, gap 4px) */}
       <div className="flex w-full flex-wrap items-center gap-1">
         {task.is_blocked && <TaskBlockedBadge />}
+        {task.waits_for_agent && <TaskWaitingAgentBadge />}
 
         {/* Priority badge */}
         <PriorityBadge label={priorityLabel} color={priorityColor as 'red' | 'amber' | 'green'} />
