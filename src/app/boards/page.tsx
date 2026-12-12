@@ -14,6 +14,7 @@ import { BoardCard } from "@/components/board";
 import { Button } from "@/components/ui/desk-ui/Button";
 import type { BoardCardData } from "@/components/board";
 import { OrbitLoader } from "@/components/shared/OrbitLoader";
+import { SearchActiveProvider, useSearchActive } from "@/components/shared/SearchActiveContext";
 
 /** Сброс скролла при переходе на страницу */
 function useScrollReset() {
@@ -147,8 +148,9 @@ export default function BoardsPage() {
   };
 
   return (
-    <main
-      className="min-h-[var(--tg-viewport-stable-height,100dvh)]"
+    <SearchActiveProvider>
+      <main
+        className="min-h-[var(--tg-viewport-stable-height,100dvh)]"
       style={{
         background: 'var(--color-bg-primary-dark, #0A0A0A)',
         paddingTop: "max(64px, var(--tg-content-safe-top, 0px))",
@@ -283,7 +285,8 @@ export default function BoardsPage() {
           void queryClient.invalidateQueries({ queryKey: BOARD_COUNTS_QUERY_KEY });
         }}
       />
-    </main>
+      </main>
+    </SearchActiveProvider>
   );
 }
 

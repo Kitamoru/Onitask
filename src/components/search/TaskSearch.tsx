@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2 } from 'lucide-react';
-import { TextInput } from '@/components/ui/desk-ui';
+import { Loader2, Search as SearchIcon, X as XIcon } from 'lucide-react';
+import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
 import { searchTasksLexical, searchTasksSemantic } from '@/lib/api/search';
 import {
   SEARCH_DEBOUNCE_MS,
@@ -30,6 +30,10 @@ export interface TaskSearchProps {
 /**
  * Поле поиска по задачам (ONIT-105).
  *
+ * Визуальная структура соответствует прототипу docs/design/onitask-widget-dark-v11.html:
+ * поле внутри notched-панели с иконкой лупы слева и кнопкой очистки × справа,
+ * акцентная рамка при фокусе / активном поиске.
+ *
  * Лексика уходит сразу после дебаунса, смысл — отдельным запросом и только
  * если запрос не короткий и не номер. Выдача сливается через RRF, поэтому
  * лексические результаты видны, не дожидаясь эмбеддинга.
@@ -54,6 +58,7 @@ export function TaskSearch({
 
   const query = normalizeSearchQuery(value);
   const active = query.length > 0;
+  const focus = active || document.activeElement?.closest('[role="search"]');
 
   useEffect(() => {
     onActiveChangeRef.current?.(query.length > 0);
@@ -127,17 +132,62 @@ export function TaskSearch({
   const showEmpty =
     active && !lexicalLoading && !semanticLoading && lexical !== null && results.length === 0;
 
+  /** Подсветка вхождения запроса в тексте (как в прототипе: <mark>). */
+  function hl(text: string, q: string) {
+    if (!q) return <span>{text}</span>;
+    const i = text.toLowerCase().indexOf(q.toLowerCase());
+    if (i < 0) return <span>{text}</span>;
+    return (
+      <span>
+        {text.slice(0, i)}
+        <mark>{text.slice(i, i + q.length)}</mark>
+        {text.slice(i + q.length)}
+      </span>
+    );
+  }
+
   return (
-    <div className="flex flex-col gap-3">
-      <TextInput
+    <div className="flex flex-col gap-3" role="search">
+      {/* Поле поиска внутри notched-панели: иконка + input + × (как в прототипе) */}
+      <NotchedPanel
         corner="panel"
-        type="search"
-        value={value}
-        onChange={(event) => setValue(event.target.value)}
-        placeholder="Поиск задач"
-        aria-label="Поиск задач"
-        autoComplete="off"
-      />
+        notch={8}
+        borderWidth={1}
+        border={
+          active || focus ? 'var(--color-accent-amber)' : 'var(--color-line)'
+        }
+        fill="var(--color-surface)"
+        className={`w-full transition-colors duration-200 ${focus ? 'ring-1 ring-accent-amber' : ''}`}
+      >
+        <div className="flex items-center gap-2 p-2">
+          <SearchIcon className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
+          <input
+            type="search"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+            onFocus={() => {}}
+            placeholder="Поиск задач"
+            aria-label="Поиск задач"
+            autoComplete="off"
+            enterKeyHint="search"
+            spellCheck={false}
+            className="flex-1 min-w-0 bg-transparent text-base text-text placeholder:text-text-muted/50 outline-none"
+          />
+          {value && (
+            <button
+              type="button"
+              aria-label="Очистить"
+              onClick={() => {
+                setValue('');
+                (document.activeElement as HTMLElement | null)?.blur();
+              }}
+              className="p-1 text-text-muted hover:text-text"
+            >
+              <XIcon className="w-4 h-4" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </NotchedPanel>
 
       {active && (
         <div className="flex flex-col gap-2">
@@ -178,11 +228,27 @@ export function TaskSearch({
                 )}
                 <span className="text-xs font-medium text-text-muted">
                   {SEARCH_SOURCE_LABEL[hit.source]}
+                  {hit.source === 'semantic' && ' · по смыслу'}
                 </span>
               </span>
-              <span className="text-body-sm text-text">{hit.title}</span>
+              <span className="text-body-sm text-text">
+                {hl(hit.title, query)}
+              </span>
             </button>
           ))}
+
+          {/* Скелетон семантической выдачи во время загрузки (как в прототипе .skel) */}
+          {semanticLoading && !lexicalLoading && !lexical && (
+            <div className="flex flex-col gap-2 pt-2">
+              {[1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-12 rounded-full bg-gradient-to-r from-[#141414] via-[#1d1d1d] to-[#141414] bg-[length:200%_100%] animate-[sk_1.2s_linear_infinite]"
+                  aria-hidden="true"
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
     </div>

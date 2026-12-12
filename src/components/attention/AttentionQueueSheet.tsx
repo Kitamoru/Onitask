@@ -36,6 +36,13 @@ export interface AttentionQueueSheetProps {
 /**
  * Шторка очереди «Требует внимания» — одна на оба экрана (ADR RISK-00).
  * Источник — POST /api/attention/queue; счётчики и порядок считает сервер.
+ *
+ * F-5: Префетчинг — очередь загружается при монтировании компонента (enabled
+ * не зависит от `open`), поэтому к моменту открытия шторки данные уже в кэше
+ * React Query и шторка не пролагивает.
+ *
+ * F-6: min-height на контентной обёртке сохраняет стабильную высоту шторки при
+ * переключении вкладок (пустая вкладка «Люди» не сжимает панель).
  */
 export function AttentionQueueSheet({
   open,
@@ -51,7 +58,8 @@ export function AttentionQueueSheet({
   const [answerText, setAnswerText] = useState('');
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const enabled = open && (scope === 'all' || Boolean(workspaceId));
+  // Префетчинг: enabled не зависит от `open` — данные грузятся при монтировании.
+  const enabled = scope === 'all' || Boolean(workspaceId);
   const queryKey = useMemo(
     () => ['attention-queue', scope, workspaceId ?? 'all', filter] as const,
     [scope, workspaceId, filter],
@@ -61,7 +69,13 @@ export function AttentionQueueSheet({
     queryKey,
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) =>
-      getAttentionQueue({ scope, workspaceId, filter, cursor: pageParam, limit: PAGE_SIZE }),
+      getAttentionQueue({
+        scope,
+        workspaceId,
+        filter,
+        cursor: pageParam,
+        limit: PAGE_SIZE,
+      }),
     getNextPageParam: (lastPage) => lastPage.next_cursor,
     enabled,
     staleTime: 15_000,
@@ -100,7 +114,9 @@ export function AttentionQueueSheet({
     mutationFn: (taskId: string) => retryEscalation(taskId),
     onSuccess: () => finish(subSheet?.item),
     onError: (error) =>
-      setActionError(error instanceof Error ? error.message : 'Не удалось запустить задачу повторно'),
+      setActionError(
+        error instanceof Error ? error.message : 'Не удалось запустить задачу повторно',
+      ),
   });
 
   const answerMutation = useMutation({
@@ -108,15 +124,22 @@ export function AttentionQueueSheet({
       retryEscalation(taskId, answer),
     onSuccess: () => finish(subSheet?.item),
     onError: (error) =>
-      setActionError(error instanceof Error ? error.message : 'Не удалось отправить ответ'),
+      setActionError(
+        error instanceof Error ? error.message : 'Не удалось отправить ответ',
+      ),
   });
 
   const handoffMutation = useMutation({
-    mutationFn: ({ taskId, targetWorkerId }: { taskId: string; targetWorkerId: string }) =>
+    mutationFn: ({
+      taskId,
+      targetWorkerId,
+    }: { taskId: string; targetWorkerId: string }) =>
       handoffEscalation(taskId, targetWorkerId),
     onSuccess: () => finish(subSheet?.item),
     onError: (error) =>
-      setActionError(error instanceof Error ? error.message : 'Не удалось передать задачу'),
+      setActionError(
+        error instanceof Error ? error.message : 'Не удалось передать задачу',
+      ),
   });
 
   const actionMutation = useMutation({
@@ -134,7 +157,9 @@ export function AttentionQueueSheet({
       }),
     onSuccess: (_result, variables) => finish(variables.item),
     onError: (error) =>
-      setActionError(error instanceof Error ? error.message : 'Не удалось выполнить действие'),
+      setActionError(
+        error instanceof Error ? error.message : 'Не удалось выполнить действие',
+      ),
   });
 
   const isPending =
@@ -146,7 +171,9 @@ export function AttentionQueueSheet({
   const targetsQuery = useQuery({
     queryKey: ['attention-targets', subSheet?.item.workspace_id ?? null],
     queryFn: () => getHandoffTargets(subSheet!.item.workspace_id),
-    enabled: Boolean(subSheet && (subSheet.kind === 'handoff' || subSheet.kind === 'reassign')),
+    enabled:
+      Boolean(subSheet) &&
+      (subSheet!.kind === 'handoff' || subSheet!.kind === 'reassign'),
     staleTime: 30_000,
   });
 
@@ -224,14 +251,20 @@ export function AttentionQueueSheet({
   };
 
   const targets = (targetsQuery.data ?? []).filter((target) =>
-    subSheet?.kind === 'reassign' ? target.id !== subSheet.item.ref_id : true,
+    subSheet?.kind === 'reassign'
+      ? target.id !== subSheet.item.ref_id
+      : true,
   );
 
   return (
     <>
       <BottomSheet open={open} onClose={onClose}>
-        <div className="flex flex-col gap-4 px-4 pb-6">
-          <SectionHeader title={`Требует внимания${total > 0 ? ` · ${total}` : ''}`} />
+        {/* min-height сохраняет стабильную высоту шторки при переключении
+            вкладок (например, пустая вкладка «Люди» не сжимает панель) */}
+        <div className="flex flex-col gap-4 px-4 pb-6 min-h-[35vh]">
+          <SectionHeader
+            title={`Требует внимания${total > 0 ? ` · ${total}` : ''}`}
+          />
           <Segments<AttentionFilter>
             options={[
               { value: 'all', label: 'Все' },
@@ -243,21 +276,39 @@ export function AttentionQueueSheet({
           />
 
           {query.isLoading && (
-            <div className="flex items-center justify-center gap-2 py-10 text-sm text-text-muted" role="status">
-              <Loader2 className="h-4 w-4 animate-spin" />Загружаем очередь
+            <div
+              className="flex items-center justify-center gap-2 py-10 text-sm text-text-muted"
+              role="status"
+            >
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Загружаем очередь
             </div>
           )}
           {query.isError && (
-            <div className="flex flex-col items-center gap-3 py-8 text-center" role="alert">
-              <p className="text-sm text-text-muted">Не удалось загрузить очередь</p>
-              <Button variant="outline" onClick={() => void query.refetch()}>Попробовать ещё раз</Button>
+            <div
+              className="flex flex-col items-center gap-3 py-8 text-center"
+              role="alert"
+            >
+              <p className="text-sm text-text-muted">
+                Не удалось загрузить очередь
+              </p>
+              <Button
+                variant="outline"
+                onClick={() => void query.refetch()}
+              >
+                Попробовать ещё раз
+              </Button>
             </div>
           )}
           {query.isSuccess && items.length === 0 && (
             <Card notch={8}>
               <div className="flex flex-col items-center gap-1 px-4 py-8 text-center">
-                <p className="text-sm font-medium text-text">Ничего не ждёт вашего решения</p>
-                <p className="text-body-sm text-text-muted">Все задачи продолжают выполняться</p>
+                <p className="text-sm font-medium text-text">
+                  Ничего не ждёт вашего решения
+                </p>
+                <p className="text-body-sm text-text-muted">
+                  Все задачи продолжают выполняться
+                </p>
               </div>
             </Card>
           )}
@@ -278,26 +329,41 @@ export function AttentionQueueSheet({
                   <div className="flex flex-col gap-1">
                     <span className="text-xs font-medium text-text-muted">
                       {ATTENTION_KIND_LABEL[item.kind]}
-                      {item.waiting_for === 'agent' ? ' · ждёт агента' : ' · ждёт человека'}
+                      {item.waiting_for === 'agent'
+                        ? ' · ждёт агента'
+                        : ' · ждёт человека'}
                     </span>
-                    <h3 className="text-[15px] font-medium text-text">{item.title}</h3>
+                    <h3 className="text-[15px] font-medium text-text">
+                      {item.title}
+                    </h3>
                   </div>
                   {(item.meta || age) && (
                     <div className="flex flex-col gap-1">
-                      {item.meta && <span className="text-body-sm text-text-muted">{item.meta}</span>}
-                      {age && <span className="text-body-sm text-text-muted">В ожидании: {age}</span>}
+                      {item.meta && (
+                        <span className="text-body-sm text-text-muted">
+                          {item.meta}
+                        </span>
+                      )}
+                      {age && (
+                        <span className="text-body-sm text-text-muted">
+                          В ожидании: {age}
+                        </span>
+                      )}
                     </div>
                   )}
                   {ordered.map((action, index) => (
                     <Button
                       key={action}
-                      variant={index === 0 && action !== 'open' ? 'solid' : 'outline'}
+                      variant={
+                        index === 0 && action !== 'open' ? 'solid' : 'outline'
+                      }
                       disabled={isPending}
                       onClick={() => handleAction(action, item)}
                     >
-                      {action === 'return_to_work' && actionMutation.isPending && (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      )}
+                      {action === 'return_to_work' &&
+                        actionMutation.isPending && (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        )}
                       {ATTENTION_ACTION_LABEL[action]}
                     </Button>
                   ))}
@@ -312,7 +378,9 @@ export function AttentionQueueSheet({
               disabled={query.isFetchingNextPage}
               onClick={() => void query.fetchNextPage()}
             >
-              {query.isFetchingNextPage && <Loader2 className="h-4 w-4 animate-spin" />}
+              {query.isFetchingNextPage && (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              )}
               Показать ещё
             </Button>
           )}
@@ -323,19 +391,32 @@ export function AttentionQueueSheet({
       <BottomSheet open={subSheet?.kind === 'retry'} onClose={closeSub} stacked>
         <div className="flex flex-col gap-4 px-4 pb-6">
           <div className="flex flex-col gap-2">
-            <h3 className="text-[17px] font-semibold text-text">Попробовать задачу снова?</h3>
+            <h3 className="text-[17px] font-semibold text-text">
+              Попробовать задачу снова?
+            </h3>
             <p className="text-sm leading-5 text-text-muted">
               Агент начнёт новый проход. История, комментарии и файлы сохранятся.
               Если причина не изменилась, агент может снова запросить помощь.
             </p>
           </div>
           {actionError && (
-            <p className="text-sm text-[var(--color-priority-red-text)]" role="alert">{actionError}</p>
+            <p className="text-sm text-[var(--color-priority-red-text)]" role="alert">
+              {actionError}
+            </p>
           )}
-          <Button variant="solid" disabled={isPending} onClick={() => submitSub()}>
-            {retryMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}Попробовать снова
+          <Button
+            variant="solid"
+            disabled={isPending}
+            onClick={() => submitSub()}
+          >
+            {retryMutation.isPending && (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            )}
+            Попробовать снова
           </Button>
-          <Button variant="outline" disabled={isPending} onClick={closeSub}>Отмена</Button>
+          <Button variant="outline" disabled={isPending} onClick={closeSub}>
+            Отмена
+          </Button>
         </div>
       </BottomSheet>
 
@@ -343,9 +424,12 @@ export function AttentionQueueSheet({
       <BottomSheet open={subSheet?.kind === 'answer'} onClose={closeSub} stacked>
         <div className="flex flex-col gap-4 px-4 pb-6">
           <div className="flex flex-col gap-2">
-            <h3 className="text-[17px] font-semibold text-text">Ответить агенту</h3>
+            <h3 className="text-[17px] font-semibold text-text">
+              Ответить агенту
+            </h3>
             <p className="text-sm leading-5 text-text-muted">
-              Ответ уйдёт комментарием в задачу и попадёт агенту в контекст следующей попытки.
+              Ответ уйдёт комментарием в задачу и попадёт агенту в контекст
+              следующей попытки.
             </p>
           </div>
           <TextArea
@@ -357,29 +441,40 @@ export function AttentionQueueSheet({
             aria-label="Ответ агенту"
           />
           {actionError && (
-            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">{actionError}</p>
+            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">
+              {actionError}
+            </p>
           )}
           <Button
             variant="solid"
             disabled={isPending || answerText.trim().length === 0}
             onClick={() => submitSub()}
           >
-            {answerMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}Отправить ответ
+            {answerMutation.isPending && (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            )}
+            Отправить ответ
           </Button>
-          <Button variant="outline" disabled={isPending} onClick={closeSub}>Отмена</Button>
+          <Button variant="outline" disabled={isPending} onClick={closeSub}>
+            Отмена
+          </Button>
         </div>
       </BottomSheet>
 
       {/* Передать человеку / переназначить задачи перегруженного участника */}
       <BottomSheet
-        open={subSheet?.kind === 'handoff' || subSheet?.kind === 'reassign'}
+        open={
+          subSheet?.kind === 'handoff' || subSheet?.kind === 'reassign'
+        }
         onClose={closeSub}
         stacked
       >
         <div className="flex flex-col gap-4 px-4 pb-6">
           <div className="flex flex-col gap-2">
             <h3 className="text-[17px] font-semibold text-text">
-              {subSheet?.kind === 'reassign' ? 'Переназначить задачи?' : 'Передать человеку?'}
+              {subSheet?.kind === 'reassign'
+                ? 'Переназначить задачи?'
+                : 'Передать человеку?'}
             </h3>
             <p className="text-sm leading-5 text-text-muted">
               {subSheet?.kind === 'reassign'
@@ -388,8 +483,12 @@ export function AttentionQueueSheet({
             </p>
           </div>
           {targetsQuery.isLoading && (
-            <div className="flex items-center gap-2 py-6 text-sm text-text-muted" role="status">
-              <Loader2 className="h-4 w-4 animate-spin" />Загружаем участников
+            <div
+              className="flex items-center gap-2 py-6 text-sm text-text-muted"
+              role="status"
+            >
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Загружаем участников
             </div>
           )}
           {targetsQuery.isError && (
@@ -398,7 +497,9 @@ export function AttentionQueueSheet({
             </p>
           )}
           {targetsQuery.isSuccess && targets.length === 0 && (
-            <p className="text-sm text-text-muted">В доске нет подходящих людей</p>
+            <p className="text-sm text-text-muted">
+              В доске нет подходящих людей
+            </p>
           )}
           {targets.map((target) => (
             <Button
@@ -411,9 +512,13 @@ export function AttentionQueueSheet({
             </Button>
           ))}
           {actionError && (
-            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">{actionError}</p>
+            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">
+              {actionError}
+            </p>
           )}
-          <Button variant="outline" disabled={isPending} onClick={closeSub}>Отмена</Button>
+          <Button variant="outline" disabled={isPending} onClick={closeSub}>
+            Отмена
+          </Button>
         </div>
       </BottomSheet>
     </>

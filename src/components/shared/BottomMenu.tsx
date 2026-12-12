@@ -70,7 +70,12 @@ const MENU_ITEMS: MenuItem[] = [
   },
 ];
 
-export function BottomMenu({ onCenterClick }: { onCenterClick?: () => void }) {
+export function BottomMenu({
+  onCenterClick,
+  hidden = false,
+}: { onCenterClick?: () => void; hidden?: boolean }) {
+  // Скрываем меню, пока активна клавиатура (поиск открыт), чтобы не
+  // «плыла» над клавиатурой в resize-режиме Android WebView.
   const pathname = usePathname();
   const router = useRouter();
   const [showNotice, setShowNotice] = useState(false);
@@ -156,6 +161,8 @@ export function BottomMenu({ onCenterClick }: { onCenterClick?: () => void }) {
     },
     [isOnFlowboard, isStreamView, router],
   );
+
+  if (hidden) return null;
 
   return (
     <nav

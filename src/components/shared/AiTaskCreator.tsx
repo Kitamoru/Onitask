@@ -27,12 +27,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { BOARD_COUNTS_QUERY_KEY } from '@/lib/api/boardCounts';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
+import { useSearchActive } from '@/components/shared/SearchActiveContext';
 
 export function AiTaskCreator() {
   const { initData } = useTelegramAuth();
   const { loadBoardsData, state } = useData();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const { searchActive } = useSearchActive();
 
   const handleCenterClick = useCallback(() => {
     setOpen(true);
@@ -45,11 +47,18 @@ export function AiTaskCreator() {
   const handleTaskCreated = useCallback(
     async () => {
       try {
-        await loadBoardsData(state.activeWorkspaceId ?? undefined, { partial: true });
+        await loadBoardsData(state.activeWorkspaceId ?? undefined, {
+          partial: true,
+        });
         // BOARD-AGG: новая задача меняет счётчик «В очереди» на «Столе»
-        void queryClient.invalidateQueries({ queryKey: BOARD_COUNTS_QUERY_KEY });
+        void queryClient.invalidateQueries({
+          queryKey: BOARD_COUNTS_QUERY_KEY,
+        });
       } catch (err) {
-        console.error('[AiTaskCreator] Failed to refresh after task creation:', err);
+        console.error(
+          '[AiTaskCreator] Failed to refresh after task creation:',
+          err,
+        );
       }
     },
     [loadBoardsData, state.activeWorkspaceId, queryClient],
@@ -60,7 +69,12 @@ export function AiTaskCreator() {
 
   return (
     <>
-      {!hasNoBoards && <BottomMenu onCenterClick={handleCenterClick} />}
+      {!hasNoBoards && (
+        <BottomMenu
+          onCenterClick={handleCenterClick}
+          hidden={searchActive}
+        />
+      )}
 
       {/* AI task creation bottom sheet */}
       <TaskCreatorSheet

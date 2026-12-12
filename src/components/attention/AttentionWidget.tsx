@@ -2,6 +2,7 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
+import { CountBadge } from '@/components/ui/desk-ui/CountBadge';
 import { getAttentionQueue } from '@/lib/api/attention';
 import { attentionItemsLabel } from '@/lib/attention';
 
@@ -18,6 +19,9 @@ export interface AttentionWidgetProps {
  * ничего не считает сам.
  *
  * Запрос лёгкий: limit=1, нужны только счётчики (они считаются до нарезки).
+ * Визуальная структура соответствует прототипу docs/design/onitask-widget-dark-v11.html:
+ * акцентная вертикальная линия слева, заголовок, подпись «Сигналы по…»,
+ * счётчик в оранжевом бейдже (если >0) или контурном (если 0), пустое состояние.
  */
 export function AttentionWidget({ scope, workspaceId, onOpen }: AttentionWidgetProps) {
   const enabled = scope === 'all' || Boolean(workspaceId);
@@ -31,7 +35,8 @@ export function AttentionWidget({ scope, workspaceId, onOpen }: AttentionWidgetP
   });
 
   const total = query.data?.counters.all ?? 0;
-  const isLoading = query.isPending && !query.data;
+  const isPending = query.isPending && !query.data;
+  const empty = total === 0 && !isPending;
 
   return (
     <button
@@ -50,29 +55,31 @@ export function AttentionWidget({ scope, workspaceId, onOpen }: AttentionWidgetP
         fill="var(--color-surface)"
         contentClassName="flex items-center justify-between gap-3 p-3"
       >
+        {/* Акцентная вертикальная линия слева, как в прототипе (.bar) */}
+        <span className="h-4 w-0.5 bg-accent-amber flex-none" aria-hidden="true" />
         <span className="flex flex-col gap-1">
           <span className="text-xs font-medium leading-[14px] text-text-muted">
             Требует внимания
           </span>
           <span className="text-body-sm text-text-muted">
-            {scope === 'all' ? 'По всем доскам' : 'По этой доске'}
+            {scope === 'all' ? 'Сигналы по всем вашим доскам' : 'Сигналы по этой доске'}
           </span>
         </span>
-        {isLoading ? (
-          <span
-            aria-hidden
-            className="inline-block h-5 w-6 animate-pulse blur-[2px]"
-            style={{ background: 'var(--color-surface-strong, rgba(255,255,255,0.12))' }}
-          />
-        ) : (
-          <span
-            className="tabular-nums text-base font-medium leading-5"
-            style={{ color: total > 0 ? 'var(--color-priority-amber-text, #F59E0B)' : '#FAFAFA' }}
-          >
-            {total}
+        {isPending ? (
+          <CountBadge>…</CountBadge>
+        ) : total > 0 ? (
+          <span className="bg-accent-amber border-accent-amber text-accent-ink">
+            <CountBadge>{total}</CountBadge>
           </span>
+        ) : (
+          <CountBadge>{total}</CountBadge>
         )}
       </NotchedPanel>
+      {empty && (
+        <p className="mt-1 text-body-sm text-text-muted">
+          Ничего не ждёт вашего решения
+        </p>
+      )}
     </button>
   );
 }
