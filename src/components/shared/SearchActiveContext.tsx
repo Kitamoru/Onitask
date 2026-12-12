@@ -34,10 +34,8 @@ export function SearchActiveProvider({
 
 export function useSearchActive(): SearchActiveContextValue {
   const ctx = useContext(SearchActiveContext);
-  if (!ctx) {
-    throw new Error(
-      'useSearchActive must be used within SearchActiveProvider',
-    );
-  }
+  // Возвращаем безопасные значения по умолчанию, если контекст недоступен
+  // (например, на страницах без SearchActiveProvider, таких как /_not-found).
+  if (!ctx) return { searchActive: false, setSearchActive: () => {} };
   return ctx;
 }
