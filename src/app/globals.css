@@ -284,6 +284,14 @@ body {
   }
 }
 
+/* Скелетон загрузки — эффект перелива (прототип v11: .skel / @keyframes sk).
+   Без этого keyframes анимация не проигрывалась: градиент стоял на месте. */
+@keyframes sk {
+  to {
+    background-position: -200% 0;
+  }
+}
+
 @layer utilities {
   .h-tg-screen {
     height: var(--tg-viewport-stable-height, 100dvh);

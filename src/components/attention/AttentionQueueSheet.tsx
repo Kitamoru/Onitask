@@ -791,7 +791,9 @@ export function AttentionQueueSheet({
           className="fixed left-1/2 z-[10050] -translate-x-1/2"
           style={{ bottom: 24, width: 'min(calc(100% - 32px), 358px)' }}
         >
-          <NotchedPanel corner="panel" notch={8} borderWidth={0} fill="var(--color-card)">
+          {/* Тост-всплывашка: скруглённые углы 4px (corner="none" убирает
+              скошенный угол панели, оставляет радиус ДС), рамка как в прототипе. */}
+          <NotchedPanel corner="none" notch={0} borderWidth={1} border="var(--color-line)" fill="var(--color-card)">
             <div
               className="flex w-full items-center justify-between gap-3"
               style={{ padding: '12px 16px' }}

@@ -328,7 +328,7 @@ export function TaskSearch({
                 [1, 2, 3].map((i) => (
                   <div
                     key={i}
-                    className="h-14 rounded-[4px] bg-gradient-to-r from-[#141414] via-[#1d1d1d] to-[#141414] bg-[length:200%_100%] animate-[sk_1.2s_linear_infinite]"
+                    className="h-14 rounded-[4px] bg-gradient-to-r from-[#141414] via-[#1d1d1d] to-[#141414] bg-[length:200%_100%] motion-safe:animate-[sk_1.2s_linear_infinite]"
                     aria-hidden="true"
                   />
                 ))}
