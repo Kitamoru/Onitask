@@ -24,13 +24,50 @@ export interface TaskPreview {
   blocking_value?: number;
   /** Родитель, если задача — подзадача (find_tasks с include_subtasks). */
   parent_task_id?: string | null;
-  /** Описание задачи — только когда листинг запрошен с fields: ['description']. */
+  /**
+   * Дополнительные поля — только когда листинг запрошен с fields: [...].
+   * Белый список полей: lib/shared/taskFields.ts (SUPPORTED_LIST_FIELDS).
+   */
   description?: string | null;
+  priority?: string;
+  deadline?: string | null;
+  tags?: string[];
+  complexity?: number | null;
+  created_at?: string;
+  updated_at?: string;
+  needs_human?: boolean;
   /**
    * Migration 051: reason of the last review→in_progress return.
    * Same value as tasks.metadata.last_fix_reason (read path only).
    */
   fix_reason?: string;
+}
+
+/**
+ * TaskSnapshot — обновлённая задача в ответе update_task / move_task.
+ *
+ * Зачем. Раньше мутация возвращала только task_id и version: чтобы узнать
+ * новое состояние (колонку, версию, исполнителя), агент обязан был звать
+ * get_task_context отдельным запросом — два вызова на одну операцию.
+ * Теперь мутация возвращает актуальную строку задачи.
+ */
+export interface TaskSnapshot {
+  id: string;
+  /** «ONIT-42» / «ONIT-42-SUB-1»; null, если префикс доски недоступен. */
+  full_id: string | null;
+  title: string;
+  column: string;
+  version: number;
+  priority: string;
+  deadline: string | null;
+  tags: string[];
+  complexity: number | null;
+  assigned_to: string | null;
+  reviewer_id: string | null;
+  is_inbox: boolean;
+  is_blocked: boolean;
+  needs_human: boolean;
+  updated_at: string;
 }
 
 /**
@@ -56,9 +93,8 @@ export interface GetTasksByColumnParams extends DomainContext {
   assigned_to_me?: boolean;
   sort_by_blocking_value?: boolean; // only column='backlog'
   /**
-   * Дополнительные поля в ответе. Поддерживается только 'description':
-   * без него описания в листинге нет, и ради них приходилось звать
-   * get_task_context на каждую задачу (ONIT-95).
+   * Дополнительные поля задачи в ответе (белый список:
+   * lib/shared/taskFields.ts). Без них — только базовый набор.
    */
   fields?: string[];
   /**
@@ -92,6 +128,11 @@ export interface FindTasksParams extends DomainContext {
   column?: TaskColumn;
   limit?: number; // default 20, max 200
   cursor?: string;
+  /**
+   * Дополнительные поля задачи в ответе (белый список:
+   * lib/shared/taskFields.ts). Без них — только базовый набор.
+   */
+  fields?: string[];
 }
 
 export interface FindTasksResult {
@@ -183,6 +224,8 @@ export interface UpdateTaskResult {
   version: number;
   updated_fields: string[];
   updated_at: string;
+  /** Актуальная задача после правки — отдельный get_task больше не нужен. */
+  task: TaskSnapshot;
 }
 
 // ============================================================================
@@ -230,6 +273,8 @@ export interface MoveTaskResult {
   version: number;
   moved_at: string;
   unblocked_ids: string[];
+  /** Актуальная задача после перемещения — отдельный get_task больше не нужен. */
+  task: TaskSnapshot;
 }
 
 // ============================================================================

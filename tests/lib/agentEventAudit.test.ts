@@ -72,6 +72,7 @@ vi.mock('@supabase/supabase-js', () => ({
 }));
 
 import { logAgentEvent, resolveAgentKey } from '@core/shared/mcpAuth';
+import { clearAgentKeyCache } from '@core/shared/agentKeyCache';
 
 const RAW_KEY = 'sk_deadbeef';
 
@@ -82,6 +83,8 @@ function makeErrorSpy() {
 let errorSpy: ReturnType<typeof makeErrorSpy>;
 
 beforeEach(() => {
+  // Кэш проверки ключа обнуляем: тест ниже считает обновление last_used_at.
+  clearAgentKeyCache();
   state.insertError = null;
   state.insertThrows = false;
   state.updateError = null;

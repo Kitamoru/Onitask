@@ -51,10 +51,13 @@ vi.mock('@supabase/supabase-js', () => ({
 }));
 
 import { resolveAgentKey } from '@core/shared/mcpAuth';
+import { clearAgentKeyCache } from '@core/shared/agentKeyCache';
 
 const RAW_KEY = 'sk_deadbeef';
 
 beforeEach(() => {
+  // Кэш проверки ключа обнуляем: каждый сценарий — со своим сроком действия.
+  clearAgentKeyCache();
   keyRow.expires_at = null;
   state.lastUsedAtUpdated = false;
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'http://localhost:54321';

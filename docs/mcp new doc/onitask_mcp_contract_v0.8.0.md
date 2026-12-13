@@ -12,6 +12,16 @@
 
 **Supersedes:** `onitask · MCP Contract v0.7.1` (июнь 2026)
 
+> **Δ 2026-12-13 (средний пакет правок MCP):**
+> - **`idempotency_key`** — новый опциональный аргумент инструментов записи (§4.11):
+>   повтор с тем же ключом возвращает первый результат, а не применяет изменение
+>   второй раз; тот же ключ с другими аргументами → `409 idempotency_key_conflict`.
+> - **`fields`** в списках задач (`get_tasks_by_column`, `find_tasks`) — произвольные
+>   поля вместо одного `description` (§4.1, §4.1b).
+> - **Мутации возвращают актуальную задачу**: `update_task` и `move_task` отдают
+>   `task` (снапшот) — отдельный `get_task_context` после мутации больше не нужен.
+> - **Кэш проверки ключа** (§2.4): 45 с — окно отзыва ключа и смены `allowed_tools`.
+>
 > **Δ 2026-12-13:**
 > - **Убраны** `create_subtask` и `complete_subtask` (см. §4.10): подзадачи заводит
 >   и закрывает человек, агентская поверхность их больше не трогает.
@@ -143,6 +153,13 @@ key_hash = sha256(api_key)
    всё равно защищён Bearer-ключом. Список доверенных — `MCP_ALLOWED_ORIGINS`
    (через запятую) + прод-домен и `http://localhost:3000` по умолчанию.
 
+**Кэш проверки ключа (2026-12-13).** Результат проверки ключа кэшируется на
+**45 секунд** (`lib/shared/agentKeyCache.ts`): за ключом в БД агент ходит не
+каждый раз, а не чаще раза в TTL. Это осознанное **окно отзыва** — отзыв ключа,
+смена `allowed_tools` и смена роли владельца замечаются не сразу. Срок действия
+(`expires_at`) проверяется **всегда**, даже при попадании в кэш: кэш не
+продлевает жизнь ключа. `last_used_at` тоже пишется не чаще раза в TTL.
+
 ```typescript
 // lib/shared/mcpAuth.ts
 async function resolveAgentKey(rawKey: string) {
@@ -157,8 +174,8 @@ async function resolveAgentKey(rawKey: string) {
 
   if (!key) throw unauthorized(); // 401
 
-  // fire-and-forget
-  void supabase
+  // last_used_at — только при промахе кэша (не чаще раза в TTL)
+  await supabase
     .from('mcp_agent_keys')
     .update({ last_used_at: new Date().toISOString() })
     .eq('key_hash', keyHash);
@@ -252,6 +269,9 @@ function isToolAllowed(
   limit?:                  number;   // default 20, max 200
   assigned_to_me?:         boolean;
   sort_by_blocking_value?: boolean;  // только column='backlog'
+  fields?:                 string[]; // доп. поля: description, priority, deadline,
+                                        // tags, complexity, created_at, updated_at,
+                                        // needs_human
   cursor?:                 string;   // next_cursor предыдущей страницы (непрозрачный)
 }
 ```
@@ -268,8 +288,19 @@ function isToolAllowed(
   // TaskPreview: id, title, column, assigned_to, reviewer_id,
   //              version, is_inbox, is_blocked, full_id, task_number
   // + blocking_value?: number  при sort_by_blocking_value=true
+  // + запрошенные в fields: description, priority, deadline, tags,
+  //   complexity, created_at, updated_at, needs_human
 }
 ```
+
+**`fields` (2026-12-13).** Списки задач отдавали только `description` —
+остальные поля приходилось дочитывать отдельными вызовами. Теперь агент сам
+запрашивает нужные: белый список колонок `tasks` (`description`, `priority`,
+`deadline`, `tags`, `complexity`, `created_at`, `updated_at`,
+`needs_human`). Неизвестное поле → `400 invalid_params`. Запрошенные поля
+догружаются **одним запросом на страницу** (не N+1); `description` в
+`get_tasks_by_column` остаётся на RPC-флаге `p_include_description` — лишнего
+запроса нет.
 
 **Smart Backlog:** `blocking_value` = число downstream задач, которые разблокирует completion (depth-1 `blocks`). Сортировка применяется ко ВСЕЙ колонке, а не к странице.
 
@@ -285,6 +316,7 @@ Read-only, квота не списывается.
   agent_name:        string;
   query:             string;   // «ONIT-42», номер или подстрока названия
   include_subtasks?: boolean;  // default false
+  fields?:           string[]; // те же поля, что в get_tasks_by_column
   limit?:            number;   // default 20, max 200
   cursor?:           string;   // next_cursor предыдущей страницы
 }
@@ -293,6 +325,8 @@ Read-only, квота не списывается.
 Ответ — тот же конверт, что у `get_tasks_by_column` (`tasks`, `total`, `truncated`, `next_cursor`); в `TaskPreview` добавляется `parent_task_id`.
 
 Запрос вида `<префикс>-<число>` сверяется с префиксом доски: чужой префикс отклоняется (400 `invalid_params`), а не даёт молча пустой результат. Подзадачи по умолчанию скрыты — у них нет `task_number`.
+
+`fields` работает так же, как в `get_tasks_by_column` (§4.1): белый список колонок `tasks`, неизвестное поле → `400 invalid_params`, догрузка — один запрос на страницу.
 
 ---
 
@@ -426,6 +460,71 @@ cognitive_weight     = 1   // обновится F-03
   version:       number;
   moved_at:      string;
   unblocked_ids: string[];
+  task:          TaskSnapshot;   // актуальная задача после перемещения
+}
+```
+
+**`task` (2026-12-13).** Мутация возвращает снапшот задачи — отдельный
+`get_task_context` после перемещения больше не нужен. `full_id` считается
+существующим RPC `task_full_id` (у подзадач — `PREFIX-N-SUB-i`).
+
+---
+
+### 4.4b `update_task`
+
+**Запрос:**
+
+```typescript
+{
+  workspace_id?: string;
+  agent_name:    string;
+  task_id:       string;
+  version:       number;    // обязателен (optimistic locking)
+  title?:        string;    // непустая строка, ≤500 символов
+  description?:  string;    // нельзя очистить (null не принимается)
+  priority?:     "low" | "medium" | "high" | "critical";
+  deadline?:     string | null;   // ISO 8601; null — снять срок
+  tags?:         string[];  // ≤50 тегов, по 1–100 символов
+  complexity?:   1 | 2 | 3;
+  assignee?:     string | null;   // source_id исполнителя; null — снять
+}
+```
+
+Агент **не может** менять колонку (это `move_task`), снимать `needs_human` /
+`escalation_reason` и назначать `reviewer_id` — это решения человека.
+
+**Ответ:**
+
+```typescript
+{
+  success:        true;
+  task_id:        string;
+  version:        number;   // новая версия
+  updated_fields: string[];
+  updated_at:     string;
+  task:           TaskSnapshot;   // актуальная задача после изменения
+}
+```
+
+**`TaskSnapshot`** (одинаково для `update_task` и `move_task`):
+
+```typescript
+{
+  id:            string;
+  full_id:       string | null;
+  title:         string;
+  column:        string;
+  version:       number;
+  priority:      string;
+  deadline:      string | null;
+  tags:          string[];
+  complexity:    number | null;
+  assigned_to:   string | null;
+  reviewer_id:   string | null;
+  is_inbox:      boolean;
+  is_blocked:    boolean;
+  needs_human:   boolean;
+  updated_at:    string;
 }
 ```
 
@@ -601,6 +700,42 @@ MCP-роута и из REST (`/api/agent/create_subtask`, `/api/agent/complete_s
   (409 `subtask_completion_required`), но теперь гвард означает «подзадачу
   закрывает её исполнитель-человек», а не «вызови complete_subtask».
 
+### 4.11 `idempotency_key` — идемпотентность вызовов (2026-12-13)
+
+Инструменты записи (`create_task`, `update_task`, `move_task`,
+`escalate_task`, `handoff_task`, `add_relation`, `remove_relation`,
+`add_comment`, `send_message_to_chat`, `delete_task`) принимают
+опциональный `idempotency_key` (строка, ≤200 символов).
+
+| Ситуация | Результат |
+|----------|-----------|
+| первый вызов с ключом | ключ занимается, мутация выполняется, результат сохраняется |
+| повтор с тем же ключом и той же нагрузкой | сохранённый результат; мутация **не** выполняется |
+| повтор с тем же ключом и другой нагрузкой | `409 idempotency_key_conflict` |
+| вызов с этим ключом ещё выполняется | `409 idempotency_in_progress` |
+| ошибка выполнения (выброс или бизнес-отказ) | ключ освобождается — его можно использовать снова |
+
+**Окно идемпотентности — 24 часа** (`expires_at`), после него ключ свободен.
+Ключ уникален в пределах (доска, агент, инструмент, ключ).
+
+**Бизнес-ошибка не кэшируется.** Если инструмент вернул `isError: true`
+(например, `version_conflict`), ключ освобождается: вызов можно повторить с
+тем же ключом после устранения причины — это свежая операция, а не чужой
+результат.
+
+**Read-only инструменты ключ не принимают.** `idempotency_key` у
+`find_tasks`/`get_task_context`/… → `400 invalid_params`: молча
+проглоченный ключ хуже явного отказа, потому что клиент считал бы вызов
+защищённым от повторов.
+
+**Где хранится:** таблица `mcp_idempotency_keys` (миграция 171) — `request_hash`
+(хеш канонического JSON аргументов без самого ключа), `status`
+(`in_progress` | `completed`), `response` (сохранённый результат),
+`expires_at`.
+
+Аннотация `idempotentHint` у инструментов записи остаётся `false`: ключ
+необязателен, и повтор без него по-прежнему меняет состояние.
+
 ---
 
 ## 5. Архитектурные гарантии
@@ -634,6 +769,8 @@ MCP-роута и из REST (`/api/agent/create_subtask`, `/api/agent/complete_s
 | 404 | `worker_not_found` | target_agent неизвестен | Refresh |
 | 404 | `blocker_not_found` | `blocked_by` не найден | Убрать / исправить UUID |
 | 409 | `version_conflict` | Параллельное изменение | Refetch + retry |
+| 409 | `idempotency_key_conflict` | Тот же ключ, но другие аргументы | Взять новый ключ под новый запрос |
+| 409 | `idempotency_in_progress` | Вызов с этим ключом ещё выполняется | Retry позже с тем же ключом |
 | 409 | `subtask_completion_required` | `move_task` подзадачи в `done` | Не закрывать: подзадачу закрывает её исполнитель через ревью |
 | 409 | `already_claimed` | claim, уже чужой | Другая задача |
 | 409 | `circular_dependency` | cycle в blocks | Replan |
@@ -743,6 +880,10 @@ async function moveWithRetry(params: MoveParams, maxAttempts = 3) {
 - После `done` с `unblocked_ids.length > 0` — опционально notify chat.  
 - `403 tool_not_permitted` — не retry; escalate с именем tool.  
 - `429 task_creation_rate_limit` — sleep 60s, retry.
+- Повторяемые мутации — с `idempotency_key` (§4.11): после таймаута повтор с
+  тем же ключом безопасен и не создаёт дубль.
+- `409 idempotency_key_conflict` — новый ключ; `409 idempotency_in_progress` —
+  повторить позже с тем же ключом.
 
 ---
 
@@ -974,6 +1115,14 @@ WHERE workspace_id = $1
 - §6: **breaking** — бизнес-ошибки теперь результат с `isError: true`, а не JSON-RPC error;
 - журнал `agent_tool_usage` получил `duration_ms` (миграция 170) — видно, сколько занял вызов;
 - `create_subtask`/`complete_subtask` убраны с агентской поверхности (см. §4.10).
+
+**Δ 2026-12-13 (средний пакет правок MCP):**
+
+- §2.4: кэш проверки ключа 45 с — окно отзыва (срок `expires_at` проверяется всегда);
+- §4.1, §4.1b: `fields` — произвольные поля в списках задач (белый список колонок `tasks`);
+- §4.4, §4.4b: `update_task` и `move_task` возвращают `task` — снапшот задачи;
+- §4.11: `idempotency_key` для инструментов записи (окно 24 ч, конфликт аргументов → 409);
+- миграция 171 — таблица `mcp_idempotency_keys`.
 
 **v0.8.0 — август 2026**
 

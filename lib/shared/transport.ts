@@ -9,6 +9,7 @@ import {
   resolveAgentWorkerId,
 } from './mcpAuth';
 import { toDomainError } from './errors';
+import { runIdempotentTool } from './idempotency';
 import { recordToolUsage } from './toolUsage';
 import type { AgentRequestContext } from './mcpAuth';
 
@@ -55,7 +56,14 @@ export async function handleAgentRequest<T>(
 
     const startedAt = Date.now();
     try {
-      const result = await service(ctx, body);
+      // Идемпотентность (MCP §4.13) — тот же контракт, что на MCP-транспорте.
+      const { result } = await runIdempotentTool({
+        workspaceId: ctx.workspaceId,
+        agentName: ctx.agentName,
+        tool: toolName,
+        args: body,
+        run: () => service(ctx, body),
+      });
       return Response.json(result, { status: 200 });
     } finally {
       // Журнал вызовов (миграция 156): одна строка на каждый вызов, включая

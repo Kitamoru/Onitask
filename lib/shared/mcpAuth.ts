@@ -6,6 +6,10 @@
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import {
+  getCachedAgentKey,
+  setCachedAgentKey,
+} from './agentKeyCache';
+import {
   DomainError,
   unauthorized,
   forbidden,
@@ -130,6 +134,21 @@ export interface AgentKeyContext {
 
 export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> {
   const keyHash = await sha256(rawKey);
+
+  // Кэш проверки ключа (lib/shared/agentKeyCache.ts): окно отзыва ≈ TTL.
+  // Срок действия ключа (expires_at) проверяется и на попадании в кэш —
+  // кэш не продлевает жизнь ключа, он только откладывает проверку отзыва.
+  const cached = getCachedAgentKey(keyHash);
+  if (cached) {
+    if (
+      cached.keyExpiresAt !== null &&
+      cached.keyExpiresAt <= Date.now()
+    ) {
+      throw unauthorized('API key has expired.');
+    }
+    return cached.context;
+  }
+
   const supabase = getSupabaseClient();
 
   const { data: key, error } = await supabase
@@ -149,11 +168,15 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
   // истёкший ключ продолжал аутентифицировать агента бесконечно — UI показывал
   // «действует до <дата>», а доступ оставался. NULL = бессрочный ключ
   // (так задумано в 043), поэтому проверяем только заданную дату.
-  if (key.expires_at) {
-    const expiresAtMs = new Date(key.expires_at as string).getTime();
-    if (Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now()) {
-      throw unauthorized('API key has expired.');
-    }
+  const keyExpiresAt = key.expires_at
+    ? new Date(key.expires_at as string).getTime()
+    : null;
+  if (
+    keyExpiresAt !== null &&
+    Number.isFinite(keyExpiresAt) &&
+    keyExpiresAt <= Date.now()
+  ) {
+    throw unauthorized('API key has expired.');
   }
 
   // Владелец ключа — потолок прав агента. Берём только активного ЧЕЛОВЕКА
@@ -180,11 +203,9 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
   // last_used_at стоял NULL, поэтому «какие ключи и инструменты живые» нельзя
   // было измерить по данным. Теперь ждём ответа БД; ошибка апдейта не роняет
   // аутентификацию (fail-open — ключ уже проверен).
-  // last_used_at — единственная телеметрия использования ключа. Раньше апдейт
-  // был fire-and-forget (`void ...`) и в проде не долетал: у всех ключей
-  // last_used_at стоял NULL, поэтому «какие ключи и инструменты живые» нельзя
-  // было измерить по данным. Теперь ждём ответа БД; ошибка апдейта не роняет
-  // аутентификацию (fail-open — ключ уже проверен).
+  //
+  // Обновляется только при ПРОМАХЕ кэша: не чаще раза в TTL на ключ вместо
+  // записи на каждый вызов.
   try {
     const { error: touchError } = await supabase
       .from('mcp_agent_keys')
@@ -197,7 +218,7 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
     console.error('last_used_at update threw:', err);
   }
 
-  return {
+  const context: AgentKeyContext = {
     workspaceId: key.workspace_id as string,
     allowedTools: normalizeAllowedTools(key.allowed_tools),
     canSendMessages: key.can_send_messages as boolean,
@@ -208,6 +229,16 @@ export async function resolveAgentKey(rawKey: string): Promise<AgentKeyContext> 
     keyOwnerWorkerId,
     keyOwnerRole,
   };
+
+  setCachedAgentKey(keyHash, {
+    context,
+    keyExpiresAt:
+      keyExpiresAt !== null && Number.isFinite(keyExpiresAt)
+        ? keyExpiresAt
+        : null,
+  });
+
+  return context;
 }
 
 // ============================================================================

@@ -20,6 +20,8 @@ import {
   encodeCursor,
   type ListCursor,
 } from '../../shared/listCursor';
+import { parseListFields, type ListField } from '../../shared/taskFields';
+import { loadTaskFields } from './loadTaskFields';
 import type {
   GetTasksByColumnParams,
   GetTasksByColumnResult,
@@ -64,14 +66,16 @@ export async function getTasksByColumn(
 
   const cursor = params.cursor ? decodeCursor(params.cursor) : null;
 
-  // fields: единственное поддерживаемое поле — description (ONIT-95). Неизвестное
-  // значение — отказ, а не молчаливый ответ без поля: агент решил бы, что описания
-  // у задачи нет.
-  const fields = params.fields ?? [];
-  if (!Array.isArray(fields) || fields.some((f) => f !== 'description')) {
-    throw invalidParams("fields supports only 'description'.");
-  }
+  // fields: произвольные поля задачи по белому списку (lib/shared/taskFields.ts).
+  // Неизвестное значение — отказ, а не молчаливый ответ без поля: агент решил
+  // бы, что у задачи нет описания.
+  //
+  // description приходит из RPC (agent_list_tasks_by_column, p_include_description)
+  // — он уже лежит в строке, отдельный запрос не нужен. Остальные поля
+  // догружаются одним запросом на страницу.
+  const fields = parseListFields(params.fields);
   const includeDescription = fields.includes('description');
+  const extraFields = fields.filter((f) => f !== 'description');
 
   // assigned_to_me → воркер агента (INV-04 auto-create мог ещё не отработать).
   let agentWorkerId: string | null = null;
@@ -139,6 +143,22 @@ export async function getTasksByColumn(
     // Ключа description в ответе нет вовсе, если fields его не запрашивал.
     ...('description' in t ? { description: (t.description as string | null) ?? null } : {}),
   }));
+
+  // Остальные запрошенные поля — один запрос на страницу (не N+1).
+  if (extraFields.length > 0 && tasks.length > 0) {
+    const values = await loadTaskFields(
+      workspaceId,
+      tasks.map((t) => t.id),
+      extraFields,
+    );
+    for (const task of tasks) {
+      const row = values.get(task.id);
+      if (!row) continue;
+      for (const field of extraFields) {
+        (task as unknown as Record<string, unknown>)[field] = row[field] ?? null;
+      }
+    }
+  }
 
   return {
     success: true,

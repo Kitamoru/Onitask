@@ -48,6 +48,32 @@ const TASK_PREVIEW_SCHEMA: McpJsonSchema = {
   required: ['id', 'title', 'column', 'version', 'full_id', 'task_number'],
 };
 
+/**
+ * Актуальная задача в ответе мутации (update_task / move_task).
+ * Позволяет не делать отдельный get_task_context после правки.
+ */
+const TASK_SNAPSHOT_SCHEMA: McpJsonSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    full_id: { type: ['string', 'null'] },
+    title: { type: 'string' },
+    column: { type: 'string' },
+    version: { type: 'number' },
+    priority: { type: 'string' },
+    deadline: { type: ['string', 'null'] },
+    tags: { type: 'array', items: { type: 'string' } },
+    complexity: { type: ['number', 'null'] },
+    assigned_to: { type: ['string', 'null'] },
+    reviewer_id: { type: ['string', 'null'] },
+    is_inbox: { type: 'boolean' },
+    is_blocked: { type: 'boolean' },
+    needs_human: { type: 'boolean' },
+    updated_at: { type: 'string' },
+  },
+  required: ['id', 'title', 'column', 'version', 'priority', 'updated_at'],
+};
+
 const TASK_LIST_SCHEMA: McpJsonSchema = {
   type: 'object',
   properties: {
@@ -87,6 +113,10 @@ const SUBTASK_SCHEMA: McpJsonSchema = {
  * ops_heartbeat — повторное продление того же лиза. Остальное — нет:
  * create_task без idempotency_key создаст дубль, а update_task/move_task
  * требуют свежую version.
+ *
+ * Ключ идемпотентности (idempotency_key, §4.13) делает повтор безопасным для
+ * инструментов записи, но hint остаётся false: ключ необязателен, и повтор
+ * БЕЗ него по-прежнему меняет состояние.
  */
 export const TOOL_ANNOTATIONS: Record<string, McpToolAnnotations> = {
   get_tasks_by_column: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
@@ -211,8 +241,9 @@ export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
       version: { type: 'number' },
       updated_fields: { type: 'array', items: { type: 'string' } },
       updated_at: { type: 'string' },
+      task: TASK_SNAPSHOT_SCHEMA,
     },
-    required: ['success', 'task_id', 'version', 'updated_fields', 'updated_at'],
+    required: ['success', 'task_id', 'version', 'updated_fields', 'updated_at', 'task'],
   },
 
   move_task: {
@@ -225,8 +256,9 @@ export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
       version: { type: 'number' },
       moved_at: { type: 'string' },
       unblocked_ids: { type: 'array', items: { type: 'string' } },
+      task: TASK_SNAPSHOT_SCHEMA,
     },
-    required: ['success', 'task_id', 'new_column', 'version', 'moved_at'],
+    required: ['success', 'task_id', 'new_column', 'version', 'moved_at', 'task'],
   },
 
   delete_task: {

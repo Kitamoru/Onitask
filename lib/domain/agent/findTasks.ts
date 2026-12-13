@@ -10,6 +10,8 @@
 import { getSupabaseClient } from '../../shared/mcpAuth';
 import { invalidParams, internalError } from '../../shared/errors';
 import { decodeCursor, encodeCursor, type ListCursor } from '../../shared/listCursor';
+import { parseListFields } from '../../shared/taskFields';
+import { loadTaskFields } from './loadTaskFields';
 import type {
   FindTasksParams,
   FindTasksResult,
@@ -52,6 +54,9 @@ export async function findTasks(
   const limit = Math.min(rawLimit, MAX_LIMIT);
 
   const cursor = params.cursor ? decodeCursor(params.cursor) : null;
+
+  // fields: произвольные поля задачи по белому списку (lib/shared/taskFields.ts).
+  const fields = parseListFields(params.fields);
 
   // Фильтр по колонке (ONIT-101). Проверяем до RPC: опечатка в колонке должна
   // быть отказом, а не пустой выдачей.
@@ -116,6 +121,22 @@ export async function findTasks(
     task_number: (t.task_number as number) ?? 0,
     parent_task_id: (t.parent_task_id as string | null) ?? null,
   }));
+
+  // Запрошенные поля — один запрос на страницу (не N+1).
+  if (fields.length > 0 && tasks.length > 0) {
+    const values = await loadTaskFields(
+      workspaceId,
+      tasks.map((t) => t.id),
+      fields,
+    );
+    for (const task of tasks) {
+      const row = values.get(task.id);
+      if (!row) continue;
+      for (const field of fields) {
+        (task as unknown as Record<string, unknown>)[field] = row[field] ?? null;
+      }
+    }
+  }
 
   return {
     success: true,

@@ -13,6 +13,7 @@ export async function POST(req: Request) {
       column: body.column as never,
       limit: body.limit as number | undefined,
       cursor: body.cursor as string | undefined,
+      fields: body.fields as string[] | undefined,
     })
   );
 }

@@ -17,6 +17,7 @@ import {
   keyOwnerFromContext,
 } from '../../shared/agentTaskAccess';
 import { isReviewBypassBlocked, REVIEW_BYPASS_BLOCKED } from '@/lib/reviewDecision';
+import { loadTaskSnapshot } from './taskSnapshot';
 import {
   invalidParams,
   taskNotFound,
@@ -201,13 +202,11 @@ export async function moveTask(
     throw versionConflict();
   }
 
-  // Fresh version (DB trigger may bump atomically)
-  const { data: freshRow } = await supabase
-    .from('tasks')
-    .select('version')
-    .eq('id', params.task_id)
-    .maybeSingle();
-  const newVersion = (freshRow?.version as number) ?? params.version + 1;
+  // Fresh version (DB trigger may bump atomically) + актуальная задача.
+  // Раньше читалась только версия, и результат перемещения приходилось
+  // запрашивать отдельным get_task_context.
+  const snapshot = await loadTaskSnapshot(workspaceId, params.task_id);
+  const newVersion = snapshot.version;
 
   // --- Cascade unblock on done (A-12) ---------------------------------------------------
   let unblockedIds: string[] = [];
@@ -266,5 +265,6 @@ export async function moveTask(
     version: newVersion,
     moved_at: new Date().toISOString(),
     unblocked_ids: unblockedIds,
+    task: snapshot,
   };
 }

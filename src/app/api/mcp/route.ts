@@ -19,6 +19,11 @@ import {
   TOOL_ANNOTATIONS,
   TOOL_OUTPUT_SCHEMAS,
 } from '../../../../lib/shared/mcpToolSchemas';
+import {
+  IDEMPOTENCY_SUPPORTED_TOOLS,
+  runIdempotentTool,
+} from '../../../../lib/shared/idempotency';
+import { SUPPORTED_LIST_FIELDS } from '../../../../lib/shared/taskFields';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import { getTasksByColumn } from '../../../../lib/domain/agent/getTasksByColumn';
 import { findTasks } from '../../../../lib/domain/agent/findTasks';
@@ -70,9 +75,10 @@ const TOOL_DEFINITIONS = [
         sort_by_blocking_value: { type: 'boolean' },
         fields: {
           type: 'array',
-          items: { type: 'string', enum: ['description'] },
+          items: { type: 'string', enum: [...SUPPORTED_LIST_FIELDS] },
           description:
-            "Extra fields to include. Only 'description' is supported: without it task descriptions are omitted, and reading them costs one get_task_context call per task.",
+            'Extra task fields to include in each result (description, priority, deadline, tags, complexity, created_at, updated_at, needs_human). ' +
+            'Without them only the base set is returned, and reading them costs one extra call per page.',
         },
         cursor: {
           type: 'string',
@@ -96,6 +102,13 @@ const TOOL_DEFINITIONS = [
           type: 'string',
           enum: ['backlog', 'in_progress', 'review', 'done'],
           description: 'Search only in this column; omit to search the whole board.',
+        },
+        fields: {
+          type: 'array',
+          items: { type: 'string', enum: [...SUPPORTED_LIST_FIELDS] },
+          description:
+            'Extra task fields to include in each result (description, priority, deadline, tags, complexity, created_at, updated_at, needs_human). ' +
+            'Without them only the base set is returned, and reading them costs one extra call per page.',
         },
         limit: { type: 'number', maximum: 200 },
         cursor: { type: 'string', description: 'next_cursor from the previous page' },
@@ -471,17 +484,39 @@ const TOOL_DEFINITIONS = [
  * (readOnlyHint / destructiveHint / idempotentHint) и схема ответа
  * (outputSchema), если она объявлена.
  */
-const TOOLS = TOOL_DEFINITIONS.map((tool) => ({
-  ...tool,
-  annotations: TOOL_ANNOTATIONS[tool.name] ?? {
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: false,
-  },
-  ...(TOOL_OUTPUT_SCHEMAS[tool.name]
-    ? { outputSchema: TOOL_OUTPUT_SCHEMAS[tool.name] }
-    : {}),
-}));
+const IDEMPOTENCY_KEY_PROPERTY = {
+  type: 'string',
+  maxLength: 200,
+  description:
+    'Optional key that makes this call safe to retry: repeating it with the same key returns the first result instead of applying the change twice. ' +
+    'The same key with different arguments is rejected.',
+};
+
+const TOOLS = TOOL_DEFINITIONS.map((tool) => {
+  const supportsIdempotency = IDEMPOTENCY_SUPPORTED_TOOLS.has(tool.name);
+  const inputSchema = supportsIdempotency
+    ? {
+        ...tool.inputSchema,
+        properties: {
+          ...tool.inputSchema.properties,
+          idempotency_key: IDEMPOTENCY_KEY_PROPERTY,
+        },
+      }
+    : tool.inputSchema;
+
+  return {
+    ...tool,
+    inputSchema,
+    annotations: TOOL_ANNOTATIONS[tool.name] ?? {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+    },
+    ...(TOOL_OUTPUT_SCHEMAS[tool.name]
+      ? { outputSchema: TOOL_OUTPUT_SCHEMAS[tool.name] }
+      : {}),
+  };
+});
 
 // ============================================================================
 // Dispatch
@@ -574,6 +609,7 @@ async function dispatchTool(
         column: args.column as never,
         limit: args.limit as number | undefined,
         cursor: args.cursor as string | undefined,
+        fields: args.fields as string[] | undefined,
       });
     case 'get_workspace_settings':
       return getWorkspaceSettings(base);
@@ -809,7 +845,15 @@ export async function POST(req: Request) {
 
         const startedAt = Date.now();
         try {
-          const result = await dispatchTool(ctx, toolName, args);
+          // Идемпотентность (MCP §4.13): повтор с тем же idempotency_key
+          // возвращает результат первого вызова и НЕ выполняет мутацию.
+          const { result } = await runIdempotentTool({
+            workspaceId: ctx.workspaceId,
+            agentName: ctx.agentName,
+            tool: toolName,
+            args,
+            run: () => dispatchTool(ctx, toolName, args),
+          });
 
           if (
             result &&

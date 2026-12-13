@@ -43,10 +43,14 @@ vi.mock('@supabase/supabase-js', () => ({
 }));
 
 import { assertAgentRequest } from '@core/shared/mcpAuth';
+import { clearAgentKeyCache } from '@core/shared/agentKeyCache';
 
 const RAW_KEY = 'sk_deadbeef';
 
 beforeEach(() => {
+  // Кэш проверки ключа (окно отзыва ≈ TTL) обнуляем: сценарии ниже меняют
+  // строку ключа между вызовами и обязаны видеть её сразу.
+  clearAgentKeyCache();
   keyRow.agent_name = 'Cline';
   keyRow.allowed_tools = 'all';
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'http://localhost:54321';

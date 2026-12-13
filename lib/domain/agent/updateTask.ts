@@ -31,6 +31,7 @@ import {
   subtaskAssigneeForbidden,
 } from '../../shared/errors';
 import { canBeSubtaskAssignee } from '@/lib/subtasks';
+import { loadTaskSnapshot } from './taskSnapshot';
 import type {
   UpdateTaskParams,
   UpdateTaskResult,
@@ -217,15 +218,15 @@ export async function updateTask(
     throw versionConflict();
   }
 
-  // Свежая версия: bump_task_version (046) инкрементирует её триггером.
-  // workspace_id в фильтре — defense in depth: клиент service-role, RLS не сработает.
-  const { data: freshRow } = await supabase
-    .from('tasks')
-    .select('version')
-    .eq('workspace_id', workspaceId)
-    .eq('id', params.task_id)
-    .maybeSingle();
-  const newVersion = (freshRow?.version as number) ?? params.version + 1;
+  // Свежая версия и актуальная задача: bump_task_version (046) инкрементирует
+  // версию триггером. workspace_id в фильтре — defense in depth: клиент
+  // service-role, RLS не сработает.
+  //
+  // Раньше здесь читалась только версия, и агенту нужен был отдельный
+  // get_task_context, чтобы увидеть результат правки. Теперь мутация
+  // возвращает саму строку задачи.
+  const snapshot = await loadTaskSnapshot(workspaceId, params.task_id);
+  const newVersion = snapshot.version;
 
   // --- Аудит ---------------------------------------------------------------------
   await logAgentEvent(
@@ -244,5 +245,6 @@ export async function updateTask(
     version: newVersion,
     updated_fields: updatedFields,
     updated_at: updatedAt,
+    task: snapshot,
   };
 }
