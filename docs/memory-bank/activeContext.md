@@ -1,3 +1,31 @@
+## Быстрый пакет правок MCP: Origin, аннотации, outputSchema, isError, тайминги (2026-12-13) 🔧
+
+**Запрос владельца:** провести «быстрый пакет» правок из плана валидации
+рекомендаций (docs/mcp new doc/onitask_mcp_recommendations_validation_2026-12-13.md).
+
+**Что сделано:**
+- **Origin** (5-я проверка безопасности, §2.4 контракта): неизвестный Origin →
+  `403 origin_not_allowed`; без Origin (рантайм агента, curl) запрос проходит.
+  Список доверенных — `MCP_ALLOWED_ORIGINS` + прод-домен и localhost по умолчанию.
+- **Аннотации инструментов**: у всех 23 инструментов `annotations` —
+  `readOnlyHint` / `destructiveHint` / `idempotentHint` (новый модуль
+  `lib/shared/mcpToolSchemas.ts`).
+- **outputSchema**: объявлен у 13 инструментов со стабильной формой ответа;
+  `structuredContent` соответствует схеме (проверяется тестом).
+- **isError** (breaking): бизнес-ошибка теперь **результат с `isError: true`**
+  и `content[0].text = "<type>: <message>"`; ошибки доступа/конфигурации
+  (unauthorized, forbidden, agent_not_allowed, tool_not_permitted, invalid_params)
+  остались JSON-RPC-ошибками. Рантайм агента должен читать `result.isError`.
+- **Тайминги**: `agent_tool_usage.duration_ms` (миграция 170, применена в прод) —
+  журнал пишется в `finally`, поэтому ловит и упавшие вызовы.
+
+**Проверка:** `tests/api/mcp/protocol.test.ts` — Origin (чужой → 403, доверенный и
+без Origin → ок), аннотации (у всех есть; чтение — readOnly; delete_task/undo —
+destructive), соответствие `structuredContent` объявленной схеме (валидатор по
+подмножеству JSON Schema в тесте), isError против JSON-RPC-ошибки, тайминг в журнале.
+Тесты проверены инъекцией: с отключённой проверкой Origin, с всегда-JSON-RPC
+ошибками и с неверной аннотацией — падают.
+
 ## Агентские подзадачи убраны с поверхности агентов (2026-12-13) 🔧
 
 **Запрос владельца:** убрать из MCP инструмент создания подзадач агентами — агенты
@@ -3998,35 +4026,3 @@ Runtime-тестирование отложено (облако: Supabase + Verc
   Единая точка контракта для REST и MCP (parity B, contract 02).
 - **`src/app/api/agent/ops/*`** — 5 REST-роутов переписаны на thin-обёртки
   над ядрами (handleOpsRequest + core, ~20 строк каждый).
-- **`src/app/api/mcp/route.ts`**:
-  - TOOLS: −`wait_for_tasks`, +`ops_lease/ops_heartbeat/ops_terminal/ops_ack/ops_nack`;
-  - dispatch: ops-кейсы через `opsCtx()` — identity из ключа (`keyAgentName`),
-    INV 9: mismatch header/ключ → 403 agent_not_allowed;
-  - catch: `OpsApiError` → `{type: code, http_status: status}` (та же матрица
-    ошибок, что у Ops REST);
-  - убран `export const maxDuration = 60` (нужен был только 45s long-poll);
-  - serverInfo 0.8.0 → 0.9.0.
-- **Удалено**: `lib/domain/agent/waitForTasks.ts`, `WaitForTasksParams/Result`
-  из `lib/shared/types.ts`, `'wait_for_tasks'` из `McpToolName`.
-- **Коммиты**: `01fe201` (stage 1+3: docs/refactor-ai + миграции 060–068),
-  `ced6e99` (stage 2: opsTransport + REST-роуты), stage 4 — следующим.
-
-### Next (порядок)
-1. **Stage 5**: playbook removal (R1) — `lib/shared/dutyPlaybook.ts` всё ещё
-   описывает wait_for_tasks-цикл (строки/список tools) → переписать под
-   ops_lease/terminal/ack/nack (doc 03 duty runtime 0.9).
-2. Stage 6: bot-notify patch (reason из task_review payload).
-3. Stage 7: E2E matrix (R7 requeue, human_override, max_attempts) — на Vercel.
-
----
-
-## Architecture 0.9 — Stage 1 (migrations) + Stage 3 (Reaper) ЗАВЕРШЕНЫ (2026-08-31)
-
-**Status:** ✅ Миграции 060–068 применены, smoke-тесты рипера пройдены. Next: Stage 2 (Ops REST API).
-
-### Примененные миграции (в этой сессии)
-- **064 `dispatch_producer_and_review_reason`** — G1: триггер `trg_dispatch_outbox_on_assign`
-  (AFTER INSERT OR UPDATE OF assigned_to на tasks) кладёт pending в dispatch_outbox
-  при назначении активному агенту (не при column='done'); R7: `review_action` rewrite —
-  в ветке `fix` INSERT dispatch_outbox (assigned_to не меняется → триггер молчит),
-  плюс `last_fix_reason` в metadata; G6: `notify_task_review` payload обогащён

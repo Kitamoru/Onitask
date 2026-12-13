@@ -283,6 +283,45 @@ export function bearerFromHeaders(headers: Headers): string | null {
 }
 
 // ============================================================================
+// Origin (DNS rebinding)
+// ============================================================================
+
+/**
+ * Доверенные Origin по умолчанию. Прод — домен приложения, локальная
+ * разработка — localhost. Дополнительные домены задаются переменной
+ * MCP_ALLOWED_ORIGINS (список через запятую).
+ */
+const DEFAULT_ALLOWED_ORIGINS = ['https://onitask.vercel.app', 'http://localhost:3000'];
+
+function allowedOrigins(): Set<string> {
+  const fromEnv = (process.env.MCP_ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+  return new Set([...DEFAULT_ALLOWED_ORIGINS, ...fromEnv]);
+}
+
+/**
+ * Проверка Origin (спецификация MCP: сервер обязан отклонять неизвестные
+ * Origin — защита от DNS rebinding, когда страница чужого домена шлёт
+ * запросы на наш эндпоинт от имени браузера пользователя).
+ *
+ * Клиент без Origin (наш агентский рантайм, curl, серверные интеграции) —
+ * не браузерный, проверку проходит: доступ всё равно защищён Bearer-ключом.
+ */
+export function assertAllowedOrigin(headers: Headers): void {
+  const origin = headers.get('origin');
+  if (!origin) return;
+  const allowed = allowedOrigins();
+  if (allowed.has(origin) || allowed.has('*')) return;
+  throw new DomainError(
+    403,
+    'origin_not_allowed',
+    `Origin ${origin} is not allowed to call the MCP endpoint.`,
+  );
+}
+
+// ============================================================================
 // Rate limit — Postgres count over agent_events (no Redis, contract §10)
 // ============================================================================
 

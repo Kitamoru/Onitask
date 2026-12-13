@@ -16,6 +16,8 @@ export async function recordToolUsage(params: {
   agentName: string;
   tool: string;
   transport: AgentTransport;
+  /** Сколько занял вызов, мс. null — неизвестно (вызов не измеряли). */
+  duration_ms?: number | null;
 }): Promise<void> {
   try {
     const supabase = getSupabaseClient();
@@ -26,6 +28,7 @@ export async function recordToolUsage(params: {
       agent_name: params.agentName,
       tool: params.tool,
       transport: params.transport,
+      duration_ms: params.duration_ms ?? null,
     });
     if (error) {
       // Журнал — best-effort: его недоступность не роняет вызов инструмента,

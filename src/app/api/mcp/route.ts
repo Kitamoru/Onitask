@@ -8,12 +8,17 @@
 import {
   bearerFromHeaders,
   assertAgentRequest,
+  assertAllowedOrigin,
   invalidParams,
   DomainError,
   resolveAgentWorkerId,
 } from '../../../../lib/shared/mcpAuth';
 import { toDomainError } from '../../../../lib/shared/errors';
 import { recordToolUsage } from '../../../../lib/shared/toolUsage';
+import {
+  TOOL_ANNOTATIONS,
+  TOOL_OUTPUT_SCHEMAS,
+} from '../../../../lib/shared/mcpToolSchemas';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import { getTasksByColumn } from '../../../../lib/domain/agent/getTasksByColumn';
 import { findTasks } from '../../../../lib/domain/agent/findTasks';
@@ -49,7 +54,7 @@ import {
 // Tool definitions (contract §4.1–4.9)
 // ============================================================================
 
-const TOOLS = [
+const TOOL_DEFINITIONS = [
   {
     name: 'get_tasks_by_column',
     description:
@@ -461,6 +466,23 @@ const TOOLS = [
   },
 ] as const;
 
+/**
+ * Сборка описания инструментов: к определению добавляются аннотации
+ * (readOnlyHint / destructiveHint / idempotentHint) и схема ответа
+ * (outputSchema), если она объявлена.
+ */
+const TOOLS = TOOL_DEFINITIONS.map((tool) => ({
+  ...tool,
+  annotations: TOOL_ANNOTATIONS[tool.name] ?? {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+  },
+  ...(TOOL_OUTPUT_SCHEMAS[tool.name]
+    ? { outputSchema: TOOL_OUTPUT_SCHEMAS[tool.name] }
+    : {}),
+}));
+
 // ============================================================================
 // Dispatch
 // ============================================================================
@@ -476,6 +498,37 @@ function rpcError(id: JsonRpcId, code: number, message: string, data?: unknown) 
     jsonrpc: '2.0',
     id,
     error: data !== undefined ? { code, message, data } : { code, message },
+  });
+}
+
+/**
+ * Ошибки уровня доступа/конфигурации: клиент обязан исправить их сам
+ * (неверный ключ, чужой workspace, инструмент не разрешён, кривые аргументы).
+ * Такие ошибки остаются JSON-RPC-ошибками — по спеке это протокольные сбои.
+ */
+const PROTOCOL_ERROR_TYPES = new Set([
+  'unauthorized',
+  'forbidden',
+  'agent_not_allowed',
+  'tool_not_permitted',
+  'invalid_params',
+]);
+
+/** Ошибка выполнения инструмента (бизнес-логика) — это не сбой протокола. */
+function isToolExecutionError(type: string): boolean {
+  return !PROTOCOL_ERROR_TYPES.has(type);
+}
+
+/**
+ * Ошибка выполнения инструмента отдаётся результатом с `isError: true`
+ * (спецификация MCP): модель читает текст ошибки и может поправить вызов,
+ * а не считает его поломкой транспорта. structuredContent здесь нет намеренно:
+ * объявленная outputSchema описывает успешный ответ.
+ */
+function toolErrorResult(id: JsonRpcId, type: string, message: string) {
+  return rpcResult(id, {
+    content: [{ type: 'text', text: `${type}: ${message}` }],
+    isError: true,
   });
 }
 
@@ -678,6 +731,26 @@ export async function POST(req: Request) {
   const id = msg.id ?? null;
   const method = msg.method ?? '';
 
+  // DNS rebinding (спецификация MCP): браузерный клиент должен прийти из
+  // списка доверенных Origin. Клиенты без Origin (наш рантайм) пропускаются.
+  try {
+    assertAllowedOrigin(req.headers);
+  } catch (originErr) {
+    const originDomainErr = toDomainError(originErr);
+    return Response.json(
+      {
+        jsonrpc: '2.0',
+        id,
+        error: {
+          code: -32000,
+          message: originDomainErr.message,
+          data: { type: originDomainErr.type, http_status: originDomainErr.code },
+        },
+      },
+      { status: 403 },
+    );
+  }
+
   // Notifications (no id) → accept silently
   if (msg.id === undefined || msg.id === null) {
     if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
@@ -734,46 +807,66 @@ export async function POST(req: Request) {
           console.error('agent worker onboarding failed:', onboardingErr);
         }
 
-        // Журнал вызовов (миграция 156): одна строка на каждый вызов, включая
-        // read-only — до диспатча, чтобы посчитать и упавшие в домене вызовы.
-        await recordToolUsage({
-          workspaceId: ctx.workspaceId,
-          agentName: ctx.agentName,
-          tool: toolName,
-          transport: 'mcp',
-        });
+        const startedAt = Date.now();
+        try {
+          const result = await dispatchTool(ctx, toolName, args);
 
-        const result = await dispatchTool(ctx, toolName, args);
+          if (
+            result &&
+            typeof result === 'object' &&
+            'success' in result &&
+            (result as { success: boolean }).success === false
+          ) {
+            const err = (result as unknown as {
+              error: { code: number; type: string; message: string };
+            }).error;
+            return toolErrorResult(id, err.type, err.message);
+          }
 
-        if (
-          result &&
-          typeof result === 'object' &&
-          'success' in result &&
-          (result as { success: boolean }).success === false
-        ) {
-          const err = (result as unknown as {
-            error: { code: number; type: string; message: string };
-          }).error;
-          return rpcError(id, -32000, err.message, { type: err.type, http_status: err.code });
-        }
-
-        return rpcResult(id, {
-          content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-          structuredContent: result,
-        });
-      } catch (err) {
-        // Arch 0.9 ops errors: same envelope as the Ops REST API (contract 02)
-        // — type = machine code, http_status = REST status.
-        if (err instanceof OpsApiError) {
-          return rpcError(id, -32000, err.message, {
-            type: err.code,
-            http_status: err.status,
+          return rpcResult(id, {
+            content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
+            structuredContent: result,
+          });
+        } catch (err) {
+          // Arch 0.9 ops errors: same envelope as the Ops REST API (contract 02)
+          // — type = machine code, http_status = REST status.
+          if (err instanceof OpsApiError) {
+            if (isToolExecutionError(err.code)) {
+              return toolErrorResult(id, err.code, err.message);
+            }
+            return rpcError(id, -32000, err.message, {
+              type: err.code,
+              http_status: err.status,
+            });
+          }
+          const domainErr = toDomainError(err);
+          if (isToolExecutionError(domainErr.type)) {
+            return toolErrorResult(id, domainErr.type, domainErr.message);
+          }
+          return rpcError(id, -32000, domainErr.message, {
+            type: domainErr.type,
+            http_status: domainErr.code,
+          });
+        } finally {
+          // Журнал вызовов (миграция 156): одна строка на каждый вызов,
+          // включая read-only и упавшие в домене — пишем в finally, чтобы
+          // поймать и их. duration_ms — сколько занял весь вызов.
+          await recordToolUsage({
+            workspaceId: ctx.workspaceId,
+            agentName: ctx.agentName,
+            tool: toolName,
+            transport: 'mcp',
+            duration_ms: Date.now() - startedAt,
           });
         }
-        const domainErr = toDomainError(err);
-        return rpcError(id, -32000, domainErr.message, {
-          type: domainErr.type,
-          http_status: domainErr.code,
+      } catch (authErr) {
+        // Ошибки аутентификации и доступа — протокольные: клиент обязан
+        // исправить конфигурацию (ключ, Origin, allowed_tools), поэтому это
+        // JSON-RPC-ошибка, а не результат инструмента с isError.
+        const authDomainErr = toDomainError(authErr);
+        return rpcError(id, -32000, authDomainErr.message, {
+          type: authDomainErr.type,
+          http_status: authDomainErr.code,
         });
       }
     }

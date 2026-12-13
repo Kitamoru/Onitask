@@ -128,7 +128,7 @@ key_hash = sha256(api_key)
 **v0.8.0:** `workspace_id` резолвится **из ключа**. Клиент **не обязан** передавать `workspace_id`.  
 Если передал — сервер сверяет с резолвленным; несовпадение → `403 forbidden`.
 
-### 2.4 Security Layer (4 проверки)
+### 2.4 Security Layer (5 проверок)
 
 Каждый запрос до выполнения tool:
 
@@ -137,6 +137,11 @@ key_hash = sha256(api_key)
 3. **Agent Identity** — `agent_name` **обязателен** в каждом вызове; отсутствие → `400 invalid_params`  
    (сервер **не** подставляет дефолт — иначе разные агенты на одном ключе схлопнутся в одного worker)  
 4. **Allowed Tools** — tool ∈ `mcp_agent_keys.allowed_tools` (default `'all'`)
+5. **Origin** (2026-12-13) — заголовок `Origin` проверяется на каждом запросе:
+   неизвестный Origin → `403 origin_not_allowed` (защита от DNS rebinding, требование
+   спецификации MCP). Клиент без Origin (агентский рантайм, curl) проходит: доступ
+   всё равно защищён Bearer-ключом. Список доверенных — `MCP_ALLOWED_ORIGINS`
+   (через запятую) + прод-домен и `http://localhost:3000` по умолчанию.
 
 ```typescript
 // lib/shared/mcpAuth.ts
@@ -199,6 +204,17 @@ function isToolAllowed(
 | `undo` | Отменить своё действие | Нет | ✅ |
 
 Набор, права и лимиты **одинаковы** для MCP и REST — отличается только envelope.
+
+**Аннотации и схемы ответов (2026-12-13).** У каждого инструмента в `tools/list`
+есть `annotations`: `readOnlyHint` (ничего не меняет), `destructiveHint`
+(необратимо удаляет — `delete_task`, `undo`), `idempotentHint` (повтор безопасен —
+`add_relation`, `remove_relation`, `escalate_task`, `ops_terminal`, `ops_ack`,
+`ops_heartbeat`). Клиент по ним решает, спрашивать ли подтверждение у человека.
+
+У 13 инструментов объявлен `outputSchema` (JSON Schema 2020-12) — форма успешного
+ответа проверяема машинно. `structuredContent` соответствует объявленной схеме.
+У `get_task_context`, `get_task_comments`, `ops_*` и `send_message_to_chat`
+схемы нет: форма ответа не объявлена (`outputSchema` в MCP необязателен).
 
 > **Убраны 2026-12-13: `create_subtask` и `complete_subtask`.** Подзадачи заводит
 > и закрывает человек (`POST /api/tasks/:id/subtasks` → ревью). Агентские
@@ -638,7 +654,31 @@ MCP-роута и из REST (`/api/agent/create_subtask`, `/api/agent/complete_s
 }
 ```
 
-MCP: тот же `error` объект в JSON-RPC `error.data`; application codes маппятся в диапазон -32000…-32099 по необходимости.
+MCP: **две формы ошибки** (спецификация MCP):
+
+| Вид ошибки | Как отдаётся | Примеры |
+|---|---|---|
+| Ошибка доступа/конфигурации | JSON-RPC error `(-32000)`, `error.data` = envelope | `unauthorized`, `forbidden`, `agent_not_allowed`, `tool_not_permitted`, `invalid_params`, `origin_not_allowed` |
+| Ошибка выполнения (бизнес-логика) | **результат с `isError: true`**, `content[0].text` = `<type>: <message>` | `task_not_found`, `task_forbidden`, `version_conflict`, `quota_exceeded`, `task_creation_rate_limit`, `subtask_*`, `internal_error` |
+
+Клиент обязан обрабатывать **оба**: бизнес-ошибка — это не поломка транспорта, а
+отказ инструмента, который модель может исправить и повторить вызов.
+У результата с `isError` поля `structuredContent` нет намеренно: объявленная
+`outputSchema` описывает успешный ответ.
+
+> **Breaking (2026-12-13):** раньше бизнес-ошибки приходили как JSON-RPC error.
+> Рантайм агента должен читать `result.isError` и `result.content[0].text`.
+
+Envelope (REST) — без изменений:
+```json
+{
+  "error": {
+    "code": 409,
+    "type": "circular_dependency",
+    "message": "blocked_by creates a dependency cycle. Task cannot block itself transitively."
+  }
+}
+```
 
 ---
 
@@ -861,7 +901,8 @@ undo
 }
 ```
 
-`tools/call` → domain → structured result; ошибки — через JSON-RPC error + `data` = domain error envelope.
+`tools/call` → domain → structured result + `structuredContent`; ошибки выполнения —
+результат с `isError: true`, ошибки доступа — JSON-RPC error + `data` = domain error envelope (см. §6).
 
 ---
 
@@ -924,6 +965,15 @@ WHERE workspace_id = $1
 ---
 
 ## Changelog
+
+**Δ 2026-12-13 (быстрый пакет правок MCP):**
+
+- §2.4: **5-я проверка — Origin** (DNS rebinding), `403 origin_not_allowed`;
+- §3: у всех инструментов `annotations` (`readOnlyHint`/`destructiveHint`/`idempotentHint`),
+  у 13 — `outputSchema`;
+- §6: **breaking** — бизнес-ошибки теперь результат с `isError: true`, а не JSON-RPC error;
+- журнал `agent_tool_usage` получил `duration_ms` (миграция 170) — видно, сколько занял вызов;
+- `create_subtask`/`complete_subtask` убраны с агентской поверхности (см. §4.10).
 
 **v0.8.0 — август 2026**
 

@@ -53,17 +53,22 @@ export async function handleAgentRequest<T>(
       console.error('agent worker onboarding failed:', onboardingErr);
     }
 
-    // Журнал вызовов (миграция 156): одна строка на каждый вызов, включая
-    // read-only — до домена, чтобы посчитать и упавшие вызовы.
-    await recordToolUsage({
-      workspaceId: ctx.workspaceId,
-      agentName: ctx.agentName,
-      tool: toolName,
-      transport: 'rest',
-    });
-
-    const result = await service(ctx, body);
-    return Response.json(result, { status: 200 });
+    const startedAt = Date.now();
+    try {
+      const result = await service(ctx, body);
+      return Response.json(result, { status: 200 });
+    } finally {
+      // Журнал вызовов (миграция 156): одна строка на каждый вызов, включая
+      // read-only и упавшие — пишем в finally, чтобы поймать и их.
+      // duration_ms (миграция 170) — сколько занял вызов.
+      await recordToolUsage({
+        workspaceId: ctx.workspaceId,
+        agentName: ctx.agentName,
+        tool: toolName,
+        transport: 'rest',
+        duration_ms: Date.now() - startedAt,
+      });
+    }
   } catch (err) {
     const domainErr = toDomainError(err);
     return Response.json(

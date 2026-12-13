@@ -9,6 +9,7 @@
  *    transport журнал не отличает MCP от REST, ради чего он и заводился;
  *  - ошибка вставки не проходит молча (тот же класс дефекта, что был с
  *    `logAgentEvent`: результат insert не проверялся — аудит «терялся» тихо);
+ *  - время вызова пишется в duration_ms (миграция 170), без измерения — null;
  *  - вставка ДОЖИДАЕТСЯ ответа БД: fire-and-forget уже однажды «не долетал»
  *    с `last_used_at`, и журнал оставался пустым без единой ошибки.
  */
@@ -84,9 +85,22 @@ describe('recordToolUsage', () => {
         agent_name: 'Cline',
         tool: 'get_tasks_by_column',
         transport: 'mcp',
+        duration_ms: null,
       },
     ]);
     expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('пишет время вызова, если оно измерено (миграция 170)', async () => {
+    await recordToolUsage({
+      workspaceId: 'ws-1',
+      agentName: 'Cline',
+      tool: 'get_tasks_by_column',
+      transport: 'mcp',
+      duration_ms: 42,
+    });
+
+    expect(state.inserts[0]).toMatchObject({ duration_ms: 42 });
   });
 
   it('read-only инструмент тоже попадает в журнал (в agent_events его нет)', async () => {
