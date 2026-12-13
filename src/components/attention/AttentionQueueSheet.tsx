@@ -988,10 +988,12 @@ function rowActions(item: AttentionItem): Array<{
       );
       break;
     case 'failed':
+      // «Снять задачу с агента» — длинная подпись, ей нужна вся ширина строки,
+      // поэтому в узкую колонку уходит «Открыть».
       layout.push(
         { action: 'retry', variant: 'solid', short: 'Повторить' },
-        { action: 'release_task', variant: 'outline', short: 'Снять' },
-        { action: 'open', variant: 'outline', short: 'Открыть', span2: true },
+        { action: 'open', variant: 'outline', short: 'Открыть' },
+        { action: 'release_task', variant: 'outline', short: 'Снять', span2: true },
       );
       break;
     case 'unblocked':
