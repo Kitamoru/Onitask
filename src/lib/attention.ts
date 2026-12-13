@@ -78,6 +78,7 @@ export const ATTENTION_ACTION_LABEL: Record<AttentionUiAction, string> = {
   review: 'Принять решение',
   snooze: 'Отложить до завтра',
   unsnooze: 'Вернуть в очередь',
+  release_task: 'Снять задачу с агента',
 };
 
 /**
@@ -94,7 +95,9 @@ export function attentionItemActions(item: AttentionItem): AttentionUiAction[] {
       if (item.task_id) actions.push('answer', 'handoff');
       break;
     case 'failed':
-      if (item.task_id) actions.push('retry');
+      // Агент не справился: задачу можно попробовать снова или снять с него
+      // (исполнитель пустой, сигнал закрывается). Без задачи снимать нечего.
+      if (item.task_id) actions.push('retry', 'release_task');
       break;
     case 'unblocked':
       actions.push('return_to_work');

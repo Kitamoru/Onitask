@@ -3,7 +3,7 @@
 import React, { Suspense, useEffect, useMemo, useCallback, useState, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { FlowBoard, OnboardingModal, InviteModal, ColumnTasksSheet, TaskViewEdit, WorkerSheet, SwipeDebugPanel, ResultStepSheet, AgentConnectorSheet, AgentSheet } from '@/components/flowboard';
-import { AttentionQueueSheet, AttentionWidget } from '@/components/attention';
+import { AttentionPrefetch, AttentionQueueSheet, AttentionWidget } from '@/components/attention';
 import { TaskSearch } from '@/components/search';
 import { StreamView } from '@/components/stream';
 import { useSearchActive } from '@/components/shared/SearchActiveContext';
@@ -841,6 +841,13 @@ function FlowBoardPageContent() {
           onToggleView={toggleView}
         />
       )}
+
+      {/* Префетч счётчика по активной доске: виджет читает тот же ключ кэша,
+          поэтому к его отрисовке очередь уже загружена. */}
+      <AttentionPrefetch
+        scope="workspace"
+        workspaceId={state.activeWorkspaceId ?? undefined}
+      />
 
       <AttentionQueueSheet
         open={showAttentionQueue}

@@ -1,7 +1,13 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type InfiniteData,
+} from '@tanstack/react-query';
 import { ChevronDown, Loader2 } from 'lucide-react';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button, NotchedPanel, TextArea } from '@/components/ui/desk-ui';
@@ -18,7 +24,13 @@ import {
   attentionRowText,
   formatAttentionAge,
 } from '@/lib/attention';
-import type { AttentionFilter, AttentionItem, AttentionUiAction } from '@/types/attention';
+import type {
+  AttentionCounters,
+  AttentionFilter,
+  AttentionItem,
+  AttentionPage,
+  AttentionUiAction,
+} from '@/types/attention';
 
 const MAX_ANSWER_LENGTH = 2000;
 const PAGE_SIZE = 20;
@@ -71,6 +83,7 @@ export function AttentionQueueSheet({
   const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; action?: { label: string; run: () => void } } | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   // Префетчинг: enabled не зависит от `open` — данные грузятся при монтировании.
   const enabled = scope === 'all' || Boolean(workspaceId);
@@ -111,6 +124,42 @@ export function AttentionQueueSheet({
     void queryClient.invalidateQueries({
       queryKey: ['attention-counters', scope, workspaceId ?? 'all'],
     });
+  };
+
+  /**
+   * Оптимистичное исчезновение пункта: строка уходит из списка сразу, не дожидаясь
+   * перезагрузки очереди, а счётчики уменьшаются — иначе виджет дёргал бы число
+   * после ответа сервера.
+   */
+  const removeItemOptimistically = (item: AttentionItem) => {
+    const bump = (counters: AttentionCounters): AttentionCounters => ({
+      ...counters,
+      all: Math.max(0, counters.all - 1),
+      agents: Math.max(0, counters.agents - (item.waiting_for === 'agent' ? 1 : 0)),
+      humans: Math.max(0, counters.humans - (item.waiting_for === 'human' ? 1 : 0)),
+      byKind: {
+        ...counters.byKind,
+        [item.kind]: Math.max(0, (counters.byKind[item.kind] ?? 0) - 1),
+      },
+    });
+    queryClient.setQueriesData<InfiniteData<AttentionPage>>(
+      { queryKey: ['attention-queue', scope, workspaceId ?? 'all'] },
+      (old) =>
+        old
+          ? {
+              ...old,
+              pages: old.pages.map((page) => ({
+                ...page,
+                items: page.items.filter((row) => row.id !== item.id),
+                counters: bump(page.counters),
+              })),
+            }
+          : old,
+    );
+    queryClient.setQueriesData<AttentionPage>(
+      { queryKey: ['attention-counters', scope, workspaceId ?? 'all'] },
+      (old) => (old ? { ...old, counters: bump(old.counters) } : old),
+    );
   };
 
   const showToast = (text: string, action?: { label: string; run: () => void }) => {
@@ -171,7 +220,7 @@ export function AttentionQueueSheet({
   const actionMutation = useMutation({
     mutationFn: (params: {
       item: AttentionItem;
-      action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze';
+      action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze' | 'release_task';
       targetWorkerId?: string;
       targetName?: string;
     }) =>
@@ -185,6 +234,9 @@ export function AttentionQueueSheet({
     onSuccess: (_result, variables) => {
       const id = variables.item.full_id ?? variables.item.id;
       if (variables.action === 'snooze') {
+        // Пункт исчезает сразу и возвращается завтра утром — отдельной вкладки
+        // «Отложенные» в очереди нет.
+        removeItemOptimistically(variables.item);
         finish(variables.item);
         showToast(`Отложено до завтра · ${id}`, {
           label: 'Отменить',
@@ -203,6 +255,11 @@ export function AttentionQueueSheet({
       }
       if (variables.action === 'return_to_work') {
         finish(variables.item, `Задача снова в работе · ${id}`);
+        return;
+      }
+      if (variables.action === 'release_task') {
+        removeItemOptimistically(variables.item);
+        finish(variables.item, `Задача снята с агента · ${id}`);
         return;
       }
       if (variables.action === 'reassign') {
@@ -321,6 +378,11 @@ export function AttentionQueueSheet({
       actionMutation.mutate({ item, action: 'unsnooze' });
       return;
     }
+    if (action === 'release_task') {
+      setActionError(null);
+      actionMutation.mutate({ item, action: 'release_task' });
+      return;
+    }
     openSub(action, item);
   };
 
@@ -369,19 +431,22 @@ export function AttentionQueueSheet({
       : true,
   );
 
+  // Отложенные пункты отдельной вкладкой не показываем: после «Отложить до
+  // завтра» пункт исчезает из очереди и возвращается завтра утром.
   const tabs: Array<{ value: AttentionFilter; label: string; count: number }> = [
     { value: 'all', label: 'Все', count: counters?.all ?? 0 },
     { value: 'agents', label: 'Агенты', count: counters?.agents ?? 0 },
     { value: 'humans', label: 'Люди', count: counters?.humans ?? 0 },
   ];
-  if ((counters?.snoozed ?? 0) > 0) {
-    tabs.push({ value: 'snoozed', label: 'Отложенные', count: counters?.snoozed ?? 0 });
-  }
 
   return (
     <>
       <BottomSheet open={open} onClose={onClose}>
-        <div className="flex flex-col gap-4 px-4 pb-6">
+        <div
+          className="flex flex-col px-4 pb-6"
+          style={{ height: 'min(62dvh, 460px)' }}
+        >
+          <div className="flex flex-none flex-col gap-4">
           {/* Заголовок шторки (прототип .sec) */}
           <div className="flex items-center gap-2.5">
             <span
@@ -390,12 +455,6 @@ export function AttentionQueueSheet({
             />
             <h2 className="text-[17px] font-medium text-text">Требует внимания</h2>
           </div>
-
-          {filter === 'snoozed' && (
-            <p className="-mt-2 text-xs font-medium leading-[14px] text-text-muted">
-              Вернутся в очередь завтра
-            </p>
-          )}
 
           {/* Вкладки-фильтры со счётчиками (прототип .seg) */}
           <div
@@ -431,7 +490,12 @@ export function AttentionQueueSheet({
               );
             })}
           </div>
+          </div>
 
+          <div
+            ref={listRef}
+            className="mt-4 flex flex-1 flex-col gap-4 overflow-y-auto overscroll-contain"
+          >
           {query.isLoading && (
             <div
               className="flex items-center justify-center gap-2 py-10 text-sm text-text-muted"
@@ -487,11 +551,13 @@ export function AttentionQueueSheet({
           {/* Длинная очередь: «Показать ещё N» + автоподгрузка у нижнего края */}
           {query.hasNextPage && (
             <MoreButton
+              rootRef={listRef}
               remaining={Math.max(total - items.length, 0)}
               loading={query.isFetchingNextPage}
               onLoad={() => void query.fetchNextPage()}
             />
           )}
+          </div>
         </div>
       </BottomSheet>
 
@@ -924,7 +990,8 @@ function rowActions(item: AttentionItem): Array<{
     case 'failed':
       layout.push(
         { action: 'retry', variant: 'solid', short: 'Повторить' },
-        { action: 'open', variant: 'outline', short: 'Открыть' },
+        { action: 'release_task', variant: 'outline', short: 'Снять' },
+        { action: 'open', variant: 'outline', short: 'Открыть', span2: true },
       );
       break;
     case 'unblocked':
@@ -1026,10 +1093,13 @@ function BackToQueue({ onClick }: { onClick: () => void }) {
  * области шторки (прототип IntersectionObserver).
  */
 function MoreButton({
+  rootRef,
   remaining,
   loading,
   onLoad,
 }: {
+  /** Прокручиваемая область списка — корень наблюдателя. */
+  rootRef?: React.RefObject<HTMLDivElement | null>;
   remaining: number;
   loading: boolean;
   onLoad: () => void;
@@ -1043,11 +1113,11 @@ function MoreButton({
       (entries) => {
         if (entries.some((entry) => entry.isIntersecting) && !loading) onLoad();
       },
-      { rootMargin: '120px 0px' },
+      { root: rootRef?.current ?? undefined, rootMargin: '120px 0px' },
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [loading, onLoad]);
+  }, [loading, onLoad, rootRef]);
 
   return (
     <div ref={ref} style={{ marginTop: 8 }}>

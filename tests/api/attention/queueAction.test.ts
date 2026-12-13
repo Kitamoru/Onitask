@@ -42,13 +42,16 @@ function makeClient(options: {
   task?: TableResult;
   orphan?: TableResult;
   updated?: TableResult;
+  run?: TableResult;
   upsertError?: unknown;
+  outboxError?: unknown;
 } = {}) {
   const calls: {
     eq: Array<[string, unknown]>;
     update: Record<string, unknown> | null;
+    updates: Array<{ table: string; payload: Record<string, unknown> }>;
     upsert: { payload: Record<string, unknown>; options: Record<string, unknown> } | null;
-  } = { eq: [], update: null, upsert: null };
+  } = { eq: [], update: null, updates: [], upsert: null };
 
   const from = vi.fn((table: string) => {
     if (table === 'attention_item_state') {
@@ -70,14 +73,28 @@ function makeClient(options: {
     chain.update = vi.fn((payload: Record<string, unknown>) => {
       isUpdate = true;
       calls.update = payload;
+      calls.updates.push({ table, payload });
       return chain;
     });
+    // Цепочка update(...).eq(...).eq(...) ждётся напрямую (отмена доставки).
+    chain.then = (resolveValue: (value: unknown) => unknown) =>
+      Promise.resolve(
+        resolveValue({ error: table === 'dispatch_outbox' ? options.outboxError ?? null : null }),
+      );
     chain.maybeSingle = vi.fn(async () => {
       if (table === 'tasks') {
         if (isUpdate) return options.updated ?? { data: { id: 'task-1' }, error: null };
         return options.task ?? { data: TASK_ROW, error: null };
       }
       if (table === 'orphan_blockers') return options.orphan ?? { data: { id: 'task-1' }, error: null };
+      if (table === 'agent_runs') {
+        return (
+          options.run ?? {
+            data: { id: 'run-1', task_id: 'task-1', workspace_id: 'ws-1', status: 'failed' },
+            error: null,
+          }
+        );
+      }
       return { data: null, error: null };
     });
     return chain;
@@ -97,6 +114,89 @@ const VALID_BODY = {
   ref_id: 'task-1',
   action: 'return_to_work',
 };
+
+const RELEASE_BODY = {
+  init_data: 'x',
+  workspace_id: 'ws-1',
+  kind: 'failed',
+  ref_id: 'run-1',
+  action: 'release_task',
+};
+
+describe('POST /api/attention/queue/action — failed · release_task', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExtractInitData.mockResolvedValue('init-data');
+    mockAuthenticateRequest.mockResolvedValue({ authenticated: true, profileId: 'profile-1' });
+    mockIsWorkspaceMember.mockResolvedValue(true);
+    mockGetTaskWritePermission.mockResolvedValue({ canEdit: true });
+    mockGetActiveWorkerInWorkspace.mockResolvedValue({ id: 'worker-actor', workspace_id: 'ws-1' });
+  });
+
+  it('снимает задачу с агента: исполнитель пустой, доставка отменена, сигнал закрыт', async () => {
+    const { client, calls } = makeClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RELEASE_BODY));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      data: { kind: 'failed', action: 'release_task', ref_id: 'run-1', task_id: 'task-1' },
+    });
+
+    // Задача остаётся без исполнителя.
+    const taskUpdate = calls.updates.find((entry) => entry.table === 'tasks');
+    expect(taskUpdate?.payload).toMatchObject({ assigned_to: null, needs_human: false });
+
+    // Pending-доставка агенту отменена — иначе агент заберёт задачу снова.
+    const outboxUpdate = calls.updates.find((entry) => entry.table === 'dispatch_outbox');
+    expect(outboxUpdate?.payload).toMatchObject({ status: 'failed' });
+
+    // Сигнал закрыт навсегда.
+    expect(calls.upsert?.payload).toMatchObject({
+      workspace_id: 'ws-1',
+      item_kind: 'failed',
+      item_ref: 'run-1',
+    });
+    expect(calls.upsert?.payload.processed_at).toBeTruthy();
+  });
+
+  it('409 item_not_current — прогона уже нет', async () => {
+    const { client, calls } = makeClient({ run: { data: null, error: null } });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RELEASE_BODY));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'item_not_current' });
+    expect(calls.update).toBeNull();
+    expect(calls.upsert).toBeNull();
+  });
+
+  it('403 — нет прав на задачу, ничего не снимаем', async () => {
+    mockGetTaskWritePermission.mockResolvedValue({ canEdit: false });
+    const { client, calls } = makeClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RELEASE_BODY));
+
+    expect(response.status).toBe(403);
+    expect(calls.update).toBeNull();
+    expect(calls.upsert).toBeNull();
+  });
+
+  it('409 conflict — версия задачи изменилась, отметку не ставим', async () => {
+    const { client, calls } = makeClient({ updated: { data: null, error: null } });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RELEASE_BODY));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'conflict' });
+    expect(calls.upsert).toBeNull();
+  });
+});
 
 describe('POST /api/attention/queue/action — unblocked · return_to_work', () => {
   beforeEach(() => {

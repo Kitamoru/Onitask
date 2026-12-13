@@ -55,7 +55,10 @@ export async function POST(request: NextRequest) {
     // Отложить/вернуть — работают с любым видом пункта (прототип v11).
     const isSnooze = action === 'snooze';
     const isUnsnooze = action === 'unsnooze';
-    if (!isReturnToWork && !isReassign && !isSnooze && !isUnsnooze) {
+    // Снять задачу с агента, который не справился: исполнитель пустой, сигнал
+    // закрывается навсегда.
+    const isRelease = kind === 'failed' && action === 'release_task';
+    if (!isReturnToWork && !isReassign && !isSnooze && !isUnsnooze && !isRelease) {
       return NextResponse.json({ error: 'unsupported_action' }, { status: 400 });
     }
 
@@ -74,6 +77,15 @@ export async function POST(request: NextRequest) {
         workspaceId,
         refId,
         targetWorkerId: body.target_worker_id,
+      });
+    }
+
+    if (isRelease) {
+      return await handleReleaseTask({
+        anySupabase,
+        profileId,
+        workspaceId,
+        refId,
       });
     }
 
@@ -401,3 +413,133 @@ async function handleReassign(params: {
   });
 }
 
+
+/**
+ * ONIT-110: снять задачу с агента, который не справился.
+ *
+ * Агент останавливается — задача больше не его: исполнитель пустой
+ * (assigned_to = null), сигнал закрывается навсегда (processed_at в
+ * attention_item_state). Pending-доставка агенту отменяется, иначе агент
+ * заберёт задачу снова — снятый исполнитель вернёлся бы в ту же минуту.
+ *
+ * Права — те же, что на запись задачи (getTaskWritePermission).
+ */
+async function handleReleaseTask(params: {
+  anySupabase: any;
+  profileId: string;
+  workspaceId: string;
+  refId: string;
+}): Promise<NextResponse> {
+  const { anySupabase, profileId, workspaceId, refId } = params;
+
+  const { data: runRow, error: runError } = await anySupabase
+    .from('agent_runs')
+    .select('id, task_id, workspace_id, status')
+    .eq('id', refId)
+    .eq('workspace_id', workspaceId)
+    .maybeSingle();
+  if (runError) {
+    console.error('attention/queue/action: agent_runs query error', runError);
+    return NextResponse.json({ error: 'database_error' }, { status: 500 });
+  }
+  // Пункт мог закрыться, пока клиент думал: работаем только по актуальному прогону.
+  if (!runRow) {
+    return NextResponse.json({ error: 'item_not_current' }, { status: 409 });
+  }
+  const taskId = runRow.task_id as string | null;
+  if (!taskId) {
+    return NextResponse.json({ error: 'nothing_to_release' }, { status: 409 });
+  }
+
+  const { data: taskRow, error: taskError } = await anySupabase
+    .from('tasks')
+    .select('id, workspace_id, column, created_by, assigned_to, version')
+    .eq('id', taskId)
+    .maybeSingle();
+  if (taskError) {
+    console.error('attention/queue/action: release task query error', taskError);
+    return NextResponse.json({ error: 'database_error' }, { status: 500 });
+  }
+  if (!taskRow || taskRow.workspace_id !== workspaceId) {
+    return NextResponse.json({ error: 'task_not_found' }, { status: 404 });
+  }
+
+  const permission = await getTaskWritePermission(profileId, {
+    workspace_id: workspaceId,
+    created_by: (taskRow.created_by as string | null) ?? null,
+    assigned_to: (taskRow.assigned_to as string | null) ?? null,
+    column: taskRow.column as string,
+  });
+  if (!permission) {
+    return NextResponse.json({ error: 'task_not_found' }, { status: 404 });
+  }
+  if (!permission.canEdit) {
+    return NextResponse.json({ error: TASK_FORBIDDEN_EDIT }, { status: 403 });
+  }
+
+  const actor = await getActiveWorkerInWorkspace(profileId, workspaceId);
+  if (!actor) {
+    return NextResponse.json({ error: 'task_not_found' }, { status: 404 });
+  }
+
+  // Сначала отменяем доставку агенту: ops_lease берёт pending-строку вслепую,
+  // без проверки assigned_to — иначе агент забрал бы снятую задачу сразу.
+  const { error: outboxError } = await anySupabase
+    .from('dispatch_outbox')
+    .update({ status: 'failed', error: 'Задача снята с агента' })
+    .eq('task_id', taskId)
+    .eq('status', 'pending');
+  if (outboxError) {
+    console.error('attention/queue/action: dispatch_outbox cancel error', outboxError);
+    return NextResponse.json({ error: 'database_error' }, { status: 500 });
+  }
+
+  const currentVersion = (taskRow.version as number | null) ?? 0;
+  const { data: updatedRow, error: updateError } = await anySupabase
+    .from('tasks')
+    .update({
+      assigned_to: null,
+      handoff_to: null,
+      needs_human: false,
+      version: currentVersion + 1,
+    })
+    .eq('id', taskId)
+    .eq('version', currentVersion)
+    .select('id')
+    .maybeSingle();
+  if (updateError) {
+    console.error('attention/queue/action: release task update error', updateError);
+    return NextResponse.json({ error: 'database_error' }, { status: 500 });
+  }
+  if (!updatedRow) {
+    // Версия успела измениться — задачу правил кто-то ещё.
+    return NextResponse.json({ error: 'conflict' }, { status: 409 });
+  }
+
+  const nowIso = new Date().toISOString();
+  const { error: stateError } = await anySupabase.from('attention_item_state').upsert(
+    {
+      workspace_id: workspaceId,
+      item_kind: 'failed',
+      item_ref: refId,
+      processed_at: nowIso,
+      processed_by: actor.id,
+      updated_at: nowIso,
+    },
+    { onConflict: 'workspace_id,item_kind,item_ref' },
+  );
+  if (stateError) {
+    console.error('attention/queue/action: release state upsert error', stateError);
+    return NextResponse.json({ error: 'database_error' }, { status: 500 });
+  }
+
+  return NextResponse.json({
+    success: true,
+    data: {
+      kind: 'failed',
+      action: 'release_task',
+      ref_id: refId,
+      task_id: taskId,
+    },
+  });
+}

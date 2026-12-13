@@ -75,7 +75,23 @@ function makeClient(options: { deleteError?: unknown } = {}) {
     });
     chain.then = (resolve: (value: Result) => unknown, reject: (reason: unknown) => unknown) => {
       let result: Result = { data: [], error: null };
-      if (table === 'workers' && columns.includes('source_id')) {
+      if (table === 'workers' && columns.includes('is_active')) {
+        // Полный список участников: зритель очереди — перегруженный участник,
+        // его сигнал ему и показываем.
+        result = {
+          data: [
+            {
+              id: 'worker-1',
+              workspace_id: 'ws-1',
+              type: 'human',
+              role: 'member',
+              source_id: 'profile-1',
+              display_name: 'Аня',
+            },
+          ],
+          error: null,
+        };
+      } else if (table === 'workers' && columns.includes('source_id')) {
         result = { data: [{ workspace_id: 'ws-1' }], error: null };
       } else if (table === 'overloaded_workers') {
         result = { data: [OVERLOAD_ROW], error: null };

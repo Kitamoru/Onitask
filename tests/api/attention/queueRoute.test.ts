@@ -112,7 +112,15 @@ function resolveSelect(table: string, columns: string[]): {
   return { data: [], error: null };
 }
 
-function makeClient() {
+/** Ответ подмены на конкретную выборку: таблица + колонка-маркер. */
+interface MockResponse {
+  table: string;
+  /** Ответ подходит, если в запрошенных колонках есть эта. */
+  marker: string;
+  data: unknown[];
+}
+
+function makeClient(options: { responses?: MockResponse[] } = {}) {
   const selects: Array<{ table: string; columns: string[] }> = [];
 
   const from = vi.fn((table: string) => {
@@ -128,7 +136,17 @@ function makeClient() {
     chain.is = vi.fn(() => chain);
     chain.delete = vi.fn(() => chain);
     chain.then = (resolveValue: (value: unknown) => unknown) =>
-      Promise.resolve(resolveValue(resolveSelect(table, requested)));
+      Promise.resolve(
+        resolveValue(
+          (() => {
+            const match = (options.responses ?? []).find(
+              (response) =>
+                response.table === table && requested.includes(response.marker),
+            );
+            return match ? { data: match.data, error: null } : resolveSelect(table, requested);
+          })(),
+        ),
+      );
     return chain;
   });
 
@@ -170,6 +188,130 @@ describe('POST /api/attention/queue — контракт со схемой', () 
     expect(resolveSelect('pending_escalations', ['id', 'task_number']).error).toBeTruthy();
     expect(resolveSelect('orphan_blockers', ['id', 'assignee_name']).error).toBeNull();
     expect(resolveSelect('orphan_blockers', ['id', 'task_number']).error).toBeTruthy();
+  });
+
+  it('чужие сигналы не попадают в очередь: вижу только свои задачи', async () => {
+    const { client } = makeClient({
+      responses: [
+        {
+          table: 'workers',
+          marker: 'workspace_id',
+          data: [
+            { id: 'w-me', workspace_id: 'ws-1', type: 'human', role: 'member', source_id: 'profile-1', display_name: 'Я' },
+            { id: 'w-other', workspace_id: 'ws-1', type: 'human', role: 'member', source_id: 'profile-2', display_name: 'Другой' },
+          ],
+        },
+        {
+          table: 'tasks',
+          marker: 'moved_to_column_at',
+          data: [
+            {
+              id: 't-1',
+              title: 'Чужая задача',
+              workspace_id: 'ws-1',
+              reviewer_id: 'w-other',
+              assigned_to: 'w-other',
+              task_number: 41,
+              moved_to_column_at: '2026-12-11T10:00:00.000Z',
+            },
+          ],
+        },
+        {
+          table: 'tasks',
+          marker: 'task_number',
+          data: [
+            {
+              id: 't-1',
+              title: 'Чужая задача',
+              task_number: 41,
+              workspace_id: 'ws-1',
+              created_by: 'w-other',
+              assigned_to: 'w-other',
+              reviewer_id: 'w-other',
+            },
+          ],
+        },
+        {
+          table: 'workspaces',
+          marker: 'task_prefix',
+          data: [{ id: 'ws-1', task_prefix: 'BLTV' }],
+        },
+      ],
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(
+      request({ init_data: 'x', scope: 'all', filter: 'all', limit: 20 }),
+    );
+
+    expect(response.status).toBe(200);
+    const payload = (await response.json()) as {
+      data: { counters: { all: number }; items: unknown[] };
+    };
+    // Задача чужого участника — сигнал мне не показываем.
+    expect(payload.data.counters.all).toBe(0);
+    expect(payload.data.items).toHaveLength(0);
+  });
+
+  it('свои сигналы в очереди остаются', async () => {
+    const { client } = makeClient({
+      responses: [
+        {
+          table: 'workers',
+          marker: 'workspace_id',
+          data: [
+            { id: 'w-me', workspace_id: 'ws-1', type: 'human', role: 'member', source_id: 'profile-1', display_name: 'Я' },
+          ],
+        },
+        {
+          table: 'tasks',
+          marker: 'moved_to_column_at',
+          data: [
+            {
+              id: 't-1',
+              title: 'Моя задача',
+              workspace_id: 'ws-1',
+              reviewer_id: 'w-me',
+              assigned_to: 'w-me',
+              task_number: 41,
+              moved_to_column_at: '2026-12-11T10:00:00.000Z',
+            },
+          ],
+        },
+        {
+          table: 'tasks',
+          marker: 'task_number',
+          data: [
+            {
+              id: 't-1',
+              title: 'Моя задача',
+              task_number: 41,
+              workspace_id: 'ws-1',
+              created_by: 'w-me',
+              assigned_to: 'w-me',
+              reviewer_id: 'w-me',
+            },
+          ],
+        },
+        {
+          table: 'workspaces',
+          marker: 'task_prefix',
+          data: [{ id: 'ws-1', task_prefix: 'BLTV' }],
+        },
+      ],
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(
+      request({ init_data: 'x', scope: 'all', filter: 'all', limit: 20 }),
+    );
+
+    expect(response.status).toBe(200);
+    const payload = (await response.json()) as {
+      data: { counters: { all: number }; items: Array<{ full_id: string }> };
+    };
+    expect(payload.data.counters.all).toBe(1);
+    expect(payload.data.items[0].full_id).toBe('BLTV-41');
   });
 
   it('вьюхи очереди не содержат task_number — номера задач берутся из tasks', () => {

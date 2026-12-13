@@ -22,6 +22,11 @@ import {
   cleanupStaleOverloadState,
   type AttentionStateDeleter,
 } from '../../../../lib/server/attentionActions';
+import {
+  buildAttentionViewerScope,
+  filterRelevantAttentionItems,
+  type AttentionTaskInfo,
+} from '../../../../lib/server/attentionRelevance';
 
 const EMPTY_PAGE = {
   items: [],
@@ -114,7 +119,7 @@ export async function POST(req: NextRequest) {
           .eq('status', 'failed'),
         supabase
           .from('workers')
-          .select('id, workspace_id, type, display_name')
+          .select('id, workspace_id, type, display_name, source_id, role')
           .in('workspace_id', workspaceIds)
           .eq('is_active', true),
         anySupabase
@@ -164,19 +169,25 @@ export async function POST(req: NextRequest) {
     const failedRuns = (failedResult.data || []) as Array<{ task_id: string | null }>;
     // Номера задач нужны для «ALP-41» в строке очереди. Вьюхи pending_escalations
     // и orphan_blockers колонки task_number не содержат — номера берём из tasks.
+    // Список id расширен задачами ревью и ожидания агента: по ним же смотрим,
+    // кому пункт релевантен (постановщик/исполнитель/ревьюер).
     const taskIds = Array.from(
       new Set([
         ...failedRuns.map((row) => row.task_id).filter((id): id is string => Boolean(id)),
         ...(escalationResult.data || []).map((row: { id: string }) => row.id),
         ...(orphanResult.data || []).map((row: { id: string }) => row.id),
+        ...(reviewResult.data || []).map((row: { id: string }) => row.id),
+        ...(waitingAgentResult.data || []).map((row: { task_id: string }) => row.task_id),
       ]),
     );
     const taskTitles: Record<string, string> = {};
     const taskNumbers: Record<string, number | null> = {};
+    // Данные задач для фильтра релевантности (кому пункт вообще наш).
+    const taskInfoById: Record<string, AttentionTaskInfo> = {};
     if (taskIds.length > 0) {
       const { data: titleRows, error: titleError } = await supabase
         .from('tasks')
-        .select('id, title, task_number')
+        .select('id, title, task_number, workspace_id, created_by, assigned_to, reviewer_id')
         .in('id', taskIds);
       if (titleError) {
         console.error('attention/queue: task titles query error', titleError);
@@ -186,9 +197,19 @@ export async function POST(req: NextRequest) {
         id: string;
         title: string;
         task_number: number | null;
+        workspace_id: string;
+        created_by: string | null;
+        assigned_to: string | null;
+        reviewer_id: string | null;
       }>) {
         taskTitles[row.id] = row.title;
         taskNumbers[row.id] = row.task_number ?? null;
+        taskInfoById[row.id] = {
+          workspace_id: row.workspace_id,
+          created_by: row.created_by ?? null,
+          assigned_to: row.assigned_to ?? null,
+          reviewer_id: row.reviewer_id ?? null,
+        };
       }
     }
 
@@ -223,8 +244,30 @@ export async function POST(req: NextRequest) {
       taskPrefixByWorkspace,
     };
 
-    const items = buildAttentionQueue(buildInput);
-    const snoozedItems = buildSnoozedAttentionQueue(buildInput);
+    // Показываем только то, что относится ко мне: постановщику задачи, её
+    // исполнителю/ревьюеру либо владельцу/администратору доски. Иначе в
+    // очереди видны чужие сигналы (доска BLTV: падение агента по задаче
+    // коллеги, ревью чужой сдачи, перегрузка другого участника).
+    const viewerScope = buildAttentionViewerScope(
+      ((workersResult.data || []) as Array<{
+        id: string;
+        workspace_id: string;
+        type: string | null;
+        role: string | null;
+        source_id: string | null;
+      }>).filter((row) => row.source_id === profileId && row.type === 'human'),
+    );
+
+    const items = filterRelevantAttentionItems(
+      buildAttentionQueue(buildInput),
+      viewerScope,
+      taskInfoById,
+    );
+    const snoozedItems = filterRelevantAttentionItems(
+      buildSnoozedAttentionQueue(buildInput),
+      viewerScope,
+      taskInfoById,
+    );
     // Счётчики вкладок считаются по всей очереди и не зависят от активной вкладки.
     const counters = countAttentionItems([...items, ...snoozedItems]);
 

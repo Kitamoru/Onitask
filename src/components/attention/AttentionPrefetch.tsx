@@ -1,0 +1,67 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { getAttentionQueue } from '@/lib/api/attention';
+
+/**
+ * Префетч очереди «Требует внимания» при загрузке приложения.
+ *
+ * Виджет читает ровно тот же ключ кэша, поэтому к моменту его отрисовки данные
+ * уже в кэше: счётчик не мигает «…» и не прыгает числом после загрузки экрана.
+ *
+ * Ждём initData: Telegram SDK грузится afterInteractive, и запрос без него
+ * вернул бы 401. Неудачный запрос убираем из кэша, чтобы виджет не увидел
+ * ошибку вместо данных.
+ */
+export function AttentionPrefetch({
+  scope,
+  workspaceId,
+}: {
+  scope: 'workspace' | 'all';
+  /** Обязателен при scope='workspace'. */
+  workspaceId?: string;
+}) {
+  const queryClient = useQueryClient();
+  const [authReady, setAuthReady] = useState(false);
+  const enabled = scope === 'all' || Boolean(workspaceId);
+
+  useEffect(() => {
+    const telegram = (
+      window as unknown as {
+        Telegram?: { WebApp?: { initData?: string } };
+      }
+    )?.Telegram?.WebApp;
+    const hasInitData = () => Boolean(telegram?.initData);
+    if (hasInitData()) {
+      setAuthReady(true);
+      return;
+    }
+    const timer = setInterval(() => {
+      if (!hasInitData()) return;
+      clearInterval(timer);
+      setAuthReady(true);
+    }, 500);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!authReady || !enabled) return;
+    const queryKey = ['attention-counters', scope, workspaceId ?? 'all'] as const;
+    void (async () => {
+      try {
+        await queryClient.fetchQuery({
+          queryKey,
+          queryFn: () => getAttentionQueue({ scope, workspaceId, filter: 'all', limit: 1 }),
+          staleTime: 60_000,
+        });
+      } catch {
+        // Ошибка (401 без сессии, 500) не должна остаться в кэше: виджет
+        // перезапросит очередь сам.
+        queryClient.removeQueries({ queryKey });
+      }
+    })();
+  }, [queryClient, scope, workspaceId, enabled, authReady]);
+
+  return null;
+}

@@ -7,7 +7,7 @@ import { useTelegramAuth } from "@/hooks/useTelegramAuth";
 import { useData } from "@/contexts/DataContext";
 import { useBoardCounts } from "@/hooks/useBoardCounts";
 import { BOARD_COUNTS_QUERY_KEY } from "@/lib/api/boardCounts";
-import { AttentionQueueSheet, AttentionWidget } from "@/components/attention";
+import { AttentionPrefetch, AttentionQueueSheet, AttentionWidget } from "@/components/attention";
 import { TaskSearch } from "@/components/search";
 import { useTaskNavigator } from "@/hooks/useTaskNavigator";
 import { BoardCard } from "@/components/board";
@@ -207,6 +207,8 @@ export default function BoardsPage() {
         </p>
 
         <div className="mt-6 flex flex-col gap-5">
+          {/* Префетч счётчика по всем доскам: виджет читает тот же ключ кэша. */}
+          <AttentionPrefetch scope="all" />
           <AttentionWidget scope="all" onOpen={() => setShowAttentionQueue(true)} />
 
           <TaskSearch

@@ -59,7 +59,7 @@ export interface AttentionActionParams {
   workspaceId: string;
   kind: AttentionKind;
   refId: string;
-  action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze';
+  action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze' | 'release_task';
   targetWorkerId?: string;
 }
 
