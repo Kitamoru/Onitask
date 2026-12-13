@@ -5,6 +5,12 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Подсветка совпадения в поиске (прототип v11: mark — акцентом, без заливки). */
+mark {
+  background: transparent;
+  color: var(--color-accent);
+}
+
 /* ============================================================================
    Design Tokens — CSS Custom Properties
    These variables are used by components via var() and Tailwind config

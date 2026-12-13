@@ -17,6 +17,8 @@ export interface SearchHit {
   workspace_id: string;
   title: string;
   task_number: number | null;
+  /** Префикс доски («ALP») — из workspaces.task_prefix. */
+  prefix?: string | null;
   column: string | null;
   priority: string | null;
   /** Заполняется только лексическим каналом. */

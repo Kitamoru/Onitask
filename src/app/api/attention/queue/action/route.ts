@@ -52,7 +52,10 @@ export async function POST(request: NextRequest) {
     }
     const isReturnToWork = kind === 'unblocked' && action === 'return_to_work';
     const isReassign = kind === 'overload' && action === 'reassign';
-    if (!isReturnToWork && !isReassign) {
+    // Отложить/вернуть — работают с любым видом пункта (прототип v11).
+    const isSnooze = action === 'snooze';
+    const isUnsnooze = action === 'unsnooze';
+    if (!isReturnToWork && !isReassign && !isSnooze && !isUnsnooze) {
       return NextResponse.json({ error: 'unsupported_action' }, { status: 400 });
     }
 
@@ -71,6 +74,17 @@ export async function POST(request: NextRequest) {
         workspaceId,
         refId,
         targetWorkerId: body.target_worker_id,
+      });
+    }
+
+    if (isSnooze || isUnsnooze) {
+      return await handleSnooze({
+        anySupabase,
+        profileId,
+        workspaceId,
+        kind,
+        refId,
+        snooze: isSnooze,
       });
     }
 
@@ -163,6 +177,85 @@ export async function POST(request: NextRequest) {
     console.error('attention/queue/action: unexpected error', err);
     return NextResponse.json({ error: 'internal_error' }, { status: 500 });
   }
+}
+
+/**
+ * Отложить пункт до завтра / вернуть отложенный в очередь.
+ *
+ * Отметка живёт в `attention_item_state.snoozed_until` (миграция 165):
+ * пока срок не прошёл, пункт не попадает в обычную очередь, но виден
+ * во вкладке «Отложенные».
+ */
+async function handleSnooze(params: {
+  anySupabase: any;
+  profileId: string;
+  workspaceId: string;
+  kind: string;
+  refId: string;
+  snooze: boolean;
+}): Promise<NextResponse> {
+  const { anySupabase, profileId, workspaceId, kind, refId, snooze } = params;
+
+  if (!(await isWorkspaceMember(profileId, workspaceId))) {
+    return NextResponse.json({ error: 'not_a_member' }, { status: 403 });
+  }
+
+  const actor = await getActiveWorkerInWorkspace(profileId, workspaceId);
+  if (!actor) {
+    return NextResponse.json({ error: 'task_not_found' }, { status: 404 });
+  }
+
+  const { data: existing, error: readError } = await anySupabase
+    .from('attention_item_state')
+    .select('processed_at, snoozed_until')
+    .eq('workspace_id', workspaceId)
+    .eq('item_kind', kind)
+    .eq('item_ref', refId)
+    .maybeSingle();
+  if (readError) {
+    console.error('attention/queue/action: state read error', readError);
+    return NextResponse.json({ error: 'database_error' }, { status: 500 });
+  }
+
+  // Обработанный пункт нельзя снова отложить: он закрыт навсегда.
+  if (snooze && existing?.processed_at) {
+    return NextResponse.json({ error: 'item_not_current' }, { status: 409 });
+  }
+  if (!snooze && !existing) {
+    return NextResponse.json({ error: 'item_not_current' }, { status: 409 });
+  }
+
+  const nowIso = new Date().toISOString();
+  const snoozedUntil = snooze
+    ? new Date(Date.now() + 24 * 3_600_000).toISOString()
+    : null;
+
+  const { error: stateError } = await anySupabase.from('attention_item_state').upsert(
+    {
+      workspace_id: workspaceId,
+      item_kind: kind,
+      item_ref: refId,
+      processed_at: null,
+      processed_by: actor.id,
+      snoozed_until: snoozedUntil,
+      updated_at: nowIso,
+    },
+    { onConflict: 'workspace_id,item_kind,item_ref' },
+  );
+  if (stateError) {
+    console.error('attention/queue/action: state upsert error', stateError);
+    return NextResponse.json({ error: 'database_error' }, { status: 500 });
+  }
+
+  return NextResponse.json({
+    success: true,
+    data: {
+      kind,
+      action: snooze ? 'snooze' : 'unsnooze',
+      ref_id: refId,
+      snoozed_until: snoozedUntil,
+    },
+  });
 }
 
 /**

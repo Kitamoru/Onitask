@@ -59,7 +59,7 @@ export interface AttentionActionParams {
   workspaceId: string;
   kind: AttentionKind;
   refId: string;
-  action: 'return_to_work' | 'reassign';
+  action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze';
   targetWorkerId?: string;
 }
 
@@ -70,6 +70,8 @@ export interface AttentionActionResult {
   task_id?: string;
   target_worker_id?: string;
   reassigned?: { assigned: number; review: number };
+  /** Срок откладывания (ISO) — для тоста «Отложено до завтра». */
+  snoozed_until?: string | null;
 }
 
 export async function runAttentionAction(

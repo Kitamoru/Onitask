@@ -20,15 +20,17 @@ const MAX_QUERY_CHARS = 200;
 const DEFAULT_LIMIT = 20;
 const SEMANTIC_TIMEOUT_MS = 15_000;
 
-function mapLexicalRow(row: Record<string, unknown>) {
+function mapLexicalRow(row: Record<string, unknown>, prefixByWorkspace: Map<string, string>) {
+  const workspaceId = String(row.workspace_id);
   return {
     id: String(row.id),
-    workspace_id: String(row.workspace_id),
+    workspace_id: workspaceId,
     title: typeof row.title === 'string' ? row.title : '',
     task_number: typeof row.task_number === 'number' ? row.task_number : null,
     column: typeof row.column_name === 'string' ? row.column_name : null,
     priority: typeof row.priority === 'string' ? row.priority : null,
     channel: typeof row.channel === 'string' ? row.channel : 'trgm',
+    prefix: prefixByWorkspace.get(workspaceId) ?? null,
   };
 }
 
@@ -95,6 +97,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, data: { items: [] } });
     }
 
+    // Префикс доски («ALP-41») — из workspaces.task_prefix: без него номер
+    // задачи в выдаче неоднозначен, когда в поиске несколько досок.
+    const { data: workspaceRows, error: workspaceError } = await supabase
+      .from('workspaces')
+      .select('id, task_prefix')
+      .in('id', workspaceIds);
+    if (workspaceError) {
+      console.error('search: workspaces query error', workspaceError);
+      return NextResponse.json({ error: 'database_error' }, { status: 500 });
+    }
+    const prefixByWorkspace = new Map<string, string>(
+      (workspaceRows || []).map((row: { id: string; task_prefix: string | null }) => [
+        row.id,
+        row.task_prefix ?? 'TASK',
+      ]),
+    );
+
     if (mode === 'lexical') {
       const { data, error } = await anySupabase.rpc('search_tasks_lexical', {
         p_workspace_ids: workspaceIds,
@@ -107,7 +126,7 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json({
         success: true,
-        data: { items: (data || []).map(mapLexicalRow) },
+        data: { items: (data || []).map((row: Record<string, unknown>) => mapLexicalRow(row, prefixByWorkspace)) },
       });
     }
 
@@ -136,10 +155,17 @@ export async function POST(req: NextRequest) {
         });
       }
       const payload = (await res.json()) as { items?: unknown; reason?: string };
+      const items = Array.isArray(payload.items)
+        ? (payload.items as Array<Record<string, unknown>>).map((item) => ({
+            ...item,
+            prefix:
+              prefixByWorkspace.get(String(item.workspace_id)) ?? null,
+          }))
+        : [];
       return NextResponse.json({
         success: true,
         data: {
-          items: Array.isArray(payload.items) ? payload.items : [],
+          items,
           reason: payload.reason ?? null,
         },
       });

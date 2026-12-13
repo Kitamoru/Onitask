@@ -14,7 +14,7 @@ import { BoardCard } from "@/components/board";
 import { Button } from "@/components/ui/desk-ui/Button";
 import type { BoardCardData } from "@/components/board";
 import { OrbitLoader } from "@/components/shared/OrbitLoader";
-import { SearchActiveProvider, useSearchActive } from "@/components/shared/SearchActiveContext";
+import { useSearchActive } from "@/components/shared/SearchActiveContext";
 
 /** Сброс скролла при переходе на страницу */
 function useScrollReset() {
@@ -38,6 +38,11 @@ function useScrollReset() {
  * - Single source of truth: DataContext.activeWorkspaceId
  * - Первый клик по карточке → setActiveWorkspace (сделать активной)
  * - Второй клик по уже выбранной → переход на /board/[slug]
+ */
+/**
+ * Состояние поиска живёт в общем сторе (SearchActiveContext): нижнее меню
+ * читает его из layout, а страница — отсюда. Отдельный провайдер здесь дал бы
+ * меню пустое состояние, и оно осталось бы висеть над клавиатурой.
  */
 export default function BoardsPage() {
   useScrollReset();
@@ -85,7 +90,10 @@ export default function BoardsPage() {
   const [showAttentionQueue, setShowAttentionQueue] = useState(false);
   // На время поиска карточки досок и кнопка «Добавить доску» скрываются,
   // виджет «Требует внимания» остаётся (ONIT-105-SUB-1).
-  const [searchActive, setSearchActive] = useState(false);
+  // Состояние — в общем контексте: нижнее меню живёт в layout и прячется,
+  // пока открыта клавиатура (иначе перекрывает выдачу).
+  const { searchActive, setSearchActive, searchFocused, setSearchFocused } =
+    useSearchActive();
 
   // ── Auth loading ────────────────────────────────────────────────────────
   const bgStyle = { background: 'var(--color-bg-primary-dark, #0A0A0A)' };
@@ -148,7 +156,6 @@ export default function BoardsPage() {
   };
 
   return (
-    <SearchActiveProvider>
       <main
         className="min-h-[var(--tg-viewport-stable-height,100dvh)]"
       style={{
@@ -205,6 +212,7 @@ export default function BoardsPage() {
           <TaskSearch
             scope="all"
             onActiveChange={setSearchActive}
+            onFocusChange={setSearchFocused}
             onOpenTask={(hit) => {
               void openTask({
                 taskId: hit.id,
@@ -286,7 +294,6 @@ export default function BoardsPage() {
         }}
       />
       </main>
-    </SearchActiveProvider>
   );
 }
 

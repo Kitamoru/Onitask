@@ -28,7 +28,7 @@ export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 
 export type AttentionWaitingFor = 'agent' | 'human';
 
-export type AttentionFilter = 'all' | 'agents' | 'humans';
+export type AttentionFilter = 'all' | 'agents' | 'humans' | 'snoozed';
 
 export interface AttentionItem {
   /** Стабильный ключ пункта: `${kind}:${ref_id}` */
@@ -39,6 +39,14 @@ export interface AttentionItem {
   workspace_id: string;
   title: string;
   meta: string | null;
+  /** Агент, которому принадлежит сигнал (эскалация, падение, снятый блокер). */
+  agent_name: string | null;
+  /** Человек-исполнитель (ревью, снятый блокер, перегруженный участник). */
+  assignee_name: string | null;
+  /** Пункт отложен до утра (прототип v11, вкладка «Отложенные»). */
+  snoozed: boolean;
+  /** Номер задачи в доске («ALP-41») — как в прототипе. */
+  full_id: string | null;
   waiting_for: AttentionWaitingFor;
   age_hours: number | null;
   actions: string[];
@@ -49,6 +57,10 @@ export interface AttentionReviewRow {
   title: string;
   workspace_id: string;
   reviewer_id: string | null;
+  /** Исполнитель сдачи — им подписан прототип: «Сдача на проверке · исполнитель: …». */
+  assigned_to?: string | null;
+  /** Номер задачи в доске — собирается в full_id («ALP-41»). */
+  task_number?: number | null;
   moved_to_column_at: string | null;
 }
 
@@ -57,6 +69,10 @@ export interface AttentionEscalationRow {
   title: string;
   workspace_id: string;
   escalation_reason: string | null;
+  /** Имя агента, которому назначена задача (pending_escalations.assigned_agent). */
+  assigned_agent?: string | null;
+  /** Номер задачи в доске — собирается в full_id («ALP-41»). */
+  task_number?: number | null;
   moved_to_column_at: string | null;
 }
 
@@ -65,6 +81,10 @@ export interface AttentionOrphanRow {
   title: string;
   workspace_id: string;
   assigned_to: string | null;
+  /** Имя исполнителя (orphan_blockers.assignee_name). */
+  assignee_name?: string | null;
+  /** Номер задачи в доске — собирается в full_id («ALP-41»). */
+  task_number?: number | null;
   moved_to_column_at: string | null;
 }
 
@@ -129,12 +149,18 @@ export interface BuildAttentionQueueInput {
   waitingAgentRows?: AttentionWaitingAgentRow[];
   /** task_id → title для прогонов агента (в agent_runs названия задачи нет) */
   taskTitles?: Record<string, string>;
+  /** task_id → номер задачи (для full_id упавших прогонов). */
+  taskNumbers?: Record<string, number | null>;
+  /** workspace_id → префикс доски («ALP»): из него собирается full_id. */
+  taskPrefixByWorkspace?: Record<string, string>;
 }
 
 export interface AttentionCounters {
   all: number;
   agents: number;
   humans: number;
+  /** Отложенные пункты — для вкладки «Отложенные». */
+  snoozed: number;
   byKind: Record<AttentionKind, number>;
 }
 
@@ -179,22 +205,43 @@ function stateKey(workspaceId: string, kind: string, refId: string): string {
   return `${workspaceId}:${kind}:${refId}`;
 }
 
-/** Собирает пункты из источников, отбрасывая обработанные и отложенные. */
-export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionItem[] {
+/** Пункт очереди до пометки состояния: флаг `snoozed` проставляет сборка. */
+type AttentionItemDraft = Omit<AttentionItem, 'snoozed'>;
+
+/**
+ * Собирает пункты из источников, отбрасывая обработанные.
+ *
+ * Отложенные (snoozed_until в будущем) не отбрасываются: они помечаются
+ * флагом `snoozed` и живут в своей вкладке — иначе «Отложить до завтра»
+ * был бы необратимой потерей пункта (прототип v11).
+ */
+function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[] {
   const now = input.now ?? new Date();
   const workerTypeById = new Map(input.workerRows.map((worker) => [worker.id, worker.type]));
-  const closed = new Set<string>();
+  const workerNameById = new Map(input.workerRows.map((worker) => [worker.id, worker.display_name]));
+  const processed = new Set<string>();
+  const snoozed = new Set<string>();
   for (const row of input.stateRows) {
-    if (row.processed_at) closed.add(stateKey(row.workspace_id, row.item_kind, row.item_ref));
+    const key = stateKey(row.workspace_id, row.item_kind, row.item_ref);
+    if (row.processed_at) processed.add(key);
     if (row.snoozed_until && new Date(row.snoozed_until).getTime() > now.getTime()) {
-      closed.add(stateKey(row.workspace_id, row.item_kind, row.item_ref));
+      snoozed.add(key);
     }
   }
 
+  // Номер задачи в доске («ALP-41»): префикс доски + task_number.
+  const prefixByWorkspace = input.taskPrefixByWorkspace ?? {};
+  const fullId = (workspaceId: string, taskNumber: number | null | undefined): string | null => {
+    const prefix = prefixByWorkspace[workspaceId];
+    if (!prefix || !taskNumber) return null;
+    return `${prefix}-${taskNumber}`;
+  };
+
   const items: AttentionItem[] = [];
-  const push = (item: AttentionItem) => {
-    if (closed.has(stateKey(item.workspace_id, item.kind, item.ref_id))) return;
-    items.push(item);
+  const push = (item: AttentionItemDraft) => {
+    const key = stateKey(item.workspace_id, item.kind, item.ref_id);
+    if (processed.has(key)) return;
+    items.push({ ...item, snoozed: snoozed.has(key) });
   };
 
   for (const row of input.reviewRows) {
@@ -206,6 +253,9 @@ export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionI
       workspace_id: row.workspace_id,
       title: row.title,
       meta: null,
+      agent_name: null,
+      assignee_name: workerNameById.get(row.assigned_to ?? '') ?? null,
+      full_id: fullId(row.workspace_id, row.task_number),
       waiting_for: 'human',
       age_hours: hoursSince(row.moved_to_column_at, now),
       actions: ACTIONS_BY_KIND.review,
@@ -221,6 +271,9 @@ export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionI
       workspace_id: row.workspace_id,
       title: row.title,
       meta: row.escalation_reason,
+      agent_name: row.assigned_agent ?? null,
+      full_id: fullId(row.workspace_id, row.task_number),
+      assignee_name: null,
       waiting_for: 'human',
       age_hours: hoursSince(row.moved_to_column_at, now),
       actions: ACTIONS_BY_KIND.decision,
@@ -236,6 +289,12 @@ export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionI
       workspace_id: row.workspace_id,
       title: row.title,
       meta: null,
+      agent_name:
+        row.assigned_to && workerTypeById.get(row.assigned_to) === 'agent'
+          ? (workerNameById.get(row.assigned_to) ?? null)
+          : null,
+      assignee_name: row.assignee_name ?? null,
+      full_id: fullId(row.workspace_id, row.task_number),
       // Ждёт тот, на ком висит задача: агент сам вернуть её в работу не может.
       waiting_for: row.assigned_to && workerTypeById.get(row.assigned_to) === 'agent' ? 'agent' : 'human',
       age_hours: hoursSince(row.moved_to_column_at, now),
@@ -253,6 +312,9 @@ export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionI
       workspace_id: row.workspace_id,
       title,
       meta: row.error_text ?? row.error_code,
+      full_id: row.task_id ? fullId(row.workspace_id, input.taskNumbers?.[row.task_id]) : null,
+      agent_name: null,
+      assignee_name: null,
       waiting_for: 'human',
       age_hours: hoursSince(row.finished_at, now),
       actions: ACTIONS_BY_KIND.failed,
@@ -267,7 +329,11 @@ export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionI
       task_id: null,
       workspace_id: row.workspace_id,
       title: row.display_name ?? 'Участник',
+      // У перегрузки нет задачи — прототип показывает в строке имя участника.
+      full_id: row.display_name ?? null,
       meta: `${numberValue(row.total_load)} / ${numberValue(row.threshold)}`,
+      agent_name: null,
+      assignee_name: row.display_name ?? null,
       waiting_for: 'human',
       age_hours: null,
       actions: ACTIONS_BY_KIND.overload,
@@ -290,6 +356,9 @@ export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionI
       meta: row.connector_paused
         ? `${agent} · коннектор на паузе`
         : `${agent} · нет активного коннектора`,
+      full_id: null,
+      agent_name: row.agent_name,
+      assignee_name: null,
       waiting_for: 'agent',
       age_hours: hoursSince(row.waiting_since, now),
       actions: ACTIONS_BY_KIND.waiting_agent,
@@ -309,11 +378,22 @@ export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionI
   });
 }
 
+/** Пункты очереди, доступные сейчас (без отложенных). */
+export function buildAttentionQueue(input: BuildAttentionQueueInput): AttentionItem[] {
+  return assembleAttentionItems(input).filter((item) => !item.snoozed);
+}
+
+/** Отложенные пункты — вкладка «Отложенные» (прототип v11). */
+export function buildSnoozedAttentionQueue(input: BuildAttentionQueueInput): AttentionItem[] {
+  return assembleAttentionItems(input).filter((item) => item.snoozed);
+}
+
 function emptyCounters(): AttentionCounters {
   return {
     all: 0,
     agents: 0,
     humans: 0,
+    snoozed: 0,
     byKind: Object.fromEntries(ATTENTION_KINDS.map((kind) => [kind, 0])) as Record<AttentionKind, number>,
   };
 }
@@ -321,6 +401,11 @@ function emptyCounters(): AttentionCounters {
 export function countAttentionItems(items: AttentionItem[]): AttentionCounters {
   const counters = emptyCounters();
   for (const item of items) {
+    // Отложенный пункт не входит в «сейчас», но виден во вкладке «Отложенные».
+    if (item.snoozed) {
+      counters.snoozed += 1;
+      continue;
+    }
     counters.all += 1;
     if (item.waiting_for === 'agent') counters.agents += 1;
     else counters.humans += 1;
@@ -339,7 +424,16 @@ export function countAttentionItems(items: AttentionItem[]): AttentionCounters {
  */
 export function paginateAttentionQueue(
   items: AttentionItem[],
-  options: { filter?: AttentionFilter; limit?: number; cursor?: string | null } = {},
+  options: {
+    filter?: AttentionFilter;
+    limit?: number;
+    cursor?: string | null;
+    /**
+     * Счётчики вкладок не зависят от активной вкладки (прототип v11):
+     * «Все», «Агенты», «Люди» и «Отложенные» показывают числа по всей очереди.
+     */
+    counters?: AttentionCounters;
+  } = {},
 ): AttentionPage {
   const filter = options.filter ?? 'all';
   const limit = Math.min(Math.max(Math.trunc(options.limit ?? 20), 1), 100);
@@ -349,6 +443,7 @@ export function paginateAttentionQueue(
   const filtered = items.filter((item) => {
     if (filter === 'agents') return item.waiting_for === 'agent';
     if (filter === 'humans') return item.waiting_for === 'human';
+    if (filter === 'snoozed') return item.snoozed === true;
     return true;
   });
 
@@ -357,7 +452,7 @@ export function paginateAttentionQueue(
 
   return {
     items: page,
-    counters: countAttentionItems(filtered),
+    counters: options.counters ?? countAttentionItems(filtered),
     total: filtered.length,
     next_cursor: nextOffset < filtered.length ? String(nextOffset) : null,
   };

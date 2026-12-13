@@ -1,16 +1,21 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Loader2 } from 'lucide-react';
+import { ChevronDown, Loader2 } from 'lucide-react';
 import { BottomSheet } from '@/components/ui/BottomSheet';
-import { Button, Card, SectionHeader, Segments, TextArea } from '@/components/ui/desk-ui';
+import { Button, NotchedPanel, TextArea } from '@/components/ui/desk-ui';
 import { getAttentionQueue, runAttentionAction } from '@/lib/api/attention';
 import { getHandoffTargets, handoffEscalation, retryEscalation } from '@/lib/api/escalations';
+import { reviewTask } from '@/lib/api/flow';
 import {
   ATTENTION_ACTION_LABEL,
   ATTENTION_KIND_LABEL,
+  ATTENTION_KIND_TONE,
+  ATTENTION_TAG_STYLE,
   attentionItemActions,
+  attentionItemTitle,
+  attentionRowText,
   formatAttentionAge,
 } from '@/lib/attention';
 import type { AttentionFilter, AttentionItem, AttentionUiAction } from '@/types/attention';
@@ -18,7 +23,7 @@ import type { AttentionFilter, AttentionItem, AttentionUiAction } from '@/types/
 const MAX_ANSWER_LENGTH = 2000;
 const PAGE_SIZE = 20;
 
-type SubSheetKind = 'retry' | 'answer' | 'handoff' | 'reassign';
+type SubSheetKind = 'retry' | 'answer' | 'handoff' | 'reassign' | 'review';
 type SubSheet = { kind: SubSheetKind; item: AttentionItem } | null;
 
 export interface AttentionQueueSheetProps {
@@ -37,12 +42,16 @@ export interface AttentionQueueSheetProps {
  * Шторка очереди «Требует внимания» — одна на оба экрана (ADR RISK-00).
  * Источник — POST /api/attention/queue; счётчики и порядок считает сервер.
  *
+ * Разметка — 1:1 с прототипом docs/design/onitask-widget-dark-v11.html:
+ *   · заголовок с акцентной линией;
+ *   · вкладки-фильтры со счётчиками («Все», «Агенты», «Люди», «Отложенные»);
+ *   · строка-аккордеон: номер задачи и возраст, тест-тег вида, название,
+ *     а по раскрытию — детали, подсказка, действия и «Отложить до завтра»;
+ *   · подгрузка длинной очереди кнопкой «Показать ещё N» и автоматически.
+ *
  * F-5: Префетчинг — очередь загружается при монтировании компонента (enabled
  * не зависит от `open`), поэтому к моменту открытия шторки данные уже в кэше
  * React Query и шторка не пролагивает.
- *
- * F-6: min-height на контентной обёртке сохраняет стабильную высоту шторки при
- * переключении вкладок (пустая вкладка «Люди» не сжимает панель).
  */
 export function AttentionQueueSheet({
   open,
@@ -54,9 +63,14 @@ export function AttentionQueueSheet({
 }: AttentionQueueSheetProps) {
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<AttentionFilter>('all');
+  const [openId, setOpenId] = useState<string | null>(null);
   const [subSheet, setSubSheet] = useState<SubSheet>(null);
   const [answerText, setAnswerText] = useState('');
+  const [reasonText, setReasonText] = useState('');
+  const [showReason, setShowReason] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; action?: { label: string; run: () => void } } | null>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Префетчинг: enabled не зависит от `open` — данные грузятся при монтировании.
   const enabled = scope === 'all' || Boolean(workspaceId);
@@ -86,6 +100,7 @@ export function AttentionQueueSheet({
     [query.data],
   );
   const total = query.data?.pages[0]?.total ?? 0;
+  const counters = query.data?.pages[0]?.counters;
 
   const invalidate = () => {
     // Шторка и счётчик виджета живут под разными ключами (разная форма данных),
@@ -98,21 +113,30 @@ export function AttentionQueueSheet({
     });
   };
 
+  const showToast = (text: string, action?: { label: string; run: () => void }) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast({ text, action });
+    toastTimer.current = setTimeout(() => setToast(null), action ? 6000 : 4000);
+  };
+
   const closeSub = () => {
     setSubSheet(null);
     setAnswerText('');
+    setReasonText('');
+    setShowReason(false);
     setActionError(null);
   };
 
-  const finish = (item: AttentionItem | undefined) => {
+  const finish = (item: AttentionItem | undefined, message?: string) => {
     closeSub();
     invalidate();
     if (item) onTaskChanged?.(item);
+    if (message) showToast(message);
   };
 
   const retryMutation = useMutation({
     mutationFn: (taskId: string) => retryEscalation(taskId),
-    onSuccess: () => finish(subSheet?.item),
+    onSuccess: (_result, taskId) => finish(undefined, `Агент начал новый проход · ${taskId}`),
     onError: (error) =>
       setActionError(
         error instanceof Error ? error.message : 'Не удалось запустить задачу повторно',
@@ -122,7 +146,8 @@ export function AttentionQueueSheet({
   const answerMutation = useMutation({
     mutationFn: ({ taskId, answer }: { taskId: string; answer: string }) =>
       retryEscalation(taskId, answer),
-    onSuccess: () => finish(subSheet?.item),
+    onSuccess: (_result, variables) =>
+      finish(undefined, `Ответ отправлен агенту · ${variables.taskId}`),
     onError: (error) =>
       setActionError(
         error instanceof Error ? error.message : 'Не удалось отправить ответ',
@@ -133,9 +158,10 @@ export function AttentionQueueSheet({
     mutationFn: ({
       taskId,
       targetWorkerId,
-    }: { taskId: string; targetWorkerId: string }) =>
+    }: { taskId: string; targetWorkerId: string; targetName: string }) =>
       handoffEscalation(taskId, targetWorkerId),
-    onSuccess: () => finish(subSheet?.item),
+    onSuccess: (_result, variables) =>
+      finish(undefined, `Передано: ${variables.targetName} · ${variables.taskId}`),
     onError: (error) =>
       setActionError(
         error instanceof Error ? error.message : 'Не удалось передать задачу',
@@ -145,8 +171,9 @@ export function AttentionQueueSheet({
   const actionMutation = useMutation({
     mutationFn: (params: {
       item: AttentionItem;
-      action: 'return_to_work' | 'reassign';
+      action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze';
       targetWorkerId?: string;
+      targetName?: string;
     }) =>
       runAttentionAction({
         workspaceId: params.item.workspace_id,
@@ -155,10 +182,66 @@ export function AttentionQueueSheet({
         action: params.action,
         targetWorkerId: params.targetWorkerId,
       }),
-    onSuccess: (_result, variables) => finish(variables.item),
+    onSuccess: (_result, variables) => {
+      const id = variables.item.full_id ?? variables.item.id;
+      if (variables.action === 'snooze') {
+        finish(variables.item);
+        showToast(`Отложено до завтра · ${id}`, {
+          label: 'Отменить',
+          run: () => {
+            actionMutation.mutate({
+              item: variables.item,
+              action: 'unsnooze',
+            });
+          },
+        });
+        return;
+      }
+      if (variables.action === 'unsnooze') {
+        finish(variables.item, `Возвращено в очередь · ${id}`);
+        return;
+      }
+      if (variables.action === 'return_to_work') {
+        finish(variables.item, `Задача снова в работе · ${id}`);
+        return;
+      }
+      if (variables.action === 'reassign') {
+        finish(
+          variables.item,
+          `Задачи переданы: ${variables.targetName ?? '—'} · ${id}`,
+        );
+        return;
+      }
+      finish(variables.item);
+    },
     onError: (error) =>
       setActionError(
         error instanceof Error ? error.message : 'Не удалось выполнить действие',
+      ),
+  });
+
+  const reviewMutation = useMutation({
+    mutationFn: (params: {
+      taskId: string;
+      action: 'approve' | 'fix';
+      reason?: string;
+    }) => reviewTask(params.taskId, { action: params.action, reason: params.reason }),
+    onSuccess: (result, variables) => {
+      if ('error' in result && result.error) {
+        setActionError(result.error);
+        return;
+      }
+      const id = subSheet?.item.full_id ?? subSheet?.item.id ?? variables.taskId;
+      finish(
+        subSheet?.item,
+        variables.action === 'approve'
+          ? `Согласовано · ${id}`
+          : `Возвращено на доработку · ${id}`,
+      );
+    },
+    onError: (error) =>
+      setActionError(
+        error instanceof Error ? error.message : 'Не удалось принять решение',
       ),
   });
 
@@ -166,7 +249,8 @@ export function AttentionQueueSheet({
     retryMutation.isPending ||
     answerMutation.isPending ||
     handoffMutation.isPending ||
-    actionMutation.isPending;
+    actionMutation.isPending ||
+    reviewMutation.isPending;
 
   const targetsQuery = useQuery({
     queryKey: ['attention-targets', subSheet?.item.workspace_id ?? null],
@@ -211,6 +295,8 @@ export function AttentionQueueSheet({
   const openSub = (kind: SubSheetKind, item: AttentionItem) => {
     setActionError(null);
     setAnswerText('');
+    setReasonText('');
+    setShowReason(false);
     setSubSheet({ kind, item });
   };
 
@@ -225,28 +311,55 @@ export function AttentionQueueSheet({
       actionMutation.mutate({ item, action: 'return_to_work' });
       return;
     }
+    if (action === 'snooze') {
+      setActionError(null);
+      actionMutation.mutate({ item, action: 'snooze' });
+      return;
+    }
+    if (action === 'unsnooze') {
+      setActionError(null);
+      actionMutation.mutate({ item, action: 'unsnooze' });
+      return;
+    }
     openSub(action, item);
   };
 
-  const submitSub = (targetWorkerId?: string) => {
+  const submitSub = (target?: { id: string; name: string }) => {
     if (!subSheet || isPending) return;
     const { item, kind } = subSheet;
     if (kind === 'retry' && item.task_id) {
-      retryMutation.mutate(item.task_id);
+      retryMutation.mutate(item.full_id ?? item.task_id);
       return;
     }
     if (kind === 'answer' && item.task_id) {
       const answer = answerText.trim();
       if (answer.length === 0) return;
-      answerMutation.mutate({ taskId: item.task_id, answer });
+      answerMutation.mutate({ taskId: item.full_id ?? item.task_id, answer });
       return;
     }
-    if (kind === 'handoff' && item.task_id && targetWorkerId) {
-      handoffMutation.mutate({ taskId: item.task_id, targetWorkerId });
+    if (kind === 'handoff' && item.task_id && target) {
+      handoffMutation.mutate({
+        taskId: item.task_id,
+        targetWorkerId: target.id,
+        targetName: target.name,
+      });
       return;
     }
-    if (kind === 'reassign' && targetWorkerId) {
-      actionMutation.mutate({ item, action: 'reassign', targetWorkerId });
+    if (kind === 'reassign' && target) {
+      actionMutation.mutate({
+        item,
+        action: 'reassign',
+        targetWorkerId: target.id,
+        targetName: target.name,
+      });
+      return;
+    }
+    if (kind === 'review' && item.task_id) {
+      reviewMutation.mutate({
+        taskId: item.task_id,
+        action: showReason ? 'fix' : 'approve',
+        reason: showReason ? reasonText.trim() : undefined,
+      });
     }
   };
 
@@ -256,24 +369,68 @@ export function AttentionQueueSheet({
       : true,
   );
 
+  const tabs: Array<{ value: AttentionFilter; label: string; count: number }> = [
+    { value: 'all', label: 'Все', count: counters?.all ?? 0 },
+    { value: 'agents', label: 'Агенты', count: counters?.agents ?? 0 },
+    { value: 'humans', label: 'Люди', count: counters?.humans ?? 0 },
+  ];
+  if ((counters?.snoozed ?? 0) > 0) {
+    tabs.push({ value: 'snoozed', label: 'Отложенные', count: counters?.snoozed ?? 0 });
+  }
+
   return (
     <>
       <BottomSheet open={open} onClose={onClose}>
-        {/* min-height сохраняет стабильную высоту шторки при переключении
-            вкладок (например, пустая вкладка «Люди» не сжимает панель) */}
-        <div className="flex flex-col gap-4 px-4 pb-6 min-h-[35vh]">
-          <SectionHeader
-            title={`Требует внимания${total > 0 ? ` · ${total}` : ''}`}
-          />
-          <Segments<AttentionFilter>
-            options={[
-              { value: 'all', label: 'Все' },
-              { value: 'agents', label: 'Агенты' },
-              { value: 'humans', label: 'Люди' },
-            ]}
-            value={filter}
-            onChange={setFilter}
-          />
+        <div className="flex flex-col gap-4 px-4 pb-6">
+          {/* Заголовок шторки (прототип .sec) */}
+          <div className="flex items-center gap-2.5">
+            <span
+              className="h-[18px] w-0.5 rounded-full bg-accent-amber"
+              aria-hidden="true"
+            />
+            <h2 className="text-[17px] font-medium text-text">Требует внимания</h2>
+          </div>
+
+          {filter === 'snoozed' && (
+            <p className="-mt-2 text-xs font-medium leading-[14px] text-text-muted">
+              Вернутся в очередь завтра
+            </p>
+          )}
+
+          {/* Вкладки-фильтры со счётчиками (прототип .seg) */}
+          <div
+            role="group"
+            aria-label="Фильтр очереди"
+            className="flex w-full gap-0 rounded-[4px] border p-[2px]"
+            style={{
+              backgroundColor: '#101010',
+              borderColor: 'rgba(255, 255, 255, 0.2)',
+              borderWidth: 1,
+            }}
+          >
+            {tabs.map((tab) => {
+              const isActive = filter === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => {
+                    setFilter(tab.value);
+                    setOpenId(null);
+                  }}
+                  className="flex min-h-9 flex-1 items-center justify-center rounded-[2px] px-1 text-xs font-medium leading-[18px]"
+                  style={{
+                    backgroundColor: isActive ? '#202020' : 'transparent',
+                    color: isActive ? '#FAFAFA' : '#8B8B8B',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {tab.label} {tab.count}
+                </button>
+              );
+            })}
+          </div>
 
           {query.isLoading && (
             <div
@@ -292,97 +449,48 @@ export function AttentionQueueSheet({
               <p className="text-sm text-text-muted">
                 Не удалось загрузить очередь
               </p>
-              <Button
-                variant="outline"
-                onClick={() => void query.refetch()}
-              >
+              <Button variant="outline" onClick={() => void query.refetch()}>
                 Попробовать ещё раз
               </Button>
             </div>
           )}
+
+          {/* Пустое состояние (прототип .empty) */}
           {query.isSuccess && items.length === 0 && (
-            <Card notch={8}>
+            <NotchedPanel corner="panel" notch={8} borderWidth={1} border="var(--color-line)" fill="var(--color-surface)">
               <div className="flex flex-col items-center gap-1 px-4 py-8 text-center">
                 <p className="text-sm font-medium text-text">
-                  Ничего не ждёт вашего решения
+                  Нет задач, ожидающих решения
                 </p>
-                <p className="text-body-sm text-text-muted">
+                <p className="text-xs leading-4 text-text-muted">
                   Все задачи продолжают выполняться
                 </p>
+                <Button variant="outline" className="mt-4 h-10" onClick={onClose}>
+                  Закрыть
+                </Button>
               </div>
-            </Card>
+            </NotchedPanel>
           )}
 
-          {items.map((item) => {
-            const age = formatAttentionAge(item.age_hours);
-            const actions = attentionItemActions(item);
-            const ordered = [
-              ...actions.filter((action) => action !== 'open'),
-              ...actions.filter((action) => action === 'open'),
-            ];
-            return (
-              <Card key={item.id} notch={8}>
-                <article
-                  className="flex flex-col gap-3 p-4"
-                  aria-label={`${ATTENTION_KIND_LABEL[item.kind]}: ${item.title}`}
-                >
-                  <div className="flex flex-col gap-1">
-                    <span className="text-xs font-medium text-text-muted">
-                      {ATTENTION_KIND_LABEL[item.kind]}
-                      {item.waiting_for === 'agent'
-                        ? ' · ждёт агента'
-                        : ' · ждёт человека'}
-                    </span>
-                    <h3 className="text-[15px] font-medium text-text">
-                      {item.title}
-                    </h3>
-                  </div>
-                  {(item.meta || age) && (
-                    <div className="flex flex-col gap-1">
-                      {item.meta && (
-                        <span className="text-body-sm text-text-muted">
-                          {item.meta}
-                        </span>
-                      )}
-                      {age && (
-                        <span className="text-body-sm text-text-muted">
-                          В ожидании: {age}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {ordered.map((action, index) => (
-                    <Button
-                      key={action}
-                      variant={
-                        index === 0 && action !== 'open' ? 'solid' : 'outline'
-                      }
-                      disabled={isPending}
-                      onClick={() => handleAction(action, item)}
-                    >
-                      {action === 'return_to_work' &&
-                        actionMutation.isPending && (
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                        )}
-                      {ATTENTION_ACTION_LABEL[action]}
-                    </Button>
-                  ))}
-                </article>
-              </Card>
-            );
-          })}
+          {/* Строки очереди */}
+          {items.map((item) => (
+            <AttentionRow
+              key={item.id}
+              item={item}
+              expanded={openId === item.id}
+              onToggle={() => setOpenId(openId === item.id ? null : item.id)}
+              onAction={(action) => handleAction(action, item)}
+              disabled={isPending}
+            />
+          ))}
 
+          {/* Длинная очередь: «Показать ещё N» + автоподгрузка у нижнего края */}
           {query.hasNextPage && (
-            <Button
-              variant="outline"
-              disabled={query.isFetchingNextPage}
-              onClick={() => void query.fetchNextPage()}
-            >
-              {query.isFetchingNextPage && (
-                <Loader2 className="h-4 w-4 animate-spin" />
-              )}
-              Показать ещё
-            </Button>
+            <MoreButton
+              remaining={Math.max(total - items.length, 0)}
+              loading={query.isFetchingNextPage}
+              onLoad={() => void query.fetchNextPage()}
+            />
           )}
         </div>
       </BottomSheet>
@@ -390,6 +498,7 @@ export function AttentionQueueSheet({
       {/* Подтверждение повтора */}
       <BottomSheet open={subSheet?.kind === 'retry'} onClose={closeSub} stacked>
         <div className="flex flex-col gap-4 px-4 pb-6">
+          <BackToQueue onClick={closeSub} />
           <div className="flex flex-col gap-2">
             <h3 className="text-[17px] font-semibold text-text">
               Попробовать задачу снова?
@@ -423,10 +532,14 @@ export function AttentionQueueSheet({
       {/* Ответ агенту */}
       <BottomSheet open={subSheet?.kind === 'answer'} onClose={closeSub} stacked>
         <div className="flex flex-col gap-4 px-4 pb-6">
+          <BackToQueue onClick={closeSub} />
           <div className="flex flex-col gap-2">
             <h3 className="text-[17px] font-semibold text-text">
               Ответить агенту
             </h3>
+            <p className="font-mono text-xs text-text-muted">
+              {subSheet ? (subSheet.item.full_id ?? subSheet.item.title) : ''}
+            </p>
             <p className="text-sm leading-5 text-text-muted">
               Ответ уйдёт комментарием в задачу и попадёт агенту в контекст
               следующей попытки.
@@ -441,7 +554,7 @@ export function AttentionQueueSheet({
             aria-label="Ответ агенту"
           />
           {actionError && (
-            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">
+            <p className="text-xs text-[var(--color-priority-red-text)]" role="alert">
               {actionError}
             </p>
           )}
@@ -461,6 +574,80 @@ export function AttentionQueueSheet({
         </div>
       </BottomSheet>
 
+      {/* Ревью-решение по сдаче */}
+      <BottomSheet open={subSheet?.kind === 'review'} onClose={closeSub} stacked>
+        <div className="flex flex-col gap-4 px-4 pb-6">
+          <BackToQueue onClick={closeSub} />
+          <div className="flex flex-col gap-1">
+            <span className="text-[15px] font-medium text-text">Ревью решения</span>
+            <span className="text-[13px] text-text-muted">
+              Оцените сдачу и примите решение
+            </span>
+          </div>
+          <p className="font-mono text-xs text-text-muted">
+            {subSheet ? (subSheet.item.full_id ?? subSheet.item.title) : ''}
+          </p>
+          {actionError && (
+            <p className="text-xs text-[var(--color-priority-red-text)]" role="alert">
+              {actionError}
+            </p>
+          )}
+          {showReason && (
+            <div className="flex flex-col gap-3">
+              <TextArea
+                value={reasonText}
+                onChange={setReasonText}
+                placeholder="Что не так — укажите, что поправить…"
+                maxLength={MAX_ANSWER_LENGTH}
+                disabled={isPending}
+                aria-label="Причина возврата"
+              />
+              <div className="flex gap-2">
+                <Button
+                  variant="outline"
+                  className="flex-1"
+                  disabled={isPending}
+                  onClick={() => {
+                    setShowReason(false);
+                    setReasonText('');
+                  }}
+                >
+                  Отмена
+                </Button>
+                <Button
+                  variant="solid"
+                  className="flex-1"
+                  disabled={isPending || reasonText.trim().length === 0}
+                  onClick={() => submitSub()}
+                >
+                  Вернуть
+                </Button>
+              </div>
+            </div>
+          )}
+          {!showReason && (
+            <div className="flex flex-col gap-2">
+              <Button
+                variant="solid"
+                fill="#22C573"
+                textColor="#FAFAFA"
+                disabled={isPending}
+                onClick={() => submitSub()}
+              >
+                {reviewMutation.isPending ? 'Согласуем…' : '✔ Согласовать'}
+              </Button>
+              <Button
+                variant="outline"
+                disabled={isPending}
+                onClick={() => setShowReason(true)}
+              >
+                ✖ Вернуть на доработку
+              </Button>
+            </div>
+          )}
+        </div>
+      </BottomSheet>
+
       {/* Передать человеку / переназначить задачи перегруженного участника */}
       <BottomSheet
         open={
@@ -470,15 +657,19 @@ export function AttentionQueueSheet({
         stacked
       >
         <div className="flex flex-col gap-4 px-4 pb-6">
+          <BackToQueue onClick={closeSub} />
           <div className="flex flex-col gap-2">
             <h3 className="text-[17px] font-semibold text-text">
               {subSheet?.kind === 'reassign'
-                ? 'Переназначить задачи?'
+                ? 'Кому передать задачи?'
                 : 'Передать человеку?'}
             </h3>
+            <p className="font-mono text-xs text-text-muted">
+              {subSheet ? (subSheet.item.full_id ?? subSheet.item.title) : ''}
+            </p>
             <p className="text-sm leading-5 text-text-muted">
               {subSheet?.kind === 'reassign'
-                ? 'Задачи участника в работе и на ревью перейдут выбранному человеку. Подзадачи не трогаются.'
+                ? `${subSheet.item.assignee_name ?? 'Участник'} перегружен: пока нагрузка не снизится, агент не сможет назначать на него новые задачи. Задачи участника в работе и на ревью перейдут выбранному человеку. Подзадачи не трогаются.`
                 : 'Агент не смог выполнить задачу. Выберите исполнителя: задача уйдёт ему без агента, история и файлы сохранятся.'}
             </p>
           </div>
@@ -492,7 +683,7 @@ export function AttentionQueueSheet({
             </div>
           )}
           {targetsQuery.isError && (
-            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">
+            <p className="text-xs text-[var(--color-priority-red-text)]" role="alert">
               Не удалось загрузить участников
             </p>
           )}
@@ -506,13 +697,18 @@ export function AttentionQueueSheet({
               key={target.id}
               variant="outline"
               disabled={isPending}
-              onClick={() => submitSub(target.id)}
+              onClick={() =>
+                submitSub({
+                  id: target.id,
+                  name: target.display_name || 'Без имени',
+                })
+              }
             >
               {target.display_name || 'Без имени'}
             </Button>
           ))}
           {actionError && (
-            <p className="text-body-sm text-[var(--color-priority-red-text)]" role="alert">
+            <p className="text-xs text-[var(--color-priority-red-text)]" role="alert">
               {actionError}
             </p>
           )}
@@ -521,6 +717,343 @@ export function AttentionQueueSheet({
           </Button>
         </div>
       </BottomSheet>
+
+      {/* Тост (прототип .toast) */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed left-1/2 z-[10050] -translate-x-1/2"
+          style={{ bottom: 24, width: 'min(calc(100% - 32px), 358px)' }}
+        >
+          <NotchedPanel corner="panel" notch={8} borderWidth={0} fill="var(--color-card)">
+            <div
+              className="flex w-full items-center justify-between gap-3"
+              style={{ padding: '12px 16px' }}
+            >
+              <span className="text-sm leading-[18px] text-text">{toast.text}</span>
+              {toast.action && (
+                <button
+                  type="button"
+                  className="flex-none border-0 bg-transparent px-2.5 text-sm font-semibold"
+                  style={{ color: 'var(--color-accent)', minHeight: 36 }}
+                  onClick={() => {
+                    toast.action?.run();
+                    setToast(null);
+                  }}
+                >
+                  {toast.action.label}
+                </button>
+              )}
+            </div>
+          </NotchedPanel>
+        </div>
+      )}
     </>
+  );
+}
+
+/**
+ * Строка очереди — аккордеон (прототип .row):
+ * свёрнутая = один взгляд (номер, возраст, тег, название),
+ * раскрытая = детали и действия.
+ */
+function AttentionRow({
+  item,
+  expanded,
+  onToggle,
+  onAction,
+  disabled,
+}: {
+  item: AttentionItem;
+  expanded: boolean;
+  onToggle: () => void;
+  onAction: (action: AttentionUiAction) => void;
+  disabled: boolean;
+}) {
+  const age = formatAttentionAge(item.age_hours);
+  const tone = ATTENTION_KIND_TONE[item.kind];
+  const text = attentionRowText(item);
+  const actions = rowActions(item);
+
+  return (
+    <NotchedPanel
+      corner="panel"
+      notch={8}
+      borderWidth={1}
+      border="var(--color-line)"
+      fill="var(--color-surface)"
+    >
+      <article
+        className="flex flex-col"
+        aria-label={`${ATTENTION_KIND_LABEL[item.kind]} ${item.full_id ?? ''}: ${attentionItemTitle(item)}`}
+      >
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className="flex w-full flex-col gap-1.5 border-0 bg-transparent p-3 text-left"
+        >
+          <span className="flex items-center justify-between gap-2">
+            <span
+              className="font-mono text-xs"
+              style={{
+                color: (item.age_hours ?? 0) >= 24 ? 'var(--color-text)' : 'var(--color-text-muted)',
+                fontWeight: (item.age_hours ?? 0) >= 24 ? 600 : undefined,
+              }}
+            >
+              {item.full_id ? `${item.full_id} · ` : ''}
+              {age ? `ждёт ${age}` : ''}
+            </span>
+            <span
+              className="inline-flex items-center rounded-[4px] border px-1.5 py-0.5 text-xs font-medium leading-[14px]"
+              style={ATTENTION_TAG_STYLE[tone]}
+            >
+              {ATTENTION_KIND_LABEL[item.kind]}
+            </span>
+          </span>
+
+          <span className="flex items-start justify-between gap-2">
+            <h3
+              className={`text-[15px] font-medium leading-5 text-text ${
+                expanded ? '' : 'line-clamp-1'
+              }`}
+            >
+              {attentionItemTitle(item)}
+            </h3>
+            <ChevronDown
+              width={16}
+              height={16}
+              className={`flex-none transition-transform ${
+                expanded ? 'rotate-180' : ''
+              }`}
+              style={{ color: '#8B8B8B', marginTop: 2 }}
+              aria-hidden="true"
+            />
+          </span>
+        </button>
+
+        {expanded && (
+          <div className="flex flex-col gap-3 px-3 pb-3">
+            <div className="flex flex-col gap-1">
+              <span className="text-sm leading-[18px] text-text">{text.l1}</span>
+              {text.l2 && (
+                <span className="text-xs leading-[14px] text-text-muted">{text.l2}</span>
+              )}
+            </div>
+
+            {text.hint && (
+              <p
+                className="rounded-[4px] border p-2 text-xs leading-4 text-text"
+                style={{
+                  borderColor: 'var(--color-line)',
+                  background: 'var(--color-surface)',
+                }}
+              >
+                {text.hint}
+              </p>
+            )}
+
+            <div
+              className="grid gap-2"
+              style={{ gridTemplateColumns: '1.3fr 1fr' }}
+            >
+              {actions.map((action, index) => (
+                <ActionButton
+                  key={action.action}
+                  action={action.action}
+                  variant={action.variant}
+                  short={action.short}
+                  span2={action.span2}
+                  disabled={disabled}
+                  onClick={() => onAction(action.action)}
+                  className={index === 0 ? '' : 'col-start-auto'}
+                />
+              ))}
+            </div>
+
+            {/* Отложить до завтра — ghost-кнопка (прототип .btn.ghost) */}
+            {!item.snoozed && (
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => onAction('snooze')}
+                className="flex min-h-10 w-full items-center justify-center border-0 bg-transparent p-0 text-[13px] font-medium text-text-muted"
+              >
+                {ATTENTION_ACTION_LABEL.snooze}
+              </button>
+            )}
+          </div>
+        )}
+      </article>
+    </NotchedPanel>
+  );
+}
+
+/**
+ * Набор действий строки — по виду сигнала (прототип renderQueue).
+ *
+ * Список берётся у API (attentionItemActions): кнопка, которой сервер не
+ * умеет отвечать, хуже отсутствующей.
+ */
+function rowActions(item: AttentionItem): Array<{
+  action: AttentionUiAction;
+  variant: 'solid' | 'outline';
+  short?: string;
+  span2?: boolean;
+}> {
+  if (item.snoozed) {
+    return [{ action: 'unsnooze', variant: 'outline' }];
+  }
+
+  const allowed = new Set(attentionItemActions(item));
+  const layout: Array<{
+    action: AttentionUiAction;
+    variant: 'solid' | 'outline';
+    short?: string;
+    span2?: boolean;
+  }> = [];
+
+  switch (item.kind) {
+    case 'decision':
+    case 'question':
+      layout.push(
+        { action: 'answer', variant: 'solid' },
+        { action: 'open', variant: 'outline', short: 'Открыть' },
+      );
+      break;
+    case 'failed':
+      layout.push(
+        { action: 'retry', variant: 'solid', short: 'Повторить' },
+        { action: 'open', variant: 'outline', short: 'Открыть' },
+      );
+      break;
+    case 'unblocked':
+      layout.push(
+        { action: 'return_to_work', variant: 'solid', short: 'В работу' },
+        { action: 'open', variant: 'outline', short: 'Открыть' },
+      );
+      break;
+    case 'review':
+      layout.push(
+        { action: 'review', variant: 'solid', short: 'Решение' },
+        { action: 'open', variant: 'outline', short: 'Открыть' },
+      );
+      break;
+    case 'overload':
+      layout.push({ action: 'reassign', variant: 'solid' });
+      break;
+    default:
+      layout.push({ action: 'open', variant: 'outline', short: 'Открыть' });
+      break;
+  }
+
+  return layout.filter((entry) => allowed.has(entry.action));
+}
+
+/**
+ * Кнопка действия с подменой подписи на короткую, если длинная не влезла
+ * (прототип fitLabels: «Попробовать снова» → «Повторить»).
+ */
+function ActionButton({
+  action,
+  variant,
+  short,
+  span2,
+  disabled,
+  onClick,
+}: {
+  action: AttentionUiAction;
+  variant: 'solid' | 'outline';
+  short?: string;
+  span2?: boolean;
+  disabled: boolean;
+  onClick: () => void;
+  className?: string;
+}) {
+  const labelRef = useRef<HTMLSpanElement>(null);
+  const [useShort, setUseShort] = useState(false);
+  const long = ATTENTION_ACTION_LABEL[action];
+
+  useEffect(() => {
+    const el = labelRef.current;
+    if (!el) return;
+    const check = () => setUseShort(el.scrollWidth > el.clientWidth + 1);
+    check();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(check);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [long, short]);
+
+  return (
+    <Button
+      variant={variant}
+      disabled={disabled}
+      onClick={onClick}
+      className={`h-11 ${span2 ? 'col-span-2' : ''}`}
+    >
+      <span
+        ref={labelRef}
+        className="block w-full overflow-hidden text-center whitespace-nowrap"
+      >
+        {useShort && short ? short : long}
+      </span>
+    </Button>
+  );
+}
+
+/** «← Очередь» — возврат из подшторки к списку (прототип .back). */
+function BackToQueue({ onClick }: { onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="-mt-1 -mb-2 inline-flex items-center gap-1 self-start border-0 bg-transparent p-0 text-[13px] font-medium text-text-muted"
+    >
+      <ChevronDown
+        width={16}
+        height={16}
+        style={{ transform: 'rotate(90deg)' }}
+        aria-hidden="true"
+      />
+      Очередь
+    </button>
+  );
+}
+
+/**
+ * «Показать ещё N»: кнопка + автоподгрузка, когда она доходит до видимой
+ * области шторки (прототип IntersectionObserver).
+ */
+function MoreButton({
+  remaining,
+  loading,
+  onLoad,
+}: {
+  remaining: number;
+  loading: boolean;
+  onLoad: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting) && !loading) onLoad();
+      },
+      { rootMargin: '120px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [loading, onLoad]);
+
+  return (
+    <div ref={ref} style={{ marginTop: 8 }}>
+      <Button variant="outline" disabled={loading} onClick={onLoad}>
+        {loading ? 'Загружаем…' : `Показать ещё ${remaining}`}
+      </Button>
+    </div>
   );
 }

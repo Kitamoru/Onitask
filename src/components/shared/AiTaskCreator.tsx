@@ -29,12 +29,26 @@ import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
 import { useSearchActive } from '@/components/shared/SearchActiveContext';
 
+/**
+ * Насколько вьюпорт должен сжаться, чтобы считать это открытой клавиатурой.
+ * Сама клавиатура занимает 250–350px, а свёрнутая шапка Telegram — десятки.
+ */
+const KEYBOARD_MIN_DELTA_PX = 120;
+
 export function AiTaskCreator() {
-  const { initData } = useTelegramAuth();
+  const { initData, viewportHeight, viewportStableHeight } = useTelegramAuth();
   const { loadBoardsData, state } = useData();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
-  const { searchActive } = useSearchActive();
+  const { searchActive, searchFocused } = useSearchActive();
+
+  // Клавиатура открыта — Telegram сжал видимую область. Порог отсекает
+  // случаи, когда вьюпорт уменьшился не из-за клавиатуры (свернутая
+  // шапка Telegram и т.п.).
+  const keyboardOpen =
+    viewportHeight > 0 &&
+    viewportStableHeight > 0 &&
+    viewportStableHeight - viewportHeight > KEYBOARD_MIN_DELTA_PX;
 
   const handleCenterClick = useCallback(() => {
     setOpen(true);
@@ -72,7 +86,9 @@ export function AiTaskCreator() {
       {!hasNoBoards && (
         <BottomMenu
           onCenterClick={handleCenterClick}
-          hidden={searchActive}
+          // Пока открыта клавиатура, меню перекрывает выдачу поиска:
+          // оно стоит над клавиатурой в resize-режиме Android WebView.
+          hidden={searchActive || searchFocused || keyboardOpen}
         />
       )}
 

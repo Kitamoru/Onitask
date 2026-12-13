@@ -19,21 +19,35 @@ const fetchMock = vi.fn();
 function makeClient(options: {
   workers?: Array<{ workspace_id: string | null }>;
   workersError?: unknown;
+  /** Доски с префиксами — из них роут собирает «ALP-41». */
+  workspaces?: Array<{ id: string; task_prefix: string | null }>;
+  workspacesError?: unknown;
   rpcData?: unknown;
   rpcError?: unknown;
 } = {}) {
   const rpcCalls: Array<{ fn: string; args: Record<string, unknown> }> = [];
 
-  const from = vi.fn(() => {
+  const from = vi.fn((table: string) => {
     const chain: Record<string, unknown> = {};
     chain.select = vi.fn(() => chain);
     chain.eq = vi.fn(() => chain);
+    chain.in = vi.fn(() => chain);
     chain.then = (resolve: (value: unknown) => unknown) =>
       Promise.resolve(
-        resolve({
-          data: options.workers ?? [{ workspace_id: 'ws-1' }],
-          error: options.workersError ?? null,
-        }),
+        resolve(
+          table === 'workspaces'
+            ? {
+                data: options.workspaces ?? [
+                  { id: 'ws-1', task_prefix: 'ALP' },
+                  { id: 'ws-2', task_prefix: 'BET' },
+                ],
+                error: options.workspacesError ?? null,
+              }
+            : {
+                data: options.workers ?? [{ workspace_id: 'ws-1' }],
+                error: options.workersError ?? null,
+              },
+        ),
       );
     return chain;
   });
@@ -175,6 +189,7 @@ describe('POST /api/search — лексика', () => {
             column: 'backlog',
             priority: 'high',
             channel: 'exact',
+            prefix: 'BET',
           },
         ],
       },
@@ -240,7 +255,7 @@ describe('POST /api/search — смысл', () => {
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toEqual({
       success: true,
-      data: { items: [{ id: 'task-9', similarity: 0.84 }], reason: null },
+      data: { items: [{ id: 'task-9', similarity: 0.84, prefix: null }], reason: null },
     });
 
     const [url, init] = fetchMock.mock.calls[0];

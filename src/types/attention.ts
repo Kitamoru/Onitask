@@ -15,7 +15,8 @@ export type AttentionKind =
 
 export type AttentionWaitingFor = 'agent' | 'human';
 
-export type AttentionFilter = 'all' | 'agents' | 'humans';
+/** 'snoozed' — отложенные пункты (прототип v11: вкладка «Отложенные»). */
+export type AttentionFilter = 'all' | 'agents' | 'humans' | 'snoozed';
 
 export interface AttentionItem {
   /** Стабильный ключ пункта: `${kind}:${ref_id}` */
@@ -26,6 +27,14 @@ export interface AttentionItem {
   workspace_id: string;
   title: string;
   meta: string | null;
+  /** Агент, которому принадлежит сигнал (эскалация, падение, снятый блокер). */
+  agent_name?: string | null;
+  /** Человек-исполнитель (ревью, снятый блокер). */
+  assignee_name?: string | null;
+  /** Пункт отложен до утра (прототип v11). */
+  snoozed?: boolean;
+  /** Номер задачи в доске («ALP-41») — как в прототипе. */
+  full_id?: string | null;
   waiting_for: AttentionWaitingFor;
   age_hours: number | null;
   actions: string[];
@@ -35,6 +44,8 @@ export interface AttentionCounters {
   all: number;
   agents: number;
   humans: number;
+  /** Отложенные пункты — для вкладки «Отложенные». */
+  snoozed: number;
   byKind: Record<AttentionKind, number>;
 }
 
@@ -52,4 +63,10 @@ export type AttentionUiAction =
   | 'answer'
   | 'handoff'
   | 'return_to_work'
-  | 'reassign';
+  | 'reassign'
+  /** Ревью-решение по сдаче (approve / fix). */
+  | 'review'
+  /** Отложить пункт до завтра. */
+  | 'snooze'
+  /** Вернуть отложенный пункт в очередь. */
+  | 'unsnooze';

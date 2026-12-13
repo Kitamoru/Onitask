@@ -1,8 +1,6 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
-import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
-import { CountBadge } from '@/components/ui/desk-ui/CountBadge';
 import { getAttentionQueue } from '@/lib/api/attention';
 import { attentionItemsLabel } from '@/lib/attention';
 
@@ -18,10 +16,15 @@ export interface AttentionWidgetProps {
  * экранах (ADR-2026-12-11 · RISK-00). Счётчик приходит с сервера: клиент
  * ничего не считает сам.
  *
+ * Визуальная структура — 1:1 с прототипом
+ * docs/design/onitask-widget-dark-v11.html (renderCard):
+ *   · акцентная вертикальная линия слева (2×18, радиус 999);
+ *   · заголовок 17px/medium основным текстом;
+ *   · счётчик справа: контурный 0 либо залитый акцентом;
+ *   · подпись «Сигналы по …» 14px основным текстом;
+ *   · пустое состояние «Ничего не ждёт вашего решения».
+ *
  * Запрос лёгкий: limit=1, нужны только счётчики (они считаются до нарезки).
- * Визуальная структура соответствует прототипу docs/design/onitask-widget-dark-v11.html:
- * акцентная вертикальная линия слева, заголовок, подпись «Сигналы по…»,
- * счётчик в оранжевом бейдже (если >0) или контурном (если 0), пустое состояние.
  */
 export function AttentionWidget({ scope, workspaceId, onOpen }: AttentionWidgetProps) {
   const enabled = scope === 'all' || Boolean(workspaceId);
@@ -44,41 +47,54 @@ export function AttentionWidget({ scope, workspaceId, onOpen }: AttentionWidgetP
       onClick={onOpen}
       disabled={!enabled}
       aria-label={`Требует внимания: ${total} ${attentionItemsLabel(total)}`}
-      className="block w-full text-left disabled:cursor-default"
+      className="block w-full border-0 bg-transparent p-0 text-left text-text disabled:cursor-default"
     >
-      <NotchedPanel
-        corner="action"
-        radius={4}
-        notch={8}
-        borderWidth={1}
-        border="var(--color-line)"
-        fill="var(--color-surface)"
-        contentClassName="flex items-center justify-between gap-3 p-3"
-      >
-        {/* Акцентная вертикальная линия слева, как в прототипе (.bar) */}
-        <span className="h-4 w-0.5 bg-accent-amber flex-none" aria-hidden="true" />
-        <span className="flex flex-col gap-1">
-          <span className="text-xs font-medium leading-[14px] text-text-muted">
+      {/* Заголовок + счётчик (прототип .sec) */}
+      <span className="flex items-center justify-between gap-2.5">
+        <span className="flex items-center gap-2.5">
+          {/* Акцентная вертикальная линия слева, как в прототипе (.bar) */}
+          <span className="h-[18px] w-0.5 rounded-full bg-accent-amber" aria-hidden="true" />
+          <span className="text-[17px] font-medium leading-6 text-text">
             Требует внимания
           </span>
-          <span className="text-body-sm text-text-muted">
-            {scope === 'all' ? 'Сигналы по всем вашим доскам' : 'Сигналы по этой доске'}
-          </span>
         </span>
-        {isPending ? (
-          <CountBadge>…</CountBadge>
-        ) : total > 0 ? (
-          <span className="bg-accent-amber border-accent-amber text-accent-ink">
-            <CountBadge>{total}</CountBadge>
-          </span>
-        ) : (
-          <CountBadge>{total}</CountBadge>
-        )}
-      </NotchedPanel>
+        <span
+          className="rounded-[10px] border px-3 py-1.5 text-[13px] tabular-nums"
+          style={
+            total > 0
+              ? {
+                  background: 'var(--color-accent)',
+                  borderColor: 'var(--color-accent)',
+                  color: 'var(--color-accent-ink)',
+                  fontWeight: 600,
+                }
+              : {
+                  background: 'transparent',
+                  borderColor: 'var(--color-line)',
+                  color: 'var(--color-text-muted)',
+                }
+          }
+        >
+          {isPending ? '…' : total}
+        </span>
+      </span>
+
+      {/* Подпись (прототип .sig-cap) */}
+      <span
+        className="block text-[14px] leading-5 text-text"
+        style={{ marginTop: 8 }}
+      >
+        {scope === 'all' ? 'Сигналы по всем вашим доскам' : 'Сигналы по этой доске'}
+      </span>
+
+      {/* Пустое состояние (прототип .oldest) */}
       {empty && (
-        <p className="mt-1 text-body-sm text-text-muted">
+        <span
+          className="block text-[12px] font-medium leading-[14px] text-text-muted"
+          style={{ marginTop: 4 }}
+        >
           Ничего не ждёт вашего решения
-        </p>
+        </span>
       )}
     </button>
   );

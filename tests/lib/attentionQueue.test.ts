@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildAttentionQueue,
+  buildSnoozedAttentionQueue,
   countAttentionItems,
   paginateAttentionQueue,
   type BuildAttentionQueueInput,
@@ -242,5 +243,71 @@ describe('countAttentionItems / paginateAttentionQueue', () => {
   it('не падает на мусорном курсоре и не отдаёт больше 100 строк', () => {
     expect(paginateAttentionQueue(items, { cursor: 'abc' }).items).toHaveLength(3);
     expect(paginateAttentionQueue(items, { limit: 5000 }).items).toHaveLength(3);
+  });
+});
+
+/**
+ * Отложенные пункты (прототип v11): «Отложить до завтра» прячет пункт из
+ * очереди, но не теряет его — он живёт во вкладке «Отложенные».
+ */
+describe('отложенные пункты', () => {
+  const snoozedRows = {
+    orphanRows: [
+      { id: 't-3', title: 'Блокер снят', workspace_id: 'ws-1', assigned_to: null, moved_to_column_at: hoursAgo(4) },
+    ],
+    stateRows: [
+      { workspace_id: 'ws-1', item_kind: 'unblocked', item_ref: 't-3', processed_at: null, snoozed_until: hoursAgo(-2) },
+    ],
+  };
+
+  it('отложенный пункт не попадает в обычную очередь, но виден в своей вкладке', () => {
+    expect(buildAttentionQueue(baseInput(snoozedRows))).toHaveLength(0);
+
+    const snoozed = buildSnoozedAttentionQueue(baseInput(snoozedRows));
+    expect(snoozed).toHaveLength(1);
+    expect(snoozed[0].snoozed).toBe(true);
+  });
+
+  it('счётчик отложенных виден на вкладках, а «сейчас» его не считает', () => {
+    const now = buildAttentionQueue(baseInput(snoozedRows));
+    const later = buildSnoozedAttentionQueue(baseInput(snoozedRows));
+
+    const counters = countAttentionItems([...now, ...later]);
+    expect(counters.all).toBe(0);
+    expect(counters.snoozed).toBe(1);
+  });
+
+  it('фильтр «отложенные» отдаёт только отложенные пункты', () => {
+    const page = paginateAttentionQueue(
+      buildSnoozedAttentionQueue(baseInput(snoozedRows)),
+      { filter: 'snoozed' },
+    );
+    expect(page.items).toHaveLength(1);
+    expect(page.items[0].snoozed).toBe(true);
+    expect(page.total).toBe(1);
+  });
+});
+
+/** Номер задачи в доске собирается из префикса доски и task_number. */
+describe('full_id', () => {
+  it('«ALP-41» из префикса доски и номера', () => {
+    const items = buildAttentionQueue(baseInput({
+      reviewRows: [
+        { id: 't-1', title: 'Ревью', workspace_id: 'ws-1', reviewer_id: 'w-1', task_number: 41, moved_to_column_at: hoursAgo(2) },
+      ],
+      taskPrefixByWorkspace: { 'ws-1': 'ALP' },
+    }));
+
+    expect(items[0].full_id).toBe('ALP-41');
+  });
+
+  it('без префикса номера нет — пусто, а не мусор', () => {
+    const items = buildAttentionQueue(baseInput({
+      reviewRows: [
+        { id: 't-1', title: 'Ревью', workspace_id: 'ws-1', reviewer_id: 'w-1', task_number: 41, moved_to_column_at: hoursAgo(2) },
+      ],
+    }));
+
+    expect(items[0].full_id).toBeNull();
   });
 });

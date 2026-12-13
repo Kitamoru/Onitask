@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   ATTENTION_KIND_LABEL,
+  ATTENTION_KIND_TONE,
   attentionItemActions,
+  attentionItemTitle,
   attentionItemsLabel,
+  attentionRowText,
   formatAttentionAge,
 } from '@/lib/attention';
 import type { AttentionItem, AttentionKind } from '@/types/attention';
@@ -57,8 +60,11 @@ describe('attentionItemActions', () => {
     expect(attentionItemActions(makeItem({ kind: 'failed', task_id: null }))).toEqual([]);
   });
 
-  it('ревью: только переход в задачу', () => {
-    expect(attentionItemActions(makeItem({ kind: 'review' }))).toEqual(['open']);
+  it('ревью: переход в задачу и ревью-решение', () => {
+    expect(attentionItemActions(makeItem({ kind: 'review' }))).toEqual([
+      'open',
+      'review',
+    ]);
   });
 });
 
@@ -70,7 +76,8 @@ describe('formatAttentionAge', () => {
   it('округляет вниз до часов и дней', () => {
     expect(formatAttentionAge(0.4)).toBe('меньше часа');
     expect(formatAttentionAge(5.9)).toBe('5 ч');
-    expect(formatAttentionAge(50)).toBe('2 дн');
+    expect(formatAttentionAge(50)).toBe('2 д 2 ч');
+    expect(formatAttentionAge(48)).toBe('2 д');
   });
 });
 
@@ -97,6 +104,50 @@ describe('ATTENTION_KIND_LABEL', () => {
     ];
     for (const kind of kinds) {
       expect(ATTENTION_KIND_LABEL[kind]).toBeTruthy();
+      expect(ATTENTION_KIND_TONE[kind]).toBeTruthy();
     }
+  });
+});
+
+/** Тексты строк очереди — по прототипу v11 (docs/design/onitask-widget-dark-v11.html). */
+describe('тексты строк очереди', () => {
+  it('эскалация: агент ждёт решения, причина читается по-русски', () => {
+    const text = attentionRowText(
+      makeItem({
+        kind: 'decision',
+        meta: 'insufficient_context',
+        agent_name: 'Cursor',
+      }),
+    );
+    expect(text.l1).toBe('◆ Агент «Cursor» ждёт вашего решения');
+    expect(text.l2).toBe('Причина: не хватает информации, чтобы продолжить');
+  });
+
+  it('ревью: видно исполнителя сдачи', () => {
+    const text = attentionRowText(
+      makeItem({ kind: 'review', assignee_name: 'Марина' }),
+    );
+    expect(text.l1).toBe('Сдача на проверке · исполнитель: Марина');
+  });
+
+  it('перегрузка: нагрузка читается как «3 из 3»', () => {
+    const item = makeItem({
+      kind: 'overload',
+      title: 'Булат',
+      meta: '3 / 3',
+      assignee_name: 'Булат',
+      task_id: null,
+    });
+    expect(attentionRowText(item).l1).toBe('Когнитивная нагрузка 3 из 3');
+    expect(attentionItemTitle(item)).toBe(
+      'Булат перегружен: когнитивная нагрузка 3 из 3',
+    );
+  });
+
+  it('упавший запуск: текст ошибки уходит в подсказку', () => {
+    const text = attentionRowText(
+      makeItem({ kind: 'failed', meta: 'Пустой ответ' }),
+    );
+    expect(text.hint).toBe('Пустой ответ');
   });
 });

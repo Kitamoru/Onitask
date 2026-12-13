@@ -13,6 +13,8 @@ import { createServerClient } from '../../../../../lib/supabase';
 import { authenticateRequest } from '../../../../../lib/api-auth';
 import {
   buildAttentionQueue,
+  buildSnoozedAttentionQueue,
+  countAttentionItems,
   paginateAttentionQueue,
   type AttentionFilter,
 } from '../../../../lib/server/attentionQueue';
@@ -23,7 +25,7 @@ import {
 
 const EMPTY_PAGE = {
   items: [],
-  counters: { all: 0, agents: 0, humans: 0, byKind: {} },
+  counters: { all: 0, agents: 0, humans: 0, snoozed: 0, byKind: {} },
   total: 0,
   next_cursor: null,
 };
@@ -48,7 +50,7 @@ export async function POST(req: NextRequest) {
     if (scope !== 'workspace' && scope !== 'all') {
       return NextResponse.json({ error: 'invalid_scope' }, { status: 400 });
     }
-    if (filter !== 'all' && filter !== 'agents' && filter !== 'humans') {
+    if (filter !== 'all' && filter !== 'agents' && filter !== 'humans' && filter !== 'snoozed') {
       return NextResponse.json({ error: 'invalid_filter' }, { status: 400 });
     }
 
@@ -89,17 +91,17 @@ export async function POST(req: NextRequest) {
       await Promise.all([
         supabase
           .from('tasks')
-          .select('id, title, workspace_id, reviewer_id, moved_to_column_at')
+          .select('id, title, workspace_id, reviewer_id, assigned_to, task_number, moved_to_column_at')
           .in('workspace_id', workspaceIds)
           .eq('column', 'review')
           .is('parent_task_id', null),
         anySupabase
           .from('pending_escalations')
-          .select('id, title, workspace_id, escalation_reason, moved_to_column_at')
+          .select('id, title, workspace_id, escalation_reason, assigned_agent, task_number, moved_to_column_at')
           .in('workspace_id', workspaceIds),
         anySupabase
           .from('orphan_blockers')
-          .select('id, title, workspace_id, assigned_to, moved_to_column_at')
+          .select('id, title, workspace_id, assigned_to, assignee_name, task_number, moved_to_column_at')
           .in('workspace_id', workspaceIds),
         anySupabase
           .from('overloaded_workers')
@@ -164,21 +166,44 @@ export async function POST(req: NextRequest) {
       new Set(failedRuns.map((row) => row.task_id).filter((id): id is string => Boolean(id))),
     );
     const taskTitles: Record<string, string> = {};
+    const taskNumbers: Record<string, number | null> = {};
     if (taskIds.length > 0) {
       const { data: titleRows, error: titleError } = await supabase
         .from('tasks')
-        .select('id, title')
+        .select('id, title, task_number')
         .in('id', taskIds);
       if (titleError) {
         console.error('attention/queue: task titles query error', titleError);
         return NextResponse.json({ error: 'database_error' }, { status: 500 });
       }
-      for (const row of (titleRows || []) as Array<{ id: string; title: string }>) {
+      for (const row of (titleRows || []) as Array<{
+        id: string;
+        title: string;
+        task_number: number | null;
+      }>) {
         taskTitles[row.id] = row.title;
+        taskNumbers[row.id] = row.task_number ?? null;
       }
     }
 
-    const items = buildAttentionQueue({
+    // Префикс доски («ALP») — из него собирается номер задачи «ALP-41».
+    const { data: workspaceRows, error: workspaceError } = await supabase
+      .from('workspaces')
+      .select('id, task_prefix')
+      .in('id', workspaceIds);
+    if (workspaceError) {
+      console.error('attention/queue: workspaces query error', workspaceError);
+      return NextResponse.json({ error: 'database_error' }, { status: 500 });
+    }
+    const taskPrefixByWorkspace: Record<string, string> = {};
+    for (const row of (workspaceRows || []) as Array<{
+      id: string;
+      task_prefix: string | null;
+    }>) {
+      taskPrefixByWorkspace[row.id] = row.task_prefix ?? 'TASK';
+    }
+
+    const buildInput = {
       reviewRows: (reviewResult.data || []) as never,
       escalationRows: (escalationResult.data || []) as never,
       orphanRows: (orphanResult.data || []) as never,
@@ -188,11 +213,23 @@ export async function POST(req: NextRequest) {
       stateRows: (stateResult.data || []) as never,
       waitingAgentRows: (waitingAgentResult.data || []) as never,
       taskTitles,
-    });
+      taskNumbers,
+      taskPrefixByWorkspace,
+    };
+
+    const items = buildAttentionQueue(buildInput);
+    const snoozedItems = buildSnoozedAttentionQueue(buildInput);
+    // Счётчики вкладок считаются по всей очереди и не зависят от активной вкладки.
+    const counters = countAttentionItems([...items, ...snoozedItems]);
 
     return NextResponse.json({
       success: true,
-      data: paginateAttentionQueue(items, { filter, limit, cursor }),
+      data: paginateAttentionQueue(filter === 'snoozed' ? snoozedItems : items, {
+        filter,
+        limit,
+        cursor,
+        counters,
+      }),
     });
   } catch (err) {
     console.error('attention/queue: unexpected error', err);

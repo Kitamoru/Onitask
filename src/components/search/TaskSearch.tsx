@@ -1,17 +1,18 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Search as SearchIcon, X as XIcon } from 'lucide-react';
+import { Search as SearchIcon } from 'lucide-react';
 import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
 import { searchTasksLexical, searchTasksSemantic } from '@/lib/api/search';
 import {
   SEARCH_DEBOUNCE_MS,
-  SEARCH_SOURCE_LABEL,
   formatTaskNumber,
+  isExactQuery,
   mergeSearchResults,
   normalizeSearchQuery,
   shouldRunSemantic,
 } from '@/lib/search';
+import { taskColumnLabel } from '@/lib/taskColumns';
 import type { SearchHit, SearchScope } from '@/types/search';
 
 export interface TaskSearchProps {
@@ -25,14 +26,23 @@ export interface TaskSearchProps {
    * колонки на Flow Board. Виджет «Требует внимания» остаётся.
    */
   onActiveChange?: (active: boolean) => void;
+  /**
+   * Поле получило/потеряло фокус. По нему экран прячет нижнее меню:
+   * пока открыта клавиатура, меню перекрывает выдачу.
+   */
+  onFocusChange?: (focused: boolean) => void;
 }
 
 /**
  * Поле поиска по задачам (ONIT-105).
  *
- * Визуальная структура соответствует прототипу docs/design/onitask-widget-dark-v11.html:
- * поле внутри notched-панели с иконкой лупы слева и кнопкой очистки × справа,
- * акцентная рамка при фокусе / активном поиске.
+ * Визуальная структура — 1:1 с прототипом
+ * docs/design/onitask-widget-dark-v11.html (renderSearch):
+ *   · поле внутри notched-панели: лупа слева, input 16px, кнопка «×» справа;
+ *   · акцентная рамка при фокусе;
+ *   · выдача двумя блоками: «Совпадения» (лексика) и «Похожие по смыслу»;
+ *   · в строке результата — номер задачи слева, статус справа, название снизу;
+ *   · вхождение запроса подсвечивается (mark) без заливки.
  *
  * Лексика уходит сразу после дебаунса, смысл — отдельным запросом и только
  * если запрос не короткий и не номер. Выдача сливается через RRF, поэтому
@@ -43,8 +53,10 @@ export function TaskSearch({
   workspaceId,
   onOpenTask,
   onActiveChange,
+  onFocusChange,
 }: TaskSearchProps) {
   const [value, setValue] = useState('');
+  const [focused, setFocused] = useState(false);
   const [lexical, setLexical] = useState<SearchHit[] | null>(null);
   const [semantic, setSemantic] = useState<SearchHit[] | null>(null);
   const [lexicalLoading, setLexicalLoading] = useState(false);
@@ -58,11 +70,30 @@ export function TaskSearch({
 
   const query = normalizeSearchQuery(value);
   const active = query.length > 0;
-  const focus = active || document.activeElement?.closest('[role="search"]');
+  const accent = active || focused;
 
   useEffect(() => {
     onActiveChangeRef.current?.(query.length > 0);
   }, [query]);
+
+  // Фокус — отдельный сигнал: клавиатура появляется раньше, чем в запросе
+  // есть хоть один символ, а меню должно уйти уже на тапе по полю.
+  const onFocusChangeRef = useRef(onFocusChange);
+  onFocusChangeRef.current = onFocusChange;
+
+  useEffect(() => {
+    onFocusChangeRef.current?.(focused);
+  }, [focused]);
+
+  // Уход со страницы сбрасывает состояние поиска: иначе меню осталось бы
+  // спрятанным на следующем экране (состояние поиска общее для приложения).
+  useEffect(
+    () => () => {
+      onActiveChangeRef.current?.(false);
+      onFocusChangeRef.current?.(false);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!query) {
@@ -129,49 +160,101 @@ export function TaskSearch({
     [lexical, semantic],
   );
 
-  const showEmpty =
-    active && !lexicalLoading && !semanticLoading && lexical !== null && results.length === 0;
+  // RRF-слияние оставляет общую выдачу; прототип показывает её двумя
+  // блоками. Задача, найденная обоими каналами, остаётся в «Совпадениях».
+  const lexicalHits = results.filter((hit) => hit.source !== 'semantic');
+  const semanticHits = results.filter((hit) => hit.source === 'semantic');
 
-  /** Подсветка вхождения запроса в тексте (как в прототипе: <mark>). */
+  const exact = isExactQuery(query);
+  const semanticEnabled = shouldRunSemantic(query);
+  const loading = lexicalLoading || semanticLoading;
+
+  /** Подсветка вхождения запроса в тексте (прототип: <mark>). */
   function hl(text: string, q: string) {
-    if (!q) return <span>{text}</span>;
+    if (!q) return <>{text}</>;
     const i = text.toLowerCase().indexOf(q.toLowerCase());
-    if (i < 0) return <span>{text}</span>;
+    if (i < 0) return <>{text}</>;
     return (
-      <span>
+      <>
         {text.slice(0, i)}
         <mark>{text.slice(i, i + q.length)}</mark>
         {text.slice(i + q.length)}
-      </span>
+      </>
+    );
+  }
+
+  function renderHit(hit: (typeof results)[number], semanticHit: boolean) {
+    const number = formatTaskNumber(hit.task_number, hit.prefix);
+    const status = taskColumnLabel(hit.column);
+    return (
+      <NotchedPanel
+        key={hit.id}
+        corner="panel"
+        notch={8}
+        borderWidth={1}
+        border="var(--color-line)"
+        fill="var(--color-surface)"
+      >
+        <button
+          type="button"
+          onClick={() => onOpenTask(hit)}
+          className="flex w-full flex-col gap-1 p-3 text-left"
+        >
+          <span className="flex items-center justify-between gap-2">
+            {number && (
+              <span className="font-mono text-xs text-text-muted">
+                {hl(number, query)}
+              </span>
+            )}
+            <span
+              className="text-xs"
+              style={{ color: semanticHit ? 'var(--color-signal-cyan)' : undefined }}
+            >
+              {semanticHit ? `≈ по смыслу · ${status}` : status}
+            </span>
+          </span>
+          <span className="text-sm leading-[18px] font-medium text-text">
+            {hl(hit.title, semanticHit ? '' : query)}
+          </span>
+        </button>
+      </NotchedPanel>
     );
   }
 
   return (
     <div className="flex flex-col gap-3" role="search">
-      {/* Поле поиска внутри notched-панели: иконка + input + × (как в прототипе) */}
+      {/* Поле внутри notched-панели: лупа + input + × (прототип .search) */}
       <NotchedPanel
         corner="panel"
         notch={8}
         borderWidth={1}
-        border={
-          active || focus ? 'var(--color-accent-amber)' : 'var(--color-line)'
-        }
+        border={accent ? 'var(--color-accent)' : 'var(--color-line)'}
         fill="var(--color-surface)"
-        className={`w-full transition-colors duration-200 ${focus ? 'ring-1 ring-accent-amber' : ''}`}
+        className="w-full transition-colors duration-200"
       >
-        <div className="flex items-center gap-2 p-2">
-          <SearchIcon className="w-4 h-4 text-text-muted shrink-0" aria-hidden="true" />
+        <div
+          className="flex items-center gap-2"
+          style={{ height: 44, paddingLeft: 12, paddingRight: 4 }}
+        >
+          <SearchIcon
+            className="flex-none"
+            width={18}
+            height={18}
+            style={{ color: 'var(--color-text-muted)' }}
+            aria-hidden="true"
+          />
           <input
             type="search"
             value={value}
             onChange={(event) => setValue(event.target.value)}
-            onFocus={() => {}}
-            placeholder="Поиск задач"
-            aria-label="Поиск задач"
+            onFocus={() => setFocused(true)}
+            onBlur={() => setFocused(false)}
+            placeholder="Найти задачу: слова, смысл или ALP-41"
+            aria-label="Поиск по задачам"
             autoComplete="off"
             enterKeyHint="search"
             spellCheck={false}
-            className="flex-1 min-w-0 bg-transparent text-base text-text placeholder:text-text-muted/50 outline-none"
+            className="min-w-0 flex-1 bg-transparent text-base text-text outline-none placeholder:text-[14px] placeholder:text-text-muted"
           />
           {value && (
             <button
@@ -181,73 +264,81 @@ export function TaskSearch({
                 setValue('');
                 (document.activeElement as HTMLElement | null)?.blur();
               }}
-              className="p-1 text-text-muted hover:text-text"
+              className="flex flex-none items-center justify-center border-0 bg-transparent text-text-muted"
+              style={{ width: 36, height: 36, fontSize: 18, lineHeight: 1 }}
             >
-              <XIcon className="w-4 h-4" aria-hidden="true" />
+              ×
             </button>
           )}
         </div>
       </NotchedPanel>
 
       {active && (
-        <div className="flex flex-col gap-2">
-          {(lexicalLoading || semanticLoading) && (
-            <p className="flex items-center gap-2 text-xs font-medium leading-[14px] text-text-muted">
-              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              {lexicalLoading ? 'Ищем…' : 'Ищем похожие…'}
-            </p>
-          )}
-
+        <div className="flex flex-col gap-2" style={{ marginTop: 12 }} aria-live="polite">
           {error && (
             <p className="text-xs font-medium leading-[14px]" style={{ color: '#EF4444' }}>
               {error}
             </p>
           )}
 
-          {showEmpty && (
-            <p className="text-body-sm text-text-muted">Ничего не найдено</p>
+          {/* «Совпадения» — лексические находки */}
+          {lexicalHits.length > 0 && (
+            <>
+              <p
+                className="text-xs font-medium leading-[14px] text-text-muted"
+                style={{ marginTop: 8 }}
+              >
+                Совпадения
+              </p>
+              {lexicalHits.map((hit) => renderHit(hit, false))}
+            </>
           )}
 
-          {results.map((hit) => (
-            <button
-              key={hit.id}
-              type="button"
-              onClick={() => onOpenTask(hit)}
-              className="flex w-full flex-col gap-1 p-3 text-left"
-              style={{
-                background: 'var(--color-surface)',
-                border: '1px solid var(--color-line)',
-                borderRadius: 'var(--radius-flowboard-section, 8px)',
-              }}
+          {/* Номер задачи — точный переход, смысловой поиск не нужен */}
+          {exact && lexicalHits.length === 0 && (
+            <p
+              className="text-xs font-medium leading-[14px] text-text-muted"
+              style={{ marginTop: 8 }}
             >
-              <span className="flex items-center gap-2">
-                {hit.task_number !== null && (
-                  <span className="tabular-nums text-xs font-medium text-text-muted">
-                    {formatTaskNumber(hit.task_number)}
-                  </span>
-                )}
-                <span className="text-xs font-medium text-text-muted">
-                  {SEARCH_SOURCE_LABEL[hit.source]}
-                  {hit.source === 'semantic' && ' · по смыслу'}
-                </span>
-              </span>
-              <span className="text-body-sm text-text">
-                {hl(hit.title, query)}
-              </span>
-            </button>
-          ))}
+              Задачи {query.toUpperCase()} нет
+            </p>
+          )}
 
-          {/* Скелетон семантической выдачи во время загрузки (как в прототипе .skel) */}
-          {semanticLoading && !lexicalLoading && !lexical && (
-            <div className="flex flex-col gap-2 pt-2">
-              {[1, 2, 3].map((i) => (
-                <div
-                  key={i}
-                  className="h-12 rounded-full bg-gradient-to-r from-[#141414] via-[#1d1d1d] to-[#141414] bg-[length:200%_100%] animate-[sk_1.2s_linear_infinite]"
-                  aria-hidden="true"
-                />
-              ))}
-            </div>
+          {/* Короткий запрос — смысловой канал ещё не запускается */}
+          {!exact && !semanticEnabled && lexicalHits.length === 0 && (
+            <p
+              className="text-xs font-medium leading-[14px] text-text-muted"
+              style={{ marginTop: 8 }}
+            >
+              Продолжайте вводить…
+            </p>
+          )}
+
+          {/* «Похожие по смыслу» — отдельный канал, приходит позже */}
+          {semanticEnabled && (
+            <>
+              <p
+                className="text-xs font-medium leading-[14px] text-text-muted"
+                style={{ marginTop: 8 }}
+              >
+                Похожие по смыслу
+              </p>
+
+              {semanticLoading &&
+                [1, 2, 3].map((i) => (
+                  <div
+                    key={i}
+                    className="h-14 rounded-[4px] bg-gradient-to-r from-[#141414] via-[#1d1d1d] to-[#141414] bg-[length:200%_100%] animate-[sk_1.2s_linear_infinite]"
+                    aria-hidden="true"
+                  />
+                ))}
+
+              {semanticHits.map((hit) => renderHit(hit, true))}
+            </>
+          )}
+
+          {!loading && !error && results.length === 0 && lexicalHits.length === 0 && (
+            <p className="text-sm text-text-muted">Ничего не найдено</p>
           )}
         </div>
       )}

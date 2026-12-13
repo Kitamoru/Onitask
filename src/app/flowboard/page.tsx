@@ -6,7 +6,7 @@ import { FlowBoard, OnboardingModal, InviteModal, ColumnTasksSheet, TaskViewEdit
 import { AttentionQueueSheet, AttentionWidget } from '@/components/attention';
 import { TaskSearch } from '@/components/search';
 import { StreamView } from '@/components/stream';
-import { SearchActiveProvider, useSearchActive } from '@/components/shared/SearchActiveContext';
+import { useSearchActive } from '@/components/shared/SearchActiveContext';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
 import type {
   SprintInfo,
@@ -99,7 +99,8 @@ function FlowBoardPageContent() {
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showAttentionQueue, setShowAttentionQueue] = useState(false);
   // ONIT-105: на время поиска колонки статусов скрываются, виджет внимания остаётся.
-  const { searchActive, setSearchActive } = useSearchActive();
+  const { searchActive, setSearchActive, searchFocused, setSearchFocused } =
+    useSearchActive();
   // Stage 15: «Добавить агента» открывает форму коннектора (endpoint + key),
   // а не страницу MCP-ключей — см. AgentConnectorSheet.
   const [showAgentSheet, setShowAgentSheet] = useState(false);
@@ -806,6 +807,7 @@ function FlowBoardPageContent() {
               scope="workspace"
               workspaceId={state.activeWorkspaceId ?? undefined}
               onActiveChange={setSearchActive}
+              onFocusChange={setSearchFocused}
               onOpenTask={(hit) => {
                 void openTask({
                   taskId: hit.id,
@@ -1085,9 +1087,7 @@ export default function FlowBoardPage() {
   // prerendering of this route (and the global /404 / _not-found pages).
   return (
     <Suspense fallback={null}>
-      <SearchActiveProvider>
-        <FlowBoardPageContent />
-      </SearchActiveProvider>
+      <FlowBoardPageContent />
     </Suspense>
   );
 }
