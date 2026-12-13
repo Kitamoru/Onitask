@@ -97,11 +97,11 @@ export async function POST(req: NextRequest) {
           .is('parent_task_id', null),
         anySupabase
           .from('pending_escalations')
-          .select('id, title, workspace_id, escalation_reason, assigned_agent, task_number, moved_to_column_at')
+          .select('id, title, workspace_id, escalation_reason, assigned_agent, moved_to_column_at')
           .in('workspace_id', workspaceIds),
         anySupabase
           .from('orphan_blockers')
-          .select('id, title, workspace_id, assigned_to, assignee_name, task_number, moved_to_column_at')
+          .select('id, title, workspace_id, assigned_to, assignee_name, moved_to_column_at')
           .in('workspace_id', workspaceIds),
         anySupabase
           .from('overloaded_workers')
@@ -162,8 +162,14 @@ export async function POST(req: NextRequest) {
     }
 
     const failedRuns = (failedResult.data || []) as Array<{ task_id: string | null }>;
+    // Номера задач нужны для «ALP-41» в строке очереди. Вьюхи pending_escalations
+    // и orphan_blockers колонки task_number не содержат — номера берём из tasks.
     const taskIds = Array.from(
-      new Set(failedRuns.map((row) => row.task_id).filter((id): id is string => Boolean(id))),
+      new Set([
+        ...failedRuns.map((row) => row.task_id).filter((id): id is string => Boolean(id)),
+        ...(escalationResult.data || []).map((row: { id: string }) => row.id),
+        ...(orphanResult.data || []).map((row: { id: string }) => row.id),
+      ]),
     );
     const taskTitles: Record<string, string> = {};
     const taskNumbers: Record<string, number | null> = {};

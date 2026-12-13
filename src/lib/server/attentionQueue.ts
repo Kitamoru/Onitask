@@ -272,7 +272,8 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
       title: row.title,
       meta: row.escalation_reason,
       agent_name: row.assigned_agent ?? null,
-      full_id: fullId(row.workspace_id, row.task_number),
+      // Номер задачи во вьюхе нет — берём из taskNumbers (см. роут очереди).
+      full_id: fullId(row.workspace_id, input.taskNumbers?.[row.id] ?? row.task_number),
       assignee_name: null,
       waiting_for: 'human',
       age_hours: hoursSince(row.moved_to_column_at, now),
@@ -294,7 +295,7 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
           ? (workerNameById.get(row.assigned_to) ?? null)
           : null,
       assignee_name: row.assignee_name ?? null,
-      full_id: fullId(row.workspace_id, row.task_number),
+      full_id: fullId(row.workspace_id, input.taskNumbers?.[row.id] ?? row.task_number),
       // Ждёт тот, на ком висит задача: агент сам вернуть её в работу не может.
       waiting_for: row.assigned_to && workerTypeById.get(row.assigned_to) === 'agent' ? 'agent' : 'human',
       age_hours: hoursSince(row.moved_to_column_at, now),
