@@ -170,36 +170,18 @@ export const subtaskLimitReached = (max: number) =>
   );
 
 /**
- * SUB-01 (164): подзадача не закрывается перемещением — результат обязателен.
- * move_task по подзадаче в `done` запрещён, чтобы нельзя было обойти
- * обязательный результат.
+ * SUB-01: подзадачу нельзя закрыть перемещением.
+ * move_task по подзадаче в `done` запрещён: закрывает подзадачу её исполнитель
+ * через ревью (человеческий путь submit_task → review_action). Инструмента
+ * закрытия подзадачи у агента больше нет — он не создаёт подзадачи и не
+ * закрывает чужие.
  */
 export const subtaskCompletionRequired = () =>
   new DomainError(
     409,
     'subtask_completion_required',
-    'A subtask cannot be moved to done with move_task: its result is mandatory. ' +
-      'Use complete_subtask(task_id, version, result) — it publishes the result in the parent feed and closes the subtask atomically.',
-  );
-
-/**
- * SUB-01 (164): подзадача с исполнителем-человеком закрывается только этим
- * человеком через ревью. Агент не подменяет его ни при каких условиях.
- */
-export const subtaskAssignedToHuman = () =>
-  new DomainError(
-    409,
-    'subtask_assigned_to_human',
-    'This subtask is assigned to a human; only that human can close it through review. ' +
-      'An agent may only complete its own unassigned subtasks.',
-  );
-
-/** complete_subtask: подзадача уже в «Сделано». */
-export const subtaskAlreadyDone = () =>
-  new DomainError(
-    409,
-    'subtask_already_done',
-    'Subtask is already in done. Refetch it with get_subtasks.',
+    'A subtask cannot be moved to done with move_task: agents neither create nor close subtasks. ' +
+      'The subtask is closed by its assignee through review (human path).',
   );
 
 export const blockerNotFound = () =>

@@ -12,6 +12,12 @@
 
 **Supersedes:** `onitask · MCP Contract v0.7.1` (июнь 2026)
 
+> **Δ 2026-12-13:**
+> - **Убраны** `create_subtask` и `complete_subtask` (см. §4.10): подзадачи заводит
+>   и закрывает человек, агентская поверхность их больше не трогает.
+> - Таблица инструментов (§3) синхронизирована с `tools/list`: добавлены
+>   `get_task_comments`, `get_subtasks`, `add_comment` и весь блок `ops_*`.
+
 > **Δ 2026-09-10 (FILE-01..08):**
 > - `send_message_to_chat` — добавлены `attachments[]` (`{filename, content_base64, caption?}`,
 >   ≤5 файлов, ≤2MB base64 на файл, ≤3MB суммарно, MIME-whitelist + magic-bytes)
@@ -173,30 +179,38 @@ function isToolAllowed(
 
 | Tool | Описание | Квота | agent_events |
 |------|----------|-------|--------------|
-| `get_tasks_by_column` | Задачи по колонке (постранично) | Нет | ✅ |
+| `get_tasks_by_column` | Задачи по колонке (постранично) | Нет | ❌ pure read |
 | `find_tasks` | Поиск задач доски | Нет | ❌ pure read |
 | `get_workspace_settings` | Настройки workspace | Нет | ❌ pure read |
 | `get_task_context` | Полный контекст задачи | Нет | ❌ pure read |
+| `get_task_comments` | Лента комментариев задачи | Нет | ❌ pure read |
+| `get_subtasks` | Подзадачи родителя (только чтение) | Нет | ❌ pure read |
 | `get_agent_status` | Остаток квоты (оба счётчика) | Нет | ❌ pure read |
 | `create_task` | Создать задачу | work | ✅ |
 | `move_task` | Переместить задачу | work | ✅ |
 | `escalate_task` | Эскалировать человеку | work | ✅ |
 | `handoff_task` | Передать другому агенту | work | ✅ |
 | `update_task` | Изменить поля задачи | board | ✅ |
-| `create_subtask` | Создать подзадачу | board | ✅ |
-| `complete_subtask` | Закрыть свою подзадачу с обязательным результатом | work | ✅ |
 | `delete_task` | Удалить задачу | board | ✅ |
 | `add_relation` / `remove_relation` | Связи задач | board | ✅ |
+| `add_comment` | Комментарий к задаче | Нет (бесплатно) | ✅ |
 | `send_message_to_chat` | Сообщение в Telegram | Да (лёгкая) | ✅ |
+| `ops_lease` / `ops_heartbeat` / `ops_terminal` / `ops_ack` / `ops_nack` | Рабочий цикл Arch 0.9 | `ops_terminal` — work | ✅ (terminal) |
 | `undo` | Отменить своё действие | Нет | ✅ |
 
 Набор, права и лимиты **одинаковы** для MCP и REST — отличается только envelope.
 
+> **Убраны 2026-12-13: `create_subtask` и `complete_subtask`.** Подзадачи заводит
+> и закрывает человек (`POST /api/tasks/:id/subtasks` → ревью). Агентские
+> инструменты подзадач убраны с обоих транспортов: агенты заводили подпункты и
+> забывали их закрывать, пока закрывали — теряли основную задачу. Чтение
+> подзадач (`get_subtasks`) осталось.
+
 `send_message_to_chat` при `quota_exceeded` на мутациях задач **остаётся доступным** (отдельный лёгкий лимит).
 
 **Два счётчика квоты (миграция 160, с 2026-12-10).** `work` — работа агента
-(`create_task`, `move_task`, `escalate_task`, `handoff_task`); `board` — дешёвые
-досковые операции (`update_task`, `create_subtask`, `delete_task`,
+(`create_task`, `move_task`, `escalate_task`, `handoff_task`, `ops_terminal`);
+`board` — дешёвые досковые операции (`update_task`, `delete_task`,
 `add_relation`, `remove_relation`). Счётчики независимы: досковые операции
 больше не съедают рабочий лимит. Лимиты: `workspace_settings.agent_quotas`
 (per-agent override, раньше был мёртвым кодом) → `ai_mutations_per_day`
@@ -324,9 +338,8 @@ Read-only, квота не списывается.
 **Rate limit:** max **50/min** per agent × workspace (rolling 60s).  
 Источник: `mcp_agent_keys.max_tasks_per_minute` (default 50).  
 Назначение (уточнено 2026-12-10): защита от агентского цикла, создающего задачи без остановки;
-к лимитам внешней модели порог не привязан. `create_subtask` под этот лимит **не** попадает —
-планирование дробит задачу на десятки подзадач за раз; его защищают дневная квота и потолок
-10 подзадач на родителя.  
+к лимитам внешней модели порог не привязан. Лимит считает только `create_task`
+(инструмента `create_subtask` на поверхности больше нет).  
 Превышение → `429 task_creation_rate_limit`.
 
 **DFS cycle check:** **до** INSERT задачи и ребра.  
@@ -552,51 +565,25 @@ Post-MVP: compare-and-swap по version.
 
 ---
 
-### 4.10 `complete_subtask`
+### 4.10 `create_subtask` / `complete_subtask` — убрано (2026-12-13)
 
-**REST:** `POST /api/agent/complete_subtask`  
-**MCP:** `tools/call` name=`complete_subtask`
+Инструментов создания и закрытия подзадач на агентской поверхности больше нет:
+`create_subtask` и `complete_subtask` удалены из `tools/list`, из диспатча
+MCP-роута и из REST (`/api/agent/create_subtask`, `/api/agent/complete_subtask`).
 
-**Запрос:**
+**Почему.** Агент дробил задачу на подпункты и забывал их закрывать: пока
+подзадачи висели открытыми, агент возвращался к подпунктам вместо основной
+задачи. Практическая польза от агентских подзадач была ниже вреда — основная
+задача терялась в собственных подпунктах.
 
-```ts
-{
-  agent_name: string;
-  task_id: string;   // UUID ПОДЗАДАЧИ (не родителя)
-  version: number;   // REQUIRED (INV-09)
-  result: string;    // REQUIRED, 1..1200 символов, непустой
-}
-```
-
-**Ответ:**
-
-```ts
-{
-  success: true,
-  subtask_id: string,
-  parent_task_id: string,
-  column: 'done',
-  version: number,
-  completed_at: string
-}
-```
-
-**Семантика (SUB-01, миграция 164).** Единственный способ агента закрыть подзадачу.
-`result` и перевод в `done` пишутся **одним UPDATE** — «закрытая подзадача без
-результата» невозможна. Триггер `merge_subtask_on_done` в той же транзакции
-публикует результат комментарием `source='subtask'` в ленту **родителя** от
-имени агента (`metadata.subtask_result_author`).
-
-**Ограничения:**
-- только подзадача (`parent_task_id IS NOT NULL`); самостоятельная задача → 400;
-- только подзадача **без исполнителя**, созданная **этим агентом**;
-  подзадача с исполнителем-человеком закрывается только человеком через ревью
-  (409 `subtask_assigned_to_human`); чужая подзадача → 403 `task_forbidden`;
-- права наследуются от родителя (то же правило, что у `update_task`);
-- эскалированная подзадача заморожена (409 `task_escalated`);
-- уже в `done` → 409 `subtask_already_done`;
-- `move_task` **не может** перевести подзадачу в `done`
-  (409 `subtask_completion_required`) — иначе результат обходился бы.
+**Что осталось:**
+- `get_subtasks` — прочитать подзадачи родителя (read-only);
+- человеческий путь: `POST /api/tasks/:id/subtasks` → ревью исполнителем
+  (`submit_task` → `review_action`), триггер `merge_subtask_on_done`
+  публикует результат в ленту родителя — он не затронут;
+- `move_task` по подзадаче в `done` по-прежнему запрещён
+  (409 `subtask_completion_required`), но теперь гвард означает «подзадачу
+  закрывает её исполнитель-человек», а не «вызови complete_subtask».
 
 ---
 
@@ -631,9 +618,7 @@ Post-MVP: compare-and-swap по version.
 | 404 | `worker_not_found` | target_agent неизвестен | Refresh |
 | 404 | `blocker_not_found` | `blocked_by` не найден | Убрать / исправить UUID |
 | 409 | `version_conflict` | Параллельное изменение | Refetch + retry |
-| 409 | `subtask_completion_required` | `move_task` подзадачи в `done` | Закрыть через `complete_subtask` |
-| 409 | `subtask_assigned_to_human` | Подзадача назначена человеку | Ждать ревью человека |
-| 409 | `subtask_already_done` | Подзадача уже закрыта | `get_subtasks` |
+| 409 | `subtask_completion_required` | `move_task` подзадачи в `done` | Не закрывать: подзадачу закрывает её исполнитель через ревью |
 | 409 | `already_claimed` | claim, уже чужой | Другая задача |
 | 409 | `circular_dependency` | cycle в blocks | Replan |
 | 422 | `quota_exceeded` | AI quota | §7.4 fallback |

@@ -33,8 +33,6 @@ export type McpToolName =
   | 'get_subtasks'
   | 'get_agent_status'
   | 'create_task'
-  | 'create_subtask'
-  | 'complete_subtask'
   | 'update_task'
   | 'move_task'
   | 'escalate_task'
@@ -292,11 +290,9 @@ export function bearerFromHeaders(headers: Headers): string | null {
  * Минутный лимит создания задач (contract §10): Postgres-счётчик строк
  * agent_events с tool='create_task' за 60 секунд.
  *
- * С create_subtask лимит снят намеренно (2026-12-10): планирование дробит
- * задачу на десятки подзадач за раз, и лимит 50/мин ронял планирование
- * посреди работы. Защита от спама остаётся: дневная квота мутаций считает
- * create_subtask наравне с остальными, а потолок 10 подзадач на родителя
- * задан в БД (tasks_subtask_index_check).
+ * Инструмента create_subtask на поверхности больше нет (убран 2026-12-13),
+ * поэтому лимит применяется только к create_task — это и оставляет смысл
+ * проверки: лимит 50/мин на создание задач.
  */
 export async function checkTaskCreationRateLimit(
   workspaceId: string,
@@ -337,8 +333,8 @@ export async function checkTaskCreationRateLimit(
 /**
  * Квота с 2026-12-10 разделена на два независимых счётчика (миграция 160):
  *  · work  — работа агента: create_task, move_task, escalate_task, handoff_task;
- *  · board — дешёвые и частые досковые операции: update_task, create_subtask,
- *    delete_task, add_relation, remove_relation.
+ *  · board — дешёвые и частые досковые операции: update_task, delete_task,
+ *    add_relation, remove_relation.
  * Раньше один счётчик смешивал оба вида: досковые операции съедали лимит,
  * предназначенный для работы.
  */
@@ -438,7 +434,7 @@ export async function readAgentQuota(
 /**
  * Проверить квоту перед мутацией. kind обязан соответствовать инструменту:
  * work — create_task / move_task / escalate_task / handoff_task,
- * board — update_task / create_subtask / delete_task / add_relation / remove_relation.
+ * board — update_task / delete_task / add_relation / remove_relation.
  */
 export async function checkAndDecrementQuota(
   workspaceId: string,

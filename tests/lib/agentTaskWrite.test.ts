@@ -1,5 +1,5 @@
 /**
- * update_task / create_subtask на агентской поверхности.
+ * update_task на агентской поверхности.
  *
  * Мокается ТОЛЬКО БД (getSupabaseClient) и квота/аудит. Права считает РЕАЛЬНОЕ
  * чистое правило `getSubtaskPermission` через `assertAgentCanEdit` — если
@@ -23,7 +23,6 @@ vi.mock('@core/shared/mcpAuth', () => ({
 }));
 
 import { updateTask } from '@core/domain/agent/updateTask';
-import { createSubtask } from '@core/domain/agent/createSubtask';
 import {
   getSupabaseClient,
   checkAndDecrementQuota,
@@ -419,117 +418,5 @@ describe('update_task — потолок по владельцу ключа', ()
     await expect(
       updateTask({ ...ctx, task_id: 'task-1', version: 7, title: 'X' }),
     ).rejects.toMatchObject({ code: 403, type: 'task_forbidden' });
-  });
-});
-
-describe('create_subtask', () => {
-  const parent = baseTask({
-    id: 'task-1',
-    assigned_to: AGENT_WORKER_ID,
-    created_by: HUMAN_ID,
-    parent_task_id: null,
-    column: 'in_progress',
-  });
-
-  it('создаёт подзадачу: автор — агент, source=mcp, позиция = max+1', async () => {
-    const client = useClient({
-      tasks: [parent, { id: 'sub-9', parent_task_id: 'task-1', subtask_index: 4 }],
-      workers: [
-        { id: HUMAN_ID, type: 'human', workspace_id: WS, is_active: true },
-      ],
-    });
-
-    const result = await createSubtask({
-      ...ctx,
-      parent_task_id: 'task-1',
-      title: 'Написать текст',
-    });
-
-    expect(result.success).toBe(true);
-    const inserted = client.__state.inserts[0];
-    expect(inserted).toMatchObject({
-      parent_task_id: 'task-1',
-      // max+1, а не count+1: удаление подзадачи не сдвигает позиции.
-      subtask_index: 5,
-      created_by: AGENT_WORKER_ID,
-      source: 'mcp',
-      column: 'backlog',
-      is_inbox: false,
-      // Ревьюер — автор родителя, он человек.
-      reviewer_id: HUMAN_ID,
-    });
-  });
-
-  it('подзадача для подзадачи запрещена', async () => {
-    useClient({
-      tasks: [baseTask({ id: 'sub-1', parent_task_id: 'task-1', assigned_to: AGENT_WORKER_ID })],
-    });
-
-    await expect(
-      createSubtask({ ...ctx, parent_task_id: 'sub-1', title: 'Ещё глубже' }),
-    ).rejects.toMatchObject({ code: 400 });
-  });
-
-  it('без прав на родителя — 403 и вставки не было', async () => {
-    const client = useClient({
-      tasks: [baseTask({ id: 'task-1', assigned_to: HUMAN_ID, created_by: HUMAN_ID })],
-    });
-
-    await expect(
-      createSubtask({ ...ctx, parent_task_id: 'task-1', title: 'Чужая' }),
-    ).rejects.toMatchObject({ code: 403, type: 'task_forbidden' });
-
-    expect(client.__state.inserts).toHaveLength(0);
-  });
-
-  it('лимит 10 подзадач — 409 ДО вставки', async () => {
-    const client = useClient({
-      tasks: [
-        parent,
-        ...Array.from({ length: 10 }, (_, i) => ({
-          id: `sub-${i}`,
-          parent_task_id: 'task-1',
-          subtask_index: i + 1,
-        })),
-      ],
-    });
-
-    await expect(
-      createSubtask({ ...ctx, parent_task_id: 'task-1', title: 'Одиннадцатая' }),
-    ).rejects.toMatchObject({ code: 409, type: 'subtask_limit_reached' });
-
-    expect(client.__state.inserts).toHaveLength(0);
-  });
-
-  it('исполнителем подзадачи не может быть агент', async () => {
-    useClient({
-      tasks: [parent],
-      workers: [
-        {
-          id: OTHER_AGENT_ID,
-          source_id: 'agent::other',
-          workspace_id: WS,
-          is_active: true,
-          type: 'agent',
-        },
-      ],
-    });
-
-    await expect(
-      createSubtask({
-        ...ctx,
-        parent_task_id: 'task-1',
-        title: 'Подзадача',
-        assignee: 'agent::other',
-      }),
-    ).rejects.toMatchObject({ code: 400, type: 'subtask_assignee_forbidden' });
-  });
-
-  it('пустое содержание отклоняется', async () => {
-    useClient({ tasks: [parent] });
-
-    await expect(
-      createSubtask({ ...ctx, parent_task_id: 'task-1', title: '   ' }),
-    ).rejects.toMatchObject({ code: 400 });
   });
 });

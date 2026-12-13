@@ -20,8 +20,6 @@ import { findTasks } from '../../../../lib/domain/agent/findTasks';
 import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceSettings';
 import { createTask } from '../../../../lib/domain/agent/createTask';
 import { updateTask } from '../../../../lib/domain/agent/updateTask';
-import { createSubtask } from '../../../../lib/domain/agent/createSubtask';
-import { completeSubtask } from '../../../../lib/domain/agent/completeSubtask';
 import { deleteTask } from '../../../../lib/domain/agent/deleteTask';
 import { getSubtasks } from '../../../../lib/domain/agent/getSubtasks';
 import { moveTask } from '../../../../lib/domain/agent/moveTask';
@@ -152,25 +150,6 @@ const TOOLS = [
     },
   },
   {
-    name: 'create_subtask',
-    description:
-      'Create a subtask under a parent task (one level of nesting, max 10 per parent). ' +
-      'Requires edit rights on the PARENT (agent must be its creator or assignee). ' +
-      'Assignee must be an active human worker of the workspace (agents are rejected, ADR SUB-01). ' +
-      'The subtask starts in backlog; its reviewer is the parent author when they are human.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        parent_task_id: { type: 'string' },
-        title: { type: 'string', maxLength: 500 },
-        description: { type: 'string' },
-        assignee: { type: 'string', description: 'workers.source_id of an active human.' },
-        deadline: { type: 'string', description: 'ISO 8601' },
-      },
-      required: ['parent_task_id', 'title'],
-    },
-  },
-  {
     name: 'get_subtasks',
     description:
       'List subtasks of a parent task (ordered by position). Read-only, no quota cost.',
@@ -178,28 +157,6 @@ const TOOLS = [
       type: 'object',
       properties: { task_id: { type: 'string' } },
       required: ['task_id'],
-    },
-  },
-  {
-    name: 'complete_subtask',
-    description:
-      'Close your own subtask with a mandatory result. The result is written and the subtask is moved to done in ONE atomic update; ' +
-      'the result is then published as a comment in the PARENT task feed. ' +
-      'result is required and must not be empty (max 1200 chars). Requires version (optimistic locking). ' +
-      'Allowed only for a subtask with no assignee that this agent created itself; a subtask assigned to a human is closed by that human through review. ' +
-      'move_task cannot move a subtask to done — this is the only way.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        task_id: { type: 'string', description: 'UUID of the SUBTASK (not the parent).' },
-        version: { type: 'number', description: 'Current subtask version (CAS).' },
-        result: {
-          type: 'string',
-          maxLength: 1200,
-          description: 'What was done. Mandatory, must not be empty.',
-        },
-      },
-      required: ['task_id', 'version', 'result'],
     },
   },
   {
@@ -369,7 +326,7 @@ const TOOLS = [
     description:
       'Read-only: how much of the daily AI quota is left. Two independent counters — ' +
       'work (create_task, move_task, escalate_task, handoff_task) and board (update_task, ' +
-      'create_subtask, delete_task, add_relation, remove_relation) — each with used / max / ' +
+      'delete_task, add_relation, remove_relation) — each with used / max / ' +
       'remaining, the UTC reset time, and the tools that count against it.',
     inputSchema: { type: 'object', properties: {} },
   },
@@ -593,24 +550,8 @@ async function dispatchTool(
         complexity: args.complexity as 1 | 2 | 3 | undefined,
         assignee: args.assignee as string | null | undefined,
       });
-    case 'create_subtask':
-      return createSubtask({
-        ...base,
-        parent_task_id: args.parent_task_id as string,
-        title: args.title as string,
-        description: args.description as string | undefined,
-        assignee: args.assignee as string | undefined,
-        deadline: args.deadline as string | undefined,
-      });
     case 'get_subtasks':
       return getSubtasks({ ...base, task_id: args.task_id as string });
-    case 'complete_subtask':
-      return completeSubtask({
-        ...base,
-        task_id: args.task_id as string,
-        version: args.version as number,
-        result: args.result as string,
-      });
     case 'move_task':
       return moveTask({
         ...base,

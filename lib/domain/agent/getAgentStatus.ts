@@ -17,6 +17,9 @@ import type {
  * Инструменты, расходующие дневную квоту. Должны совпадать со списками в
  * check_and_decrement_quota (миграция 160) — при добавлении мутации имя
  * вносится в оба места, иначе она снова станет безлимитной.
+ *
+ * 'create_subtask' из списка убран (инструмента больше нет), но в SQL-функции
+ * он остался: вызовов кворотного tool'а не будет, поэтому список в базе безвреден.
  */
 export const QUOTA_WORK_TOOLS = [
   'create_task',
@@ -30,7 +33,6 @@ export const QUOTA_WORK_TOOLS = [
 
 export const QUOTA_BOARD_TOOLS = [
   'update_task',
-  'create_subtask',
   'delete_task',
   'add_relation',
   'remove_relation',
