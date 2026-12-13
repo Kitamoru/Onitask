@@ -21,7 +21,10 @@ import {
   resolveFullId,
 } from '@/lib/realtime/tasks';
 import { BOARD_COUNTS_QUERY_KEY, fetchBoardCounts } from '@/lib/api/boardCounts';
-import { createLatestLoadGuard } from '@/lib/latestLoadGuard';
+import {
+  BOARDS_DATA_TIMEOUT_MS,
+  createLatestLoadGuard,
+} from '@/lib/latestLoadGuard';
 
 /**
  * Defensive helper: гарантирует наличие full_id/workspace_prefix в TaskEntity.
@@ -308,7 +311,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   }, [state._firstLoadDone, queryClient]);
 
   const loadBoardsData = useCallback(
-    async (workspaceId?: string, options?: { partial?: boolean }) => {
+    async (
+      workspaceId?: string,
+      options?: { partial?: boolean },
+      attempt = 0
+    ) => {
       const currentInitData = initDataRef.current;
       if (!currentInitData) {
         console.warn('[DataContext] loadBoardsData called before initData is available');
@@ -319,9 +326,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       }
 
       const isPartial = options?.partial ?? false;
-      const generation = loadGuardRef.current.begin();
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 10000);
+      // Новый запрос отменяет предыдущий: доска шлёт my-data дважды подряд
+      // (смена воркспейса + обновление auth) — два тяжёлых запроса
+      // одновременно враздовали, и второй отваливался по таймауту.
+      const { generation, controller } = loadGuardRef.current.beginWithAbort();
+      const timeoutId = setTimeout(() => controller.abort(), BOARDS_DATA_TIMEOUT_MS);
 
       try {
         const res = await fetch('/api/workspaces/my-data', {
@@ -418,10 +427,26 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             ? err.message
             : 'failed_to_load_boards_data';
         console.error('[DataContext] failed to load boards data:', err);
+
+        // Разовая повторная попытка: доска тянет данные при смене воркспейса
+        // и при обновлении auth, и мимолётный обрыв сети или таймаут оставляли
+        // её пустой без объяснения. Повтор не касается осмысленных ошибок
+        // (404/403 — это ответ сервера, повтор его не изменит).
+        // TypeError — это оборванная сеть (fetch падает им), а не ответ сервера.
+        const isTransient = isAbort || err instanceof TypeError;
+        if (isTransient && attempt === 0) {
+          setTimeout(() => {
+            void loadBoardsData(workspaceId, options, attempt + 1);
+          }, 1500);
+          return;
+        }
+
         setDataError(message);
         // Release the first-load gate even on failure, so dataError screens
         // with a retry button become reachable instead of an infinite loader.
         dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
+      } finally {
+        loadGuardRef.current.finish(generation, controller);
       }
     },
     [],

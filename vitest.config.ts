@@ -2,6 +2,10 @@ import { defineConfig } from 'vitest/config';
 import { resolve } from 'path';
 
 export default defineConfig({
+  // JSX в тестах — как в приложении: автоматический рантайм (Next.js так же
+  // компилирует .tsx). Иначе компонент без `import React` падает с
+  // «React is not defined» при серверном рендере.
+  esbuild: { jsx: 'automatic' },
   resolve: {
         alias: {
       '@': resolve(__dirname, 'src'),

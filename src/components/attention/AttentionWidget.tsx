@@ -21,8 +21,11 @@ export interface AttentionWidgetProps {
  *   · акцентная вертикальная линия слева (2×18, радиус 999);
  *   · заголовок 17px/medium основным текстом;
  *   · счётчик справа: контурный 0 либо залитый акцентом;
- *   · подпись «Сигналы по …» 14px основным текстом;
- *   · пустое состояние «Ничего не ждёт вашего решения».
+ *   · подпись «Сигналы по …» 14px основным текстом.
+ *
+ * Пустого состояния нет: при счётчике 0 подпись «Сигналы по …» и сам счётчик
+ * уже всё говорят, а лишняя строка «Ничего не ждёт вашего решения» только
+ * занимала место (2026-12-13).
  *
  * Запрос лёгкий: limit=1, нужны только счётчики (они считаются до нарезки).
  */
@@ -39,7 +42,6 @@ export function AttentionWidget({ scope, workspaceId, onOpen }: AttentionWidgetP
 
   const total = query.data?.counters.all ?? 0;
   const isPending = query.isPending && !query.data;
-  const empty = total === 0 && !isPending;
 
   return (
     <button
@@ -87,15 +89,6 @@ export function AttentionWidget({ scope, workspaceId, onOpen }: AttentionWidgetP
         {scope === 'all' ? 'Сигналы по всем вашим доскам' : 'Сигналы по этой доске'}
       </span>
 
-      {/* Пустое состояние (прототип .oldest) */}
-      {empty && (
-        <span
-          className="block text-[12px] font-medium leading-[14px] text-text-muted"
-          style={{ marginTop: 4 }}
-        >
-          Ничего не ждёт вашего решения
-        </span>
-      )}
     </button>
   );
 }

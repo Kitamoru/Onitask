@@ -7,7 +7,6 @@ import "@fontsource-variable/inter/opsz.css";
 import "./globals.css";
 import Script from "next/script";
 import { AiTaskCreator } from "@/components/shared/AiTaskCreator";
-import { AttentionPrefetch } from "@/components/attention";
 import { TelegramThemeProvider } from "@/components/shared/TelegramThemeProvider";
 import { TelegramProvider } from "@/components/shared/TelegramProvider";
 import { AuthLoader } from "@/components/shared/AuthLoader";
@@ -78,9 +77,9 @@ export default function RootLayout({
       />
       <body className="flex flex-col bg-primary-dark text-text-primary min-h-dvh">
         <QueryProviders>
-          {/* Префетч очереди «Требует внимания»: счётчик виджета готов уже к
-              моменту отрисовки экрана и не дёргается после загрузки. */}
-          <AttentionPrefetch scope="all" />
+          {/* Префетч очереди «Требует внимания» живёт на страницах (/boards,
+              /flowboard): он нужен рядом с виджетом, а в layout тянул бы
+              лишний тяжёлый запрос ко всем экранам подряд. */}
           <TelegramProvider>
             <TelegramThemeProvider>
               <DataProvider>

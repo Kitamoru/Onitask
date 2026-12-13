@@ -46,6 +46,28 @@ describe('workspace load generation guard', () => {
     expect(guard.isCurrent(generationA)).toBe(false);
     expect(guard.isCurrent(generationB)).toBe(true);
   });
+
+  it('отменяет предыдущую загрузку, когда началась новая', () => {
+    const guard = createLatestLoadGuard();
+    const first = guard.beginWithAbort();
+    expect(first.controller.signal.aborted).toBe(false);
+
+    const second = guard.beginWithAbort();
+    expect(first.controller.signal.aborted).toBe(true);
+    expect(second.controller.signal.aborted).toBe(false);
+    expect(guard.isCurrent(first.generation)).toBe(false);
+    expect(guard.isCurrent(second.generation)).toBe(true);
+  });
+
+  it('не отменяет уже завершённую загрузку', () => {
+    const guard = createLatestLoadGuard();
+    const first = guard.beginWithAbort();
+    guard.finish(first.generation, first.controller);
+
+    const second = guard.beginWithAbort();
+    expect(first.controller.signal.aborted).toBe(false);
+    expect(guard.isCurrent(second.generation)).toBe(true);
+  });
 });
 
 
