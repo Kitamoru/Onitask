@@ -25,6 +25,16 @@ import {
 } from '../../../../lib/shared/idempotency';
 import { SUPPORTED_LIST_FIELDS } from '../../../../lib/shared/taskFields';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
+import {
+  negotiateProtocolVersion,
+  SUPPORTED_PROTOCOL_VERSIONS,
+} from '../../../../lib/shared/mcpProtocol';
+import {
+  maxRequestBodyBytes,
+  declaredBodySize,
+  byteLength,
+} from '../../../../lib/shared/requestLimits';
+import { validateToolArguments } from '../../../../lib/shared/schemaValidation';
 import { getTasksByColumn } from '../../../../lib/domain/agent/getTasksByColumn';
 import { findTasks } from '../../../../lib/domain/agent/findTasks';
 import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceSettings';
@@ -518,22 +528,95 @@ const TOOLS = TOOL_DEFINITIONS.map((tool) => {
   };
 });
 
+/**
+ * Схемы аргументов инструментов — по ним аргументы проверяются ДО вызова
+ * домена (contract §4.1): объявленная схема и поведение инструмента не
+ * должны расходиться. Берём схему из TOOLS, чтобы в проверку попадал и
+ * объявленный ключ идемпотентности.
+ */
+const TOOL_INPUT_SCHEMAS = new Map<string, Record<string, unknown>>(
+  TOOLS.map((tool) => [
+    tool.name,
+    tool.inputSchema as unknown as Record<string, unknown>,
+  ])
+);
+
 // ============================================================================
 // Dispatch
 // ============================================================================
 
 type JsonRpcId = string | number | null;
 
-function rpcResult(id: JsonRpcId, result: unknown) {
-  return Response.json({ jsonrpc: '2.0', id, result });
+interface RpcResponseOptions {
+  /** HTTP-статус ответа (по умолчанию 200). */
+  status?: number;
+  /** Дополнительные заголовки (Retry-After, MCP-Protocol-Version). */
+  headers?: Record<string, string>;
 }
 
-function rpcError(id: JsonRpcId, code: number, message: string, data?: unknown) {
-  return Response.json({
-    jsonrpc: '2.0',
+function rpcResult(
+  id: JsonRpcId,
+  result: unknown,
+  opts?: RpcResponseOptions
+) {
+  return Response.json(
+    { jsonrpc: '2.0', id, result },
+    { status: opts?.status ?? 200, headers: opts?.headers }
+  );
+}
+
+function rpcError(
+  id: JsonRpcId,
+  code: number,
+  message: string,
+  data?: unknown,
+  opts?: RpcResponseOptions
+) {
+  return Response.json(
+    {
+      jsonrpc: '2.0',
+      id,
+      error: data !== undefined ? { code, message, data } : { code, message },
+    },
+    { status: opts?.status ?? 200, headers: opts?.headers }
+  );
+}
+
+/**
+ * Ошибка домена в JSON-RPC-конверте.
+ *
+ * 429 — единственный случай, который уходит HTTP-статусом 429 с заголовком
+ * `Retry-After`: клиент обязан подождать и повторить, а не считать это
+ * поломкой протокола. Остальные ошибки домена остаются в теле ответа с
+ * HTTP 200 — так же, как раньше.
+ */
+function domainErrorResponse(
+  id: JsonRpcId,
+  err: DomainError,
+  headers?: Record<string, string>
+) {
+  if (err.code === 429) {
+    return rpcError(
+      id,
+      -32000,
+      err.message,
+      { type: err.type, http_status: err.code },
+      {
+        status: 429,
+        headers: {
+          ...headers,
+          'Retry-After': String(err.retryAfterSeconds ?? 60),
+        },
+      }
+    );
+  }
+  return rpcError(
     id,
-    error: data !== undefined ? { code, message, data } : { code, message },
-  });
+    -32000,
+    err.message,
+    { type: err.type, http_status: err.code },
+    { headers }
+  );
 }
 
 /**
@@ -752,6 +835,47 @@ async function dispatchTool(
 // ============================================================================
 
 export async function POST(req: Request) {
+  // 1. Версия протокола (contract §2.4). Клиент объявляет её заголовком
+  //    MCP-Protocol-Version; неподдерживаемая версия — HTTP 400 со списком
+  //    поддерживаемых, чтобы клиент переключился сам.
+  const protocol = negotiateProtocolVersion(
+    req.headers.get('mcp-protocol-version')
+  );
+  if (!protocol.supported) {
+    return rpcError(
+      null,
+      -32600,
+      `Unsupported protocol version: ${protocol.requested}.`,
+      {
+        requested: protocol.requested,
+        supported: [...SUPPORTED_PROTOCOL_VERSIONS],
+      },
+      { status: 400 }
+    );
+  }
+  const protocolHeaders = { 'MCP-Protocol-Version': protocol.version };
+
+  // 2. Лимит размера тела (contract §2.4): слишком большой запрос
+  //    отклоняется ДО разбора JSON.
+  const maxBytes = maxRequestBodyBytes();
+  const tooLarge = () =>
+    rpcError(
+      null,
+      -32600,
+      'Request body is too large.',
+      { type: 'payload_too_large', limit_bytes: maxBytes },
+      { status: 413, headers: protocolHeaders }
+    );
+
+  const declared = declaredBodySize(req.headers);
+  if (declared !== null && declared > maxBytes) {
+    return tooLarge();
+  }
+  const rawBody = await req.text();
+  if (byteLength(rawBody) > maxBytes) {
+    return tooLarge();
+  }
+
   let msg: {
     jsonrpc?: string;
     id?: JsonRpcId;
@@ -759,9 +883,15 @@ export async function POST(req: Request) {
     params?: Record<string, unknown>;
   };
   try {
-    msg = await req.json();
+    const parsed = JSON.parse(rawBody);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('JSON-RPC request must be an object');
+    }
+    msg = parsed;
   } catch {
-    return rpcError(null, -32700, 'Parse error');
+    return rpcError(null, -32700, 'Parse error', undefined, {
+      headers: protocolHeaders,
+    });
   }
 
   const id = msg.id ?? null;
@@ -783,36 +913,45 @@ export async function POST(req: Request) {
           data: { type: originDomainErr.type, http_status: originDomainErr.code },
         },
       },
-      { status: 403 },
+      { status: 403, headers: protocolHeaders },
     );
   }
 
   // Notifications (no id) → accept silently
   if (msg.id === undefined || msg.id === null) {
     if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
-      return new Response(null, { status: 202 });
+      return new Response(null, { status: 202, headers: protocolHeaders });
     }
-    return rpcError(id, -32601, 'Method not found');
+    return rpcError(id, -32601, 'Method not found', undefined, {
+      headers: protocolHeaders,
+    });
   }
 
   switch (method) {
     case 'initialize':
-      return rpcResult(id, {
-        protocolVersion: '2025-03-26',
-        capabilities: { tools: {} },
-        serverInfo: { name: 'onitask', version: '0.9.0' },
-      });
+      // Версия в ответе — согласованная с заголовком клиента.
+      return rpcResult(
+        id,
+        {
+          protocolVersion: protocol.version,
+          capabilities: { tools: {} },
+          serverInfo: { name: 'onitask', version: '0.9.0' },
+        },
+        { headers: protocolHeaders }
+      );
 
     case 'ping':
-      return rpcResult(id, {});
+      return rpcResult(id, {}, { headers: protocolHeaders });
 
     case 'tools/list':
-      return rpcResult(id, { tools: TOOLS });
+      return rpcResult(id, { tools: TOOLS }, { headers: protocolHeaders });
 
     case 'tools/call': {
       const toolName = msg.params?.name as string | undefined;
       if (!toolName) {
-        return rpcError(id, -32602, 'params.name is required');
+        return rpcError(id, -32602, 'params.name is required', undefined, {
+          headers: protocolHeaders,
+        });
       }
       const args =
         (msg.params?.arguments as Record<string, unknown> | undefined) ?? {};
@@ -832,6 +971,27 @@ export async function POST(req: Request) {
           body,
           toolName,
         });
+
+        // Валидация аргументов по объявленной inputSchema ДО домена:
+        // клиент получает 400 invalid_params с указанием конкретного
+        // аргумента, а не доменную ошибку после половины работы.
+        const inputSchema = TOOL_INPUT_SCHEMAS.get(toolName);
+        const issues = validateToolArguments(inputSchema, args);
+        if (issues.length > 0) {
+          return rpcError(
+            id,
+            -32602,
+            `Invalid arguments for ${toolName}.`,
+            {
+              type: 'invalid_params',
+              http_status: 400,
+              issues: issues.map(
+                (issue) => `${issue.path}: ${issue.message}`
+              ),
+            },
+            { status: 400, headers: protocolHeaders }
+          );
+        }
 
         // INV-04 zero-config onboarding: the authenticated agent's worker
         // materializes on EVERY tool call — a brand-new key is visible on the
@@ -864,33 +1024,67 @@ export async function POST(req: Request) {
             const err = (result as unknown as {
               error: { code: number; type: string; message: string };
             }).error;
+            if (err.code === 429) {
+              return domainErrorResponse(
+                id,
+                new DomainError(429, err.type, err.message, 60),
+                protocolHeaders
+              );
+            }
             return toolErrorResult(id, err.type, err.message);
           }
 
-          return rpcResult(id, {
-            content: [{ type: 'text', text: JSON.stringify(result, null, 2) }],
-            structuredContent: result,
-          });
+          // Компактный JSON: pretty-print дублировал одни и те же данные
+          // (text + structuredContent) и раздувал ответ примерно на четверть.
+          return rpcResult(
+            id,
+            {
+              content: [{ type: 'text', text: JSON.stringify(result) }],
+              structuredContent: result,
+            },
+            { headers: protocolHeaders }
+          );
         } catch (err) {
           // Arch 0.9 ops errors: same envelope as the Ops REST API (contract 02)
           // — type = machine code, http_status = REST status.
           if (err instanceof OpsApiError) {
+            if (err.status === 429) {
+              return rpcError(
+                id,
+                -32000,
+                err.message,
+                { type: err.code, http_status: err.status },
+                {
+                  status: 429,
+                  headers: { ...protocolHeaders, 'Retry-After': '60' },
+                }
+              );
+            }
             if (isToolExecutionError(err.code)) {
               return toolErrorResult(id, err.code, err.message);
             }
-            return rpcError(id, -32000, err.message, {
-              type: err.code,
-              http_status: err.status,
-            });
+            return rpcError(
+              id,
+              -32000,
+              err.message,
+              { type: err.code, http_status: err.status },
+              { headers: protocolHeaders }
+            );
           }
           const domainErr = toDomainError(err);
+          if (domainErr.code === 429) {
+            return domainErrorResponse(id, domainErr, protocolHeaders);
+          }
           if (isToolExecutionError(domainErr.type)) {
             return toolErrorResult(id, domainErr.type, domainErr.message);
           }
-          return rpcError(id, -32000, domainErr.message, {
-            type: domainErr.type,
-            http_status: domainErr.code,
-          });
+          return rpcError(
+            id,
+            -32000,
+            domainErr.message,
+            { type: domainErr.type, http_status: domainErr.code },
+            { headers: protocolHeaders }
+          );
         } finally {
           // Журнал вызовов (миграция 156): одна строка на каждый вызов,
           // включая read-only и упавшие в домене — пишем в finally, чтобы
@@ -908,15 +1102,23 @@ export async function POST(req: Request) {
         // исправить конфигурацию (ключ, Origin, allowed_tools), поэтому это
         // JSON-RPC-ошибка, а не результат инструмента с isError.
         const authDomainErr = toDomainError(authErr);
-        return rpcError(id, -32000, authDomainErr.message, {
-          type: authDomainErr.type,
-          http_status: authDomainErr.code,
-        });
+        if (authDomainErr.code === 429) {
+          return domainErrorResponse(id, authDomainErr, protocolHeaders);
+        }
+        return rpcError(
+          id,
+          -32000,
+          authDomainErr.message,
+          { type: authDomainErr.type, http_status: authDomainErr.code },
+          { headers: protocolHeaders }
+        );
       }
     }
 
     default:
-      return rpcError(id, -32601, `Method not found: ${method}`);
+      return rpcError(id, -32601, `Method not found: ${method}`, undefined, {
+        headers: protocolHeaders,
+      });
   }
 }
 

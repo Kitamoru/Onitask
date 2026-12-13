@@ -11,6 +11,12 @@ import {
 import { toDomainError } from './errors';
 import { runIdempotentTool } from './idempotency';
 import { recordToolUsage } from './toolUsage';
+import {
+  maxRequestBodyBytes,
+  declaredBodySize,
+  payloadTooLarge,
+  byteLength,
+} from './requestLimits';
 import type { AgentRequestContext } from './mcpAuth';
 
 export interface AgentRequestBody {
@@ -32,9 +38,24 @@ export async function handleAgentRequest<T>(
 ): Promise<Response> {
   try {
     const rawKey = bearerFromHeaders(req.headers);
+
+    // Лимит размера тела (contract §2.4) — тот же, что на MCP-транспорте:
+    // слишком большой запрос отклоняется до разбора JSON (413).
+    const maxBytes = maxRequestBodyBytes();
+    const declared = declaredBodySize(req.headers);
+    if (declared !== null && declared > maxBytes) {
+      throw payloadTooLarge(maxBytes);
+    }
+    const rawBody = await req.text();
+    if (byteLength(rawBody) > maxBytes) {
+      throw payloadTooLarge(maxBytes);
+    }
+
     let body: AgentRequestBody = {};
     try {
-      body = (await req.json()) as AgentRequestBody;
+      body = rawBody.length
+        ? (JSON.parse(rawBody) as AgentRequestBody)
+        : {};
     } catch {
       body = {}; // empty body allowed for tools without params beyond auth
     }
@@ -79,9 +100,15 @@ export async function handleAgentRequest<T>(
     }
   } catch (err) {
     const domainErr = toDomainError(err);
+    // 429 — клиенту сказано, когда повторить: заголовок Retry-After
+    // (contract §6).
+    const headers: Record<string, string> = {};
+    if (domainErr.code === 429) {
+      headers['Retry-After'] = String(domainErr.retryAfterSeconds ?? 60);
+    }
     return Response.json(
       { success: false, error: domainErr.toBody() },
-      { status: domainErr.code }
+      { status: domainErr.code, headers }
     );
   }
 }

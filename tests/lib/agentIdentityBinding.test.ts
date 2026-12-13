@@ -25,17 +25,32 @@ const keyRow: KeyRow = {
 };
 
 // Клиент БД: mcp_agent_keys отдаёт одну строку; update() — fire-and-forget.
+// Счётчик общего лимита запросов (agent_tool_usage) отдаёт count: 0 —
+// лимит не срабатывает и не мешает проверкам личности.
 const fakeClient = {
-  from: () => ({
-    select: () => ({
-      eq: () => ({
-        is: () => ({
-          maybeSingle: async () => ({ data: { ...keyRow }, error: null }),
+  from: (table: string) => {
+    if (table === 'agent_tool_usage') {
+      return {
+        select: () => ({
+          eq: () => ({
+            eq: () => ({
+              gte: async () => ({ count: 0, error: null }),
+            }),
+          }),
+        }),
+      };
+    }
+    return {
+      select: () => ({
+        eq: () => ({
+          is: () => ({
+            maybeSingle: async () => ({ data: { ...keyRow }, error: null }),
+          }),
         }),
       }),
-    }),
-    update: () => ({ eq: () => ({ error: null }) }),
-  }),
+      update: () => ({ eq: () => ({ error: null }) }),
+    };
+  },
 };
 
 vi.mock('@supabase/supabase-js', () => ({

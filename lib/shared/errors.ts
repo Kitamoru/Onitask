@@ -16,12 +16,23 @@ export interface DomainErrorBody {
 export class DomainError extends Error {
   readonly code: number;
   readonly type: string;
+  /**
+   * Сколько секунд клиенту ждать перед повтором (только для 429).
+   * Транспорты превращают его в HTTP-заголовок `Retry-After`.
+   */
+  readonly retryAfterSeconds?: number;
 
-  constructor(code: number, type: string, message: string) {
+  constructor(
+    code: number,
+    type: string,
+    message: string,
+    retryAfterSeconds?: number
+  ) {
     super(message);
     this.name = 'DomainError';
     this.code = code;
     this.type = type;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 
   toBody(): DomainErrorBody {
@@ -225,14 +236,32 @@ export const rateLimited = (retryAfterSeconds: number) =>
   new DomainError(
     429,
     'rate_limited',
-    `Infrastructure rate limit hit. Retry after ${retryAfterSeconds}s.`
+    `Infrastructure rate limit hit. Retry after ${retryAfterSeconds}s.`,
+    retryAfterSeconds
   );
 
 export const taskCreationRateLimit = (maxPerMinute: number) =>
   new DomainError(
     429,
     'task_creation_rate_limit',
-    `Rate limit exceeded: max ${maxPerMinute} tasks/min per agent. Retry after 60s.`
+    `Rate limit exceeded: max ${maxPerMinute} tasks/min per agent. Retry after 60s.`,
+    60
+  );
+
+/**
+ * Общий лимит запросов агента (contract §10): счётчик запросов за минуту
+ * на агента, общий для MCP и REST-транспортов. Отдельный лимит на
+ * create_task (taskCreationRateLimit) остаётся более жёстким.
+ */
+export const requestRateLimit = (
+  maxPerMinute: number,
+  retryAfterSeconds = 60
+) =>
+  new DomainError(
+    429,
+    'request_rate_limit',
+    `Rate limit exceeded: max ${maxPerMinute} requests/min per agent. Retry after ${retryAfterSeconds}s.`,
+    retryAfterSeconds
   );
 
 export const internalError = (message = 'Internal server error.') =>

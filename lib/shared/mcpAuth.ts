@@ -17,6 +17,7 @@ import {
   agentNotAllowed,
   invalidParams,
   quotaExceeded,
+  requestRateLimit,
 } from './errors';
 
 // ============================================================================
@@ -27,6 +28,17 @@ export const BEARER_PREFIX = 'Bearer ';
 export const QUOTA_COST_MUTATION = 1;
 export const DEFAULT_MAX_TASKS_PER_MINUTE = 50;
 export const RATE_LIMIT_WINDOW_SECONDS = 60;
+
+/**
+ * Общий лимит запросов агента (contract §10). Раньше лимит был только на
+ * создание задач (max_tasks_per_minute), а чтение и остальные инструменты
+ * шли без ограничения — зациклившийся агент мог забить доску и базу.
+ * 240 запросов/мин — с запасом к реальному поведению агентов (в проде
+ * максимум 21 вызов/мин у пробного агента), но достаточно, чтобы поймать
+ * runaway-цикл. Переопределяется MCP_MAX_REQUESTS_PER_MINUTE.
+ */
+export const DEFAULT_MAX_REQUESTS_PER_MINUTE = 240;
+export const MAX_REQUESTS_PER_MINUTE_ENV = 'MCP_MAX_REQUESTS_PER_MINUTE';
 
 export type McpToolName =
   | 'get_tasks_by_column'
@@ -299,6 +311,14 @@ export async function assertAgentRequest(opts: {
     throw toolNotPermitted(opts.toolName);
   }
 
+  // 5. Общий лимит запросов на агента (contract §10). Проверка живёт здесь,
+  //    а не в каждом транспорте, поэтому MCP и REST ограничены одинаково.
+  await checkAgentRequestRateLimit(
+    key.workspaceId,
+    key.keyAgentName,
+    maxAgentRequestsPerMinute()
+  );
+
   // Идентичность — каноническая из ключа, не строка клиента.
   return { ...key, agentName: key.keyAgentName };
 }
@@ -394,6 +414,54 @@ export async function checkTaskCreationRateLimit(
       `Rate limit exceeded: max ${maxPerMinute} tasks/min per agent. Retry after 60s.`
     );
   }
+}
+
+/**
+ * Общий лимит запросов на агента: считаем строки журнала agent_tool_usage
+ * за последнюю минуту (одна строка на каждый вызов инструмента с любого
+ * транспорта — MCP или REST). Тот же приём, что у лимита create_task:
+ * счётчик живёт в Postgres, поэтому лимит общий для всех инстансов.
+ *
+ * Fail-open при ошибке инфраструктуры: недоступность счётчика не должна
+ * ронять живые вызовы агента.
+ */
+export async function checkAgentRequestRateLimit(
+  workspaceId: string,
+  agentName: string,
+  maxPerMinute: number
+): Promise<void> {
+  try {
+    const supabase = getSupabaseClient();
+    const { count, error } = await supabase
+      .from('agent_tool_usage')
+      .select('id', { count: 'exact', head: true })
+      .eq('workspace_id', workspaceId)
+      .eq('agent_name', agentName)
+      .gte(
+        'created_at',
+        new Date(Date.now() - RATE_LIMIT_WINDOW_SECONDS * 1000).toISOString()
+      );
+
+    if (error) {
+      console.error('Agent request rate limit count error:', error);
+      return;
+    }
+
+    if ((count ?? 0) >= maxPerMinute) {
+      throw requestRateLimit(maxPerMinute, RATE_LIMIT_WINDOW_SECONDS);
+    }
+  } catch (err) {
+    if (err instanceof DomainError) throw err;
+    console.error('Agent request rate limit check failed:', err);
+  }
+}
+
+/** Потолок запросов в минуту на агента (env → дефолт). */
+export function maxAgentRequestsPerMinute(): number {
+  const raw = process.env[MAX_REQUESTS_PER_MINUTE_ENV];
+  const parsed = raw ? Number(raw) : Number.NaN;
+  if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed);
+  return DEFAULT_MAX_REQUESTS_PER_MINUTE;
 }
 
 // ============================================================================
