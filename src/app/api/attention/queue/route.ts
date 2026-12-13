@@ -36,6 +36,7 @@ const EMPTY_PAGE = {
 };
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   try {
     const body = await req.json();
     const initData = body.init_data as string | undefined;
@@ -270,6 +271,12 @@ export async function POST(req: NextRequest) {
     );
     // Счётчики вкладок считаются по всей очереди и не зависят от активной вкладки.
     const counters = countAttentionItems([...items, ...snoozedItems]);
+
+    // Диагностика очереди: пустой счётчик при непустой выборке — это уже
+    // другой симптом, чем «очередь пуста на самом деле».
+    console.log(
+      `[attention/queue] scope=${scope} profile=${profileId} workspaces=${workspaceIds.length} items=${items.length} snoozed=${snoozedItems.length} took=${Date.now() - startedAt}ms`
+    );
 
     return NextResponse.json({
       success: true,

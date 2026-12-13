@@ -15,6 +15,7 @@ import { authenticateRequest } from '../../../../../lib/api-auth';
 import { buildSprintsByWorkspace } from '../../../../lib/sprintSummary';
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   try {
     const body = await req.json();
     const initData = body.init_data as string | undefined;
@@ -303,6 +304,12 @@ export async function POST(req: NextRequest) {
       if (w.type === 'agent') members[w.workspace_id].agents++;
       else members[w.workspace_id].humans++;
     }
+
+    // Диагностика: карточки «Стола» собираются здесь — по этим числам
+    // видно, доехали ли данные до доски или запрос завис.
+    console.log(
+      `[board-counts] profile=${profileId} workspaces=${workspaceIds.length} tasks=${(taskResult.data || []).length} sprints=${(sprintResult.data || []).length} took=${Date.now() - startedAt}ms`
+    );
 
     return NextResponse.json({
       success: true,

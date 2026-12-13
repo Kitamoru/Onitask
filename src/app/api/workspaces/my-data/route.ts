@@ -31,12 +31,59 @@ import {
 import type { Database } from '../../../../../types/supabase';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
+
+/**
+ * Колонки задач для загрузки доски.
+ *
+ * Раньше здесь стоял select('*') — вместе с embedding'ами (doc-rag): это
+ * десятки килобайт текста на задачу, которые сервер тянул из Postgres и
+ * выбрасывал (в ответ embedding'и не попадают). На доске с большим числом
+ * задач такая выдача не укладывалась в клиентский таймаут — доска
+ * оставалась пустой, и проблема была только на одной доске.
+ */
+const TASK_COLUMNS_FOR_BOARD = [
+  'id',
+  'workspace_id',
+  'task_number',
+  'title',
+  'description',
+  'tags',
+  'column',
+  'priority',
+  'deadline',
+  'deadline_urgency',
+  'is_inbox',
+  'is_blocked',
+  'needs_human',
+  'escalation_reason',
+  'assigned_to',
+  'reviewer_id',
+  'handoff_to',
+  'handoff_notes',
+  'sprint_id',
+  'cognitive_weight',
+  'raw_input',
+  'clarity_score',
+  'complexity',
+  'enrichment_strategy',
+  'version',
+  'moved_to_column_at',
+  'position',
+  'source',
+  'metadata',
+  'created_at',
+  'updated_at',
+  'created_by',
+  'parent_task_id',
+  'subtask_index',
+].join(',');
 type WorkersRow = Database['public']['Tables']['workers']['Row'];
 type SprintsRow = Database['public']['Tables']['sprints']['Row'];
 
 /** Р В РЎв„ўР РЋР вЂљР В Р’В°Р РЋРІР‚С™Р В РЎвЂќР В Р’В°Р РЋР РЏ Р РЋР С“Р В Р вЂ Р В РЎвЂўР В РўвЂР В РЎвЂќР В Р’В° Р РЋР С“Р В РЎвЂ”Р РЋР вЂљР В РЎвЂР В Р вЂ¦Р РЋРІР‚С™Р В Р’В° Р В РўвЂР В Р’В»Р РЋР РЏ BoardCard Р В Р вЂ¦Р В Р’В° /boards Р Р†Р вЂљРІР‚Сњ Р В РЎвЂР В Р’В· lib/sprintSummary */
 
 export async function POST(req: NextRequest) {
+  const startedAt = Date.now();
   try {
     const body = await req.json();
     const initData = body.init_data as string | undefined;
@@ -106,7 +153,10 @@ export async function POST(req: NextRequest) {
         : Promise.resolve({ data: [], error: null as any }),
 
       taskWorkspaceIds.length > 0
-        ? supabase.from('tasks').select('*').in('workspace_id', taskWorkspaceIds)
+        ? supabase
+            .from('tasks')
+            .select(TASK_COLUMNS_FOR_BOARD)
+            .in('workspace_id', taskWorkspaceIds)
         : Promise.resolve({ data: [], error: null as any }),
 
       taskWorkspaceIds.length > 0
@@ -180,7 +230,7 @@ export async function POST(req: NextRequest) {
     }
 
     const rawTasks = taskResult.data || [];
-    const taskIds = (rawTasks as Array<{ id: string }>).map((task) => task.id);
+    const taskIds = (rawTasks as unknown as Array<{ id: string }>).map((task) => task.id);
     const { data: reworkRows } = taskIds.length > 0
       ? await anySupabase
           .from('task_column_history')
@@ -213,7 +263,11 @@ export async function POST(req: NextRequest) {
           : null,
     }));
 
-    const tasks: EnrichedTask[] = await enrichTaskRowsBatch(rawTasks as TasksRow[]);
+    // Выборка идёт по явному списку колонок, поэтому тип строки уже —
+    // подмножество полной TasksRow; обогащению нужны только выбранные поля.
+    const tasks: EnrichedTask[] = await enrichTaskRowsBatch(
+      rawTasks as unknown as TasksRow[]
+    );
     const enrichmentByTask = new Map(
       ((enrichmentResult.data ?? []) as Array<{ task_id: string; story_points: number | null }>)
         .map((row) => [row.task_id, row.story_points]),
@@ -285,6 +339,13 @@ export async function POST(req: NextRequest) {
 
     // Per-workspace sprint summaries Р В РўвЂР В Р’В»Р РЋР РЏ BoardCard
     const sprintsByWorkspace = buildSprintsByWorkspace(allSprints);
+
+    // Диагностика загрузки доски: сколько чего вернулось и за сколько.
+    // «Пустая доска» (0 задач) и «висящая» загрузка — разные симптомы,
+    // и без этих чисел их невозможно различить.
+    console.log(
+      `[my-data] profile=${profileId} workspaces=${workspaceIds.length} tasks=${rawTasks.length} sprints=${allSprints.length} metrics=${metrics ? 'ok' : 'none'} took=${Date.now() - startedAt}ms`
+    );
 
     return NextResponse.json({
       success: true,
