@@ -681,8 +681,11 @@ function FlowBoardPageContent() {
 
 
   // Loading state — wait for auth + first server load to complete
-  // This ensures sprint data from DB is available before rendering FlowBoard
-  if (authLoading || (!firstLoadDone && !dataError)) {
+  // This ensures sprint data from DB is available before rendering FlowBoard.
+  // Лоадер — только когда показывать нечего: при переходе между досками
+  // данные уже в сторе, и доска рисуется сразу, без вспышки лоадера.
+  const hasBoardData = state.tasks.items.length > 0 || !!state.metrics.data;
+  if (!hasBoardData && (authLoading || (!firstLoadDone && !dataError))) {
     return (
       <div
         className="flex items-center justify-center h-full min-h-dvh"
