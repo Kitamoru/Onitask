@@ -5,6 +5,7 @@ import { BUILD_SHA } from '@/lib/buildInfo';
 import { shouldReloadForBuild } from '@/lib/buildCheck';
 
 const CHECK_INTERVAL_MS = 60_000;
+const RELOAD_FLAG = 'onitask_reload_for_build';
 
 /**
  * Сторож версии: сверяет сборку клиента с серверной.
@@ -25,7 +26,11 @@ export function BuildWatcher() {
         if (!res.ok) return;
         const data = (await res.json()) as { build?: string };
         const serverBuild = typeof data?.build === 'string' ? data.build : '';
-        if (!shouldReloadForBuild({ clientBuild: BUILD_SHA, serverBuild })) return;
+        // Мягкое обновление: одна перезагрузка на серверную сборку за сессию.
+        // Если сборка не доехала (деплой завис), вкладка не уйдёт в петлю.
+        const alreadyReloadedFor = sessionStorage.getItem(RELOAD_FLAG);
+        if (!shouldReloadForBuild({ clientBuild: BUILD_SHA, serverBuild, alreadyReloadedFor })) return;
+        sessionStorage.setItem(RELOAD_FLAG, serverBuild);
         window.location.reload();
       } catch {
         /* сеть недоступна — не причина перезагружать страницу */
