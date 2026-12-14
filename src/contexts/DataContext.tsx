@@ -268,24 +268,6 @@ interface DataContextValue {
   removeWorkspace: (workspaceId: string) => void;
 }
 
-/**
- * ВРЕМЕННАЯ диагностика (удалить после починки доски): снимок клиентского
- * стора уходит в серверный лог — по нему видно, применился ли ответ my-data
- * в стор или его затёрла следующая загрузка.
- */
-function postBoardState(payload: Record<string, unknown>) {
-  try {
-    void fetch('/api/diag/board-state', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      keepalive: true,
-    }).catch(() => {});
-  } catch {
-    /* диагностика не должна ломать доску */
-  }
-}
-
 const DataContext = createContext<DataContextValue | null>(null);
 
 export function DataProvider({ children }: { children: React.ReactNode }) {
@@ -309,22 +291,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const [dataError, setDataError] = useState<string | null>(null);
   const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
-
-  // ВРЕМЕННАЯ диагностика: снимок стора на момент запроса (см. postBoardState).
-  const storeRef = useRef({
-    active: null as string | null,
-    tasks: 0,
-    metrics: false,
-    error: null as string | null,
-  });
-  useEffect(() => {
-    storeRef.current = {
-      active: state.activeWorkspaceId,
-      tasks: state.tasks.items.length,
-      metrics: !!state.metrics.data,
-      error: dataError,
-    };
-  }, [state.activeWorkspaceId, state.tasks.items, state.metrics.data, dataError]);
 
   const queryClient = useQueryClient();
   const lastCountsInvalidateRef = useRef(0);
@@ -376,14 +342,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       const { generation, controller } = loadGuardRef.current.beginWithAbort();
       const timeoutId = setTimeout(() => controller.abort(), BOARDS_DATA_TIMEOUT_MS);
 
-      postBoardState({
-        ev: 'start',
-        req: workspaceId ?? null,
-        partial: isPartial,
-        attempt,
-        ...storeRef.current,
-      });
-
       try {
         const res = await fetch('/api/workspaces/my-data', {
           method: 'POST',
@@ -392,7 +350,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             init_data: currentInitData,
             ...(workspaceId && { workspace_id: workspaceId }),
             ...(isPartial && { partial: true }),
-            diag: storeRef.current,
           }),
           signal: controller.signal,
         });
@@ -409,12 +366,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         }
 
         if (!loadGuardRef.current.isCurrent(generation)) {
-          postBoardState({
-            ev: 'stale',
-            req: workspaceId ?? null,
-            partial: isPartial,
-            ...storeRef.current,
-          });
           return;
         }
 
@@ -476,24 +427,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
         dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
         setDataError(null);
-
-        postBoardState({
-          ev: 'applied',
-          req: workspaceId ?? null,
-          partial: isPartial,
-          gotTasks: tasksList.length,
-          gotMetrics: !!metrics,
-          ...storeRef.current,
-        });
       } catch (err) {
         clearTimeout(timeoutId);
         if (!loadGuardRef.current.isCurrent(generation)) {
-          postBoardState({
-            ev: 'superseded',
-            req: workspaceId ?? null,
-            partial: isPartial,
-            ...storeRef.current,
-          });
           return;
         }
         const isAbort =
@@ -505,13 +441,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             ? err.message
             : 'failed_to_load_boards_data';
         console.error('[DataContext] failed to load boards data:', err);
-        postBoardState({
-          ev: 'error',
-          req: workspaceId ?? null,
-          partial: isPartial,
-          msg: message,
-          ...storeRef.current,
-        });
 
         // Разовая повторная попытка: доска тянет данные при смене воркспейса
         // и при обновлении auth, и мимолётный обрыв сети или таймаут оставляли
@@ -616,8 +545,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       dispatch({ type: 'SET_METRICS', payload: null });
       dispatch({ type: 'SET_TASKS', payload: [] });
       setIsSwitchingWorkspace(true);
-
-      postBoardState({ ev: 'switch', to: workspaceId, ...storeRef.current });
 
       activeWorkspaceSaveRef.current = activeWorkspaceSaveRef.current.then(async () => {
         try {

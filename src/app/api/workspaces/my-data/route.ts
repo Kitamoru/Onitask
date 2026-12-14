@@ -139,6 +139,7 @@ export async function POST(req: NextRequest) {
       orphanResult,
       escalationResult,
       sprintResult,
+      waitingAgentResult,
     ] = await Promise.all([
       workspaceIds.length > 0
         ? supabase
@@ -214,6 +215,16 @@ export async function POST(req: NextRequest) {
             .in('status', ['active', 'planning'])
             .order('created_at', { ascending: false })
         : Promise.resolve({ data: [], error: null as any }),
+
+      // ONIT-92: «задача ждёт pull-агента» — вьюха, в tasks этого признака нет.
+      // Идёт параллельно с остальными запросами (раньше — отдельный await
+      // после основного блока и прибавлял задержку к каждой загрузке доски).
+      taskWorkspaceIds.length > 0
+        ? anySupabase
+            .from('waiting_agent_tasks')
+            .select('task_id')
+            .in('workspace_id', taskWorkspaceIds)
+        : Promise.resolve({ data: [], error: null as any }),
     ]);
 
     if (allWorkspaceWorkersResult.error) {
@@ -279,12 +290,7 @@ export async function POST(req: NextRequest) {
     );
     // ONIT-92: признак «задача ждёт pull-агента» приходит из вьюхи, а не из
     // tasks: в самой таблице его нет, и он меняется без записи в задачу.
-    const { data: waitingAgentRows } = taskWorkspaceIds.length > 0
-      ? await anySupabase
-          .from('waiting_agent_tasks')
-          .select('task_id')
-          .in('workspace_id', taskWorkspaceIds)
-      : { data: [] as unknown[] };
+    const waitingAgentRows = waitingAgentResult.data;
     const waitingAgentTaskIds = new Set(
       ((waitingAgentRows ?? []) as Array<{ task_id: string }>).map((row) => row.task_id),
     );
@@ -349,7 +355,7 @@ export async function POST(req: NextRequest) {
     // «Пустая доска» (0 задач) и «висящая» загрузка — разные симптомы,
     // и без этих чисел их невозможно различить.
     console.log(
-      `[my-data] profile=${profileId} workspaces=${workspaceIds.length} tasks=${rawTasks.length} sprints=${allSprints.length} metrics=${metrics ? 'ok' : 'none'} took=${Date.now() - startedAt}ms req=${requestedWorkspaceId ?? 'all'} partial=${isPartial ? 1 : 0} diag=${JSON.stringify((body as any).diag ?? null)}`
+      `[my-data] profile=${profileId} workspaces=${workspaceIds.length} tasks=${rawTasks.length} sprints=${allSprints.length} metrics=${metrics ? 'ok' : 'none'} took=${Date.now() - startedAt}ms req=${requestedWorkspaceId ?? 'all'} partial=${isPartial ? 1 : 0}`
     );
 
     return NextResponse.json({
