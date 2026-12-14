@@ -38,6 +38,10 @@ function install(): void {
     originalError(...args);
   };
 
+  // В адрес не пишем hash и query: в Telegram WebApp там лежит init_data —
+  // это credential, и в серверном логе ему не место.
+  const safeHref = () => window.location.origin + window.location.pathname;
+
   window.addEventListener('error', (event: ErrorEvent) => {
     reportClientError({
       ev: 'error',
@@ -45,7 +49,7 @@ function install(): void {
       stack: String(event.error?.stack ?? ''),
       source: String(event.filename ?? ''),
       line: event.lineno ?? null,
-      href: window.location.href,
+      href: safeHref(),
     });
   });
 
@@ -55,7 +59,7 @@ function install(): void {
       ev: 'rejection',
       message: String(reason instanceof Error ? reason.message : reason),
       stack: String(reason instanceof Error ? reason.stack : ''),
-      href: window.location.href,
+      href: safeHref(),
     });
   });
 }
@@ -64,9 +68,10 @@ install();
 
 export function ClientErrorBeacon() {
   useEffect(() => {
-    reportClientError({ ev: 'mount', href: window.location.href, build: BUILD_SHA });
+    const safeHref = window.location.origin + window.location.pathname;
+    reportClientError({ ev: 'mount', href: safeHref, build: BUILD_SHA });
     const beat = setInterval(() => {
-      reportClientError({ ev: 'hb', href: window.location.href, build: BUILD_SHA });
+      reportClientError({ ev: 'hb', href: safeHref, build: BUILD_SHA });
     }, 10_000);
     return () => clearInterval(beat);
   }, []);

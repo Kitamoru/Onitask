@@ -361,7 +361,19 @@ export function BottomSheet({
     wasOpenRef.current = open;
   }, [open]);
 
-  if (typeof window === 'undefined') return null;
+  // Портал рисуется только ПОСЛЕ монтирования. На сервере document.body
+  // нет, поэтому серверный HTML не содержит бэкдропа шторки, а клиентский
+  // первый рендер содержит. React считает это расхождением и роняет
+  // гидратацию (#418): дерево перерисовывается на клиенте, роутер теряет
+  // состояние — приложение падало с «Application error» при повторном входе
+  // на доску. Монтирование откладывает портал на один тик, и первый рендер
+  // клиента совпадает с серверным.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  if (!mounted) return null;
 
   // При keepMounted=false полностью размонтируем, когда закрыто
   if (!open && !keepMounted) return null;
