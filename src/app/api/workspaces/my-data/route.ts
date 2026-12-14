@@ -224,6 +224,11 @@ export async function POST(req: NextRequest) {
     }
     if (taskResult.error) {
       console.error('my-data: tasks query error', taskResult.error);
+      // Ошибка запроса задач НЕ должна превращаться в «успех с пустым
+      // списком»: клиент применил бы [] и стёр доску (остались бы одни
+      // заголовки). Отдаём 500 — клиент сохранит прежние данные и покажет
+      // ошибку/повтор.
+      return NextResponse.json({ error: 'tasks_query_failed' }, { status: 500 });
     }
     if (sprintResult.error) {
       console.error('my-data: sprints query error', sprintResult.error);

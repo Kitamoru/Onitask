@@ -710,7 +710,9 @@ function FlowBoardPageContent() {
   }
 
   // Data error state — first load failed, show retry option
-  if (!firstLoadDone && dataError) {
+  // Показываем и после первой загрузки: если смена доски оборвалась, стор уже
+  // очищен, и без этого пользователь видел бы пустую доску без объяснения.
+  if (dataError && !isSwitchingWorkspace && (!firstLoadDone || !metrics)) {
     return (
       <div
         className="flex flex-col items-center justify-center h-full min-h-dvh px-4"

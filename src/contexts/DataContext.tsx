@@ -521,6 +521,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         const isTransient = isAbort || err instanceof TypeError;
         if (isTransient && attempt === 0) {
           setTimeout(() => {
+            // Повтор не должен отменять более свежую загрузку (например,
+            // после смены доски) и применять данные устаревшей доски.
+            if (!loadGuardRef.current.isCurrent(generation)) return;
             void loadBoardsData(workspaceId, options, attempt + 1);
           }, 1500);
           return;
@@ -597,6 +600,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         || await initDataGateRef.current.wait();
       if (!currentInitData) {
         console.warn('[DataContext] setActiveWorkspace: initData не появился — грузить доску нечем');
+        return;
+      }
+
+      // Повторный выбор УЖЕ активной доски (BoardCard вызывает onSelect при
+      // каждом тапе, в том числе перед переходом на выбранную доску) не должен
+      // стирать задачи и метрики: оборванная загрузка оставила бы доску пустой.
+      // Данные просто тихо обновляются поверх имеющихся.
+      if (activeWorkspaceIdRef.current === workspaceId) {
+        await loadBoardsData(workspaceId, { partial: true });
         return;
       }
 
