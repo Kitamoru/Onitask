@@ -70,10 +70,6 @@ export function ClientErrorBeacon() {
   useEffect(() => {
     const safeHref = window.location.origin + window.location.pathname;
     reportClientError({ ev: 'mount', href: safeHref, build: BUILD_SHA });
-    const beat = setInterval(() => {
-      reportClientError({ ev: 'hb', href: safeHref, build: BUILD_SHA });
-    }, 10_000);
-    return () => clearInterval(beat);
   }, []);
 
   return null;
