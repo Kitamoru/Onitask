@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect } from 'react';
+import { BUILD_SHA } from '@/lib/buildInfo';
+import { reportClientError } from '@/lib/clientErrorReport';
 
 /**
  * ВРЕМЕННЫЙ перехват ошибок верхнего уровня (удалить после починки):
@@ -15,21 +17,13 @@ export default function GlobalError({
   reset: () => void;
 }) {
   useEffect(() => {
-    try {
-      void fetch('/api/diag/client-error', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          where: 'app/global-error',
-          message: String(error?.message ?? ''),
-          stack: String(error?.stack ?? ''),
-          digest: error?.digest ?? null,
-          href: typeof window !== 'undefined' ? window.location.href : '',
-        }),
-      }).catch(() => {});
-    } catch {
-      /* диагностика не должна ломать страницу */
-    }
+    reportClientError({
+      where: 'app/global-error',
+      message: String(error?.message ?? ''),
+      stack: String(error?.stack ?? ''),
+      digest: error?.digest ?? null,
+      href: typeof window !== 'undefined' ? window.location.href : '',
+    });
   }, [error]);
 
   return (
@@ -43,6 +37,11 @@ export default function GlobalError({
             style={{ color: '#EF4444', fontFamily: 'system-ui', marginBottom: '16px' }}
           >
             Ошибка приложения
+          </p>
+          <p
+            style={{ color: '#8B8B8B', fontFamily: 'system-ui', fontSize: '12px', marginBottom: '16px' }}
+          >
+            build {BUILD_SHA.slice(0, 7)}
           </p>
           <button
             onClick={() => reset()}

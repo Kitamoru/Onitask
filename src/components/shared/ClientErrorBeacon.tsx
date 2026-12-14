@@ -1,52 +1,53 @@
 'use client';
 
 import { useEffect } from 'react';
+import { BUILD_SHA } from '@/lib/buildInfo';
+import { reportClientError } from '@/lib/clientErrorReport';
 
 /**
- * ВРЕМЕННЫЙ перехват ошибок вне React-дерева (удалить после починки):
- * необработанные rejected-промисы и ошибки в обработчиках не доходят до
- * error-boundary и в Telegram WebView их не видно. Сюда же падает информация
- * об ошибке рендера, если граница не сработала.
+ * ВРЕМЕННЫЙ перехват клиентских ошибок (удалить после починки).
+ *
+ * Heartbeat каждые 10 с показывает, жив ли бандл после падения и какая
+ * именно сборка работает у пользователя (после деплоя старый WebView может
+ * держать прежний бандл — по симптому это не отличить).
  */
 export function ClientErrorBeacon() {
   useEffect(() => {
-    const report = (kind: string, detail: Record<string, unknown>) => {
-      try {
-        void fetch('/api/diag/client-error', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            where: kind,
-            href: window.location.href,
-            ...detail,
-          }),
-        }).catch(() => {});
-      } catch {
-        /* диагностика не должна ломать приложение */
-      }
-    };
+    const now = () => Math.floor(Date.now() / 1000);
+
+    reportClientError({ ev: 'mount', href: window.location.href, t: now() });
 
     const onError = (event: ErrorEvent) => {
-      report('window.error', {
+      reportClientError({
+        ev: 'error',
         message: String(event.message ?? ''),
         stack: String(event.error?.stack ?? ''),
         source: String(event.filename ?? ''),
         line: event.lineno ?? null,
+        href: window.location.href,
       });
     };
     const onRejection = (event: PromiseRejectionEvent) => {
       const reason = event.reason as unknown;
-      report('window.unhandledrejection', {
+      reportClientError({
+        ev: 'rejection',
         message: String(reason instanceof Error ? reason.message : reason),
         stack: String(reason instanceof Error ? reason.stack : ''),
+        href: window.location.href,
       });
     };
 
     window.addEventListener('error', onError);
     window.addEventListener('unhandledrejection', onRejection);
+
+    const beat = setInterval(() => {
+      reportClientError({ ev: 'hb', href: window.location.href, t: now() });
+    }, 10_000);
+
     return () => {
       window.removeEventListener('error', onError);
       window.removeEventListener('unhandledrejection', onRejection);
+      clearInterval(beat);
     };
   }, []);
 

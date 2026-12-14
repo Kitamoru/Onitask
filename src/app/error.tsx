@@ -1,12 +1,14 @@
 'use client';
 
 import { useEffect } from 'react';
+import { BUILD_SHA } from '@/lib/buildInfo';
+import { reportClientError } from '@/lib/clientErrorReport';
 
 /**
  * ВРЕМЕННЫЙ перехват ошибок рендера (удалить после починки).
- * Next.js по умолчанию показывает «Application error: a client-side
- * exception has occurred» и молчит про причину. Здесь ошибка уходит
- * в серверный лог, а пользователь видит понятный экран с повтором.
+ * Next.js по умолчанию показывает «Application error: a client-side exception
+ * has occurred» и молчит про причину. Здесь ошибка уходит в серверный лог,
+ * а пользователь видит экран с повтором и номером сборки.
  */
 export default function AppError({
   error,
@@ -16,21 +18,13 @@ export default function AppError({
   reset: () => void;
 }) {
   useEffect(() => {
-    try {
-      void fetch('/api/diag/client-error', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          where: 'app/error',
-          message: String(error?.message ?? ''),
-          stack: String(error?.stack ?? ''),
-          digest: error?.digest ?? null,
-          href: typeof window !== 'undefined' ? window.location.href : '',
-        }),
-      }).catch(() => {});
-    } catch {
-      /* диагностика не должна ломать страницу */
-    }
+    reportClientError({
+      where: 'app/error',
+      message: String(error?.message ?? ''),
+      stack: String(error?.stack ?? ''),
+      digest: error?.digest ?? null,
+      href: typeof window !== 'undefined' ? window.location.href : '',
+    });
   }, [error]);
 
   return (
@@ -43,6 +37,11 @@ export default function AppError({
           style={{ color: '#EF4444', fontFamily: 'system-ui', marginBottom: '16px' }}
         >
           Ошибка загрузки доски
+        </p>
+        <p
+          style={{ color: '#8B8B8B', fontFamily: 'system-ui', fontSize: '12px', marginBottom: '16px' }}
+        >
+          build {BUILD_SHA.slice(0, 7)}
         </p>
         <button
           onClick={() => reset()}
