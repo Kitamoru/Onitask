@@ -25,6 +25,7 @@ import {
   BOARDS_DATA_TIMEOUT_MS,
   createLatestLoadGuard,
 } from '@/lib/latestLoadGuard';
+import { createInitDataGate } from '@/lib/initDataGate';
 
 /**
  * Defensive helper: гарантирует наличие full_id/workspace_prefix в TaskEntity.
@@ -291,9 +292,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(dataReducer, initialState);
   const { data: authData, isLoading: isLoadingAuth, initData } = useTelegramAuth();
 
-  const initDataRef = useRef('');
+  // initData приходит из SDK Telegram отдельной веткой React и может
+  // отставать от auth-ответа. Gate позволяет дождаться его, а не отказаться
+  // от загрузки доски (см. lib/initDataGate.ts).
+  const initDataGateRef = useRef(createInitDataGate());
   useEffect(() => {
-    initDataRef.current = initData;
+    initDataGateRef.current.set(initData);
   }, [initData]);
 
   const loadGuardRef = useRef(createLatestLoadGuard());
@@ -336,8 +340,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   // BOARD-AGG: prefetch агрегатов «Стола» сразу после первого лоада — первый
   // переход на /boards рисуется мгновенно из кэша (блюр-заглушки не показываются).
   useEffect(() => {
-    if (!state._firstLoadDone || !initDataRef.current) return;
-    const initData = initDataRef.current;
+    if (!state._firstLoadDone) return;
+    const initData = initDataGateRef.current.current();
+    if (!initData) return;
     void queryClient.prefetchQuery({
       queryKey: BOARD_COUNTS_QUERY_KEY,
       queryFn: () => fetchBoardCounts(initData),
@@ -350,9 +355,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       options?: { partial?: boolean },
       attempt = 0
     ) => {
-      const currentInitData = initDataRef.current;
+      // initData может ещё не прийти (SDK Telegram грузится afterInteractive,
+      // а auth-ответ из кэша sessionStorage приходит мгновенно). Раньше здесь
+      // был ранний выход: доска оставалась пустой навсегда — без задач, коллег,
+      // агентов и спринта, и повторной попытки не было. Теперь ждём initData.
+      const currentInitData = initDataGateRef.current.current()
+        || await initDataGateRef.current.wait();
       if (!currentInitData) {
-        console.warn('[DataContext] loadBoardsData called before initData is available');
+        console.warn('[DataContext] loadBoardsData: initData не появился — грузить доску нечем');
         // Do not block the UI in a broken environment (no Telegram initData):
         // release the first-load gate so the GlobalLoader can hide.
         dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
@@ -583,9 +593,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const setActiveWorkspace = useCallback(
     async (workspaceId: string) => {
-      const currentInitData = initDataRef.current;
+      const currentInitData = initDataGateRef.current.current()
+        || await initDataGateRef.current.wait();
       if (!currentInitData) {
-        console.warn('[DataContext] setActiveWorkspace called before initData is available');
+        console.warn('[DataContext] setActiveWorkspace: initData не появился — грузить доску нечем');
         return;
       }
 
