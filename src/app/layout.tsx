@@ -7,6 +7,7 @@ import "@fontsource-variable/inter/opsz.css";
 import "./globals.css";
 import Script from "next/script";
 import { AiTaskCreator } from "@/components/shared/AiTaskCreator";
+import { ClientErrorBeacon } from "@/components/shared/ClientErrorBeacon";
 import { TelegramThemeProvider } from "@/components/shared/TelegramThemeProvider";
 import { TelegramProvider } from "@/components/shared/TelegramProvider";
 import { AuthLoader } from "@/components/shared/AuthLoader";
@@ -83,6 +84,7 @@ export default function RootLayout({
           <TelegramProvider>
             <TelegramThemeProvider>
               <DataProvider>
+                <ClientErrorBeacon />
                 <AuthLoader>
                   {children}
                 </AuthLoader>
