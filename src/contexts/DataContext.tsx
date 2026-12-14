@@ -6,6 +6,7 @@ import React, {
   useReducer,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -21,11 +22,16 @@ import {
   resolveFullId,
 } from '@/lib/realtime/tasks';
 import { BOARD_COUNTS_QUERY_KEY, fetchBoardCounts } from '@/lib/api/boardCounts';
+import { createLatestLoadGuard } from '@/lib/latestLoadGuard';
 import {
-  BOARDS_DATA_TIMEOUT_MS,
-  createLatestLoadGuard,
-} from '@/lib/latestLoadGuard';
+  BOARD_CACHE_PAINT_MAX_AGE_MS,
+  NoInitDataError,
+  createBoardLoader,
+  shouldApplyBoardResult,
+  type BoardPayload,
+} from '@/lib/boardLoader';
 import { createInitDataGate } from '@/lib/initDataGate';
+import { deriveDataStatus, type DataStatus } from '@/lib/dataStatus';
 
 /**
  * Defensive helper: гарантирует наличие full_id/workspace_prefix в TaskEntity.
@@ -265,6 +271,8 @@ interface DataContextValue {
   firstLoadDone: boolean;
   dataError: string | null;
   isSwitchingWorkspace: boolean;
+  /** Явное состояние загрузки доски, см. lib/dataStatus.ts. */
+  dataStatus: DataStatus;
   removeWorkspace: (workspaceId: string) => void;
 }
 
@@ -315,123 +323,120 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     });
   }, [state._firstLoadDone, queryClient]);
 
-  const loadBoardsData = useCallback(
-    async (
-      workspaceId?: string,
-      options?: { partial?: boolean },
-      attempt = 0
-    ) => {
-      // initData может ещё не прийти (SDK Telegram грузится afterInteractive,
-      // а auth-ответ из кэша sessionStorage приходит мгновенно). Раньше здесь
-      // был ранний выход: доска оставалась пустой навсегда — без задач, коллег,
-      // агентов и спринта, и повторной попытки не было. Теперь ждём initData.
-      const currentInitData = initDataGateRef.current.current()
-        || await initDataGateRef.current.wait();
-      if (!currentInitData) {
-        console.warn('[DataContext] loadBoardsData: initData не появился — грузить доску нечем');
-        // Do not block the UI in a broken environment (no Telegram initData):
-        // release the first-load gate so the GlobalLoader can hide.
-        dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
-        return;
+  // Сетевой слой загрузки доски (lib/boardLoader.ts): один запрос на ключ
+  // «доска + режим», запросы разных досок друг друга не отменяют, один повтор
+  // только при временном сбое, последний ответ по доске лежит в кэше.
+  const loader = useMemo(
+    () =>
+      createBoardLoader({
+        queryClient,
+        getInitData: async () =>
+          initDataGateRef.current.current() || (await initDataGateRef.current.wait()),
+      }),
+    [queryClient],
+  );
+
+  // Сколько загрузок сейчас в полёте — для dataStatus «refreshing».
+  const [pendingLoads, setPendingLoads] = useState(0);
+
+  /** Применить ответ my-data к стору (маппинг ответа в сущности + dispatch). */
+  const applyBoardPayload = useCallback(
+    (payload: BoardPayload, workspaceId: string | undefined, isPartial: boolean) => {
+      const {
+        workers: workersData,
+        allWorkspaceWorkers: allWorkersData,
+        workspaces: wsData,
+        tasks,
+        metrics,
+      } = payload;
+
+      const tasksList = tasks ?? [];
+      const wsById = new Map<string, string>(
+        (wsData ?? []).map((w: any) => [w.id, w.task_prefix ?? 'TASK']),
+      );
+
+      // SUB-01: номера родителей собираем ДО маппинга. Без этого подзадача в
+      // сторе получала «ONIT-SUB-1»: сервер присылал верный «ONIT-41-SUB-1»,
+      // а клиент его перезаписывал своим расчётом без номера родителя.
+      const parentNumberById = new Map<string, number | null>(
+        tasksList
+          .filter((t: any) => t && t.id)
+          .map((t: any) => [t.id, (t.task_number ?? null) as number | null]),
+      );
+
+      const taskEntities: TaskEntity[] = tasksList
+        .filter((task: any) => task && task.id)
+        .map((task: any) => {
+          const prefix = wsById.get(task.workspace_id) ?? 'TASK';
+          return toTaskEntity(
+            task,
+            prefix,
+            parentTaskNumberFor(task, parentNumberById),
+          );
+        });
+
+      // Tenant isolation: full load может вернуть задачи всех workspace —
+      // в state.tasks оставляем только активный (если workspaceId задан).
+      const tasksForStore =
+        isPartial || !workspaceId
+          ? taskEntities
+          : taskEntities.filter((t) => (t as any).workspace_id === workspaceId);
+
+      if (isPartial) {
+        dispatch({ type: 'SET_WORKERS', payload: allWorkersData ?? workersData ?? [] });
+      } else {
+        dispatch({ type: 'SET_WORKERS', payload: workersData ?? [] });
+        dispatch({ type: 'SET_WORKSPACES', payload: wsData ?? [] });
       }
 
+      dispatch({ type: 'SET_TASKS', payload: tasksForStore });
+
+      if (metrics) {
+        dispatch({ type: 'SET_METRICS', payload: metrics });
+      }
+
+      // BOARD-AGG: board cards / riskData больше не считаются здесь —
+      // агрегаты «Стола» живут в React Query (useBoardCounts).
+
+      dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
+    },
+    [],
+  );
+
+  const loadBoardsData = useCallback(
+    async (workspaceId?: string, options?: { partial?: boolean }) => {
       const isPartial = options?.partial ?? false;
-      // Новый запрос отменяет предыдущий: доска шлёт my-data дважды подряд
-      // (смена воркспейса + обновление auth) — два тяжёлых запроса
-      // одновременно враздовали, и второй отваливался по таймауту.
-      const { generation, controller } = loadGuardRef.current.beginWithAbort();
-      const timeoutId = setTimeout(() => controller.abort(), BOARDS_DATA_TIMEOUT_MS);
-
-      try {
-        const res = await fetch('/api/workspaces/my-data', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            init_data: currentInitData,
-            ...(workspaceId && { workspace_id: workspaceId }),
-            ...(isPartial && { partial: true }),
-          }),
-          signal: controller.signal,
+      // «Узкая» загрузка (partial + workspace) независима от остальных;
+      // прочие подчиняются «последний вызов побеждает».
+      const scoped = isPartial && Boolean(workspaceId);
+      const generation = scoped ? 0 : loadGuardRef.current.begin();
+      const canApply = () =>
+        shouldApplyBoardResult({
+          workspaceId,
+          partial: isPartial,
+          activeWorkspaceId: activeWorkspaceIdRef.current,
+          isLatestUnscoped: scoped || loadGuardRef.current.isCurrent(generation),
         });
-        clearTimeout(timeoutId);
 
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({ error: res.statusText }));
-          throw new Error(errData.error || 'Failed to load board data');
-        }
-
-        const json = await res.json();
-        if (!json.success) {
-          throw new Error(json.error || 'Failed to load board data');
-        }
-
-        if (!loadGuardRef.current.isCurrent(generation)) {
-          return;
-        }
-
-        const {
-          workers: workersData,
-          allWorkspaceWorkers: allWorkersData,
-          workspaces: wsData,
-          tasks,
-          metrics,
-        } = json.data;
-
-        const tasksList = tasks ?? [];
-        const wsById = new Map<string, string>(
-          (wsData ?? []).map((w: any) => [w.id, w.task_prefix ?? 'TASK']),
-        );
-
-        // SUB-01: номера родителей собираем ДО маппинга. Без этого подзадача в
-        // сторе получала «ONIT-SUB-1»: сервер присылал верный «ONIT-41-SUB-1»,
-        // а клиент его перезаписывал своим расчётом без номера родителя.
-        const parentNumberById = new Map<string, number | null>(
-          tasksList
-            .filter((t: any) => t && t.id)
-            .map((t: any) => [t.id, (t.task_number ?? null) as number | null]),
-        );
-
-        const taskEntities: TaskEntity[] = tasksList
-          .filter((task: any) => task && task.id)
-          .map((task: any) => {
-            const prefix = wsById.get(task.workspace_id) ?? 'TASK';
-            return toTaskEntity(
-              task,
-              prefix,
-              parentTaskNumberFor(task, parentNumberById),
-            );
-          });
-
-        // Tenant isolation: full load может вернуть задачи всех workspace —
-        // в state.tasks оставляем только активный (если workspaceId задан).
-        const tasksForStore =
-          isPartial || !workspaceId
-            ? taskEntities
-            : taskEntities.filter((t) => (t as any).workspace_id === workspaceId);
-
-        if (isPartial) {
-          dispatch({ type: 'SET_WORKERS', payload: allWorkersData ?? workersData ?? [] });
-        } else {
-          dispatch({ type: 'SET_WORKERS', payload: workersData ?? [] });
-          dispatch({ type: 'SET_WORKSPACES', payload: wsData ?? [] });
-        }
-
-        dispatch({ type: 'SET_TASKS', payload: tasksForStore });
-
-        if (metrics) {
-          dispatch({ type: 'SET_METRICS', payload: metrics });
-        }
-
-        // BOARD-AGG: board cards / riskData больше не считаются здесь —
-        // агрегаты «Стола» живут в React Query (useBoardCounts).
-
-        dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
+      setPendingLoads((n) => n + 1);
+      try {
+        const payload = await loader.load(workspaceId, { partial: isPartial });
+        // Ответ по уже не активной доске или устаревший вызов к стору не
+        // применяется — иначе он подменил бы данные текущей доски.
+        if (!canApply()) return;
+        applyBoardPayload(payload, workspaceId, isPartial);
         setDataError(null);
       } catch (err) {
-        clearTimeout(timeoutId);
-        if (!loadGuardRef.current.isCurrent(generation)) {
+        if (err instanceof NoInitDataError) {
+          console.warn('[DataContext] loadBoardsData: initData не появился — грузить доску нечем');
+          // Do not block the UI in a broken environment (no Telegram initData):
+          // release the first-load gate so the GlobalLoader can hide.
+          dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
           return;
         }
+        // Сбой запроса по доске, которая уже не активна, интерфейс не касается.
+        if (!canApply()) return;
+
         const isAbort =
           (err instanceof DOMException && err.name === 'AbortError') ||
           (err instanceof Error && err.name === 'AbortError');
@@ -441,32 +446,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             ? err.message
             : 'failed_to_load_boards_data';
         console.error('[DataContext] failed to load boards data:', err);
-
-        // Разовая повторная попытка: доска тянет данные при смене воркспейса
-        // и при обновлении auth, и мимолётный обрыв сети или таймаут оставляли
-        // её пустой без объяснения. Повтор не касается осмысленных ошибок
-        // (404/403 — это ответ сервера, повтор его не изменит).
-        // TypeError — это оборванная сеть (fetch падает им), а не ответ сервера.
-        const isTransient = isAbort || err instanceof TypeError;
-        if (isTransient && attempt === 0) {
-          setTimeout(() => {
-            // Повтор не должен отменять более свежую загрузку (например,
-            // после смены доски) и применять данные устаревшей доски.
-            if (!loadGuardRef.current.isCurrent(generation)) return;
-            void loadBoardsData(workspaceId, options, attempt + 1);
-          }, 1500);
-          return;
-        }
-
+        // Стор при сбое НЕ трогаем: прежние данные остаются на экране
+        // (если стор уже пуст — страница покажет ошибку с повтором).
         setDataError(message);
         // Release the first-load gate even on failure, so dataError screens
         // with a retry button become reachable instead of an infinite loader.
         dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
       } finally {
-        loadGuardRef.current.finish(generation, controller);
+        setPendingLoads((n) => n - 1);
       }
     },
-    [],
+    [loader, applyBoardPayload],
   );
 
   const workspacesKey =
@@ -511,8 +501,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     const targetWorkspaceId = activeWsId || authData.worker.workspace_id;
 
     if (targetWorkspaceId) {
+      // Реф обновляем синхронно: ответ загрузки сверяется с активной доской
+      // через него, а эффект синхронизации с state отработает только после рендера.
+      activeWorkspaceIdRef.current = targetWorkspaceId;
       dispatch({ type: 'SET_ACTIVE_WORKSPACE', payload: targetWorkspaceId });
-      loadBoardsData(targetWorkspaceId, { partial: true });
+      void loadBoardsData(targetWorkspaceId, { partial: true });
     } else {
       // Brand-new user without any workspace (is_new_user=true): there is no
       // server data to load. Release the first-load gate so AuthLoader hides
@@ -541,10 +534,22 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      activeWorkspaceIdRef.current = workspaceId;
       dispatch({ type: 'SET_ACTIVE_WORKSPACE', payload: workspaceId });
-      dispatch({ type: 'SET_METRICS', payload: null });
-      dispatch({ type: 'SET_TASKS', payload: [] });
-      setIsSwitchingWorkspace(true);
+
+      // Stale-while-revalidate: если по этой доске есть свежий ответ в кэше
+      // загрузчика — показываем его сразу, а актуальные данные подтягиваем в
+      // фоне. Пустой стор и оверлей смены доски нужны только когда показать
+      // нечего (первая загрузка этой доски).
+      const cached = loader.peek(workspaceId, true);
+      const paintFromCache = cached !== null && cached.ageMs < BOARD_CACHE_PAINT_MAX_AGE_MS;
+      if (paintFromCache && cached) {
+        applyBoardPayload(cached.payload, workspaceId, true);
+      } else {
+        dispatch({ type: 'SET_METRICS', payload: null });
+        dispatch({ type: 'SET_TASKS', payload: [] });
+        setIsSwitchingWorkspace(true);
+      }
 
       activeWorkspaceSaveRef.current = activeWorkspaceSaveRef.current.then(async () => {
         try {
@@ -568,7 +573,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         setIsSwitchingWorkspace(false);
       }
     },
-    [loadBoardsData],
+    [loadBoardsData, loader, applyBoardPayload],
   );
 
   const tasksRef = useRef(state.tasks.items);
@@ -690,6 +695,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         firstLoadDone: state._firstLoadDone,
         dataError,
         isSwitchingWorkspace,
+        dataStatus: deriveDataStatus({
+          firstLoadDone: state._firstLoadDone,
+          isSwitchingWorkspace,
+          hasMetrics: !!state.metrics.data,
+          dataError,
+          pendingLoads,
+        }),
         removeWorkspace: (workspaceId: string) =>
           dispatch({ type: 'REMOVE_WORKSPACE', payload: workspaceId }),
       }}
