@@ -2,13 +2,18 @@
 
 import { useEffect } from 'react';
 import { BUILD_SHA } from '@/lib/buildInfo';
-import { reportClientError } from '@/lib/clientErrorReport';
+import { shouldReloadForBuild } from '@/lib/buildCheck';
+
+const RELOAD_FLAG = 'onitask_reload_for_build';
 
 /**
- * ВРЕМЕННЫЙ перехват ошибок рендера (удалить после починки).
+ * Граница ошибок приложения.
+ *
  * Next.js по умолчанию показывает «Application error: a client-side exception
- * has occurred» и молчит про причину. Здесь ошибка уходит в серверный лог,
- * а пользователь видит экран с повтором и номером сборки.
+ * has occurred» и больше ничего. Здесь — понятный экран и, главное,
+ * автовосстановление: если падение вызвано устаревшим бандлом (после деплоя
+ * чанги прежней сборки удалены, и их загрузка падает с 404), сервер уже
+ * отдаёт новую сборку — страница просто перезагружается на ней.
  */
 export default function AppError({
   error,
@@ -18,14 +23,24 @@ export default function AppError({
   reset: () => void;
 }) {
   useEffect(() => {
-    reportClientError({
-      where: 'app/error',
-      message: String(error?.message ?? ''),
-      stack: String(error?.stack ?? ''),
-      digest: error?.digest ?? null,
-      href: typeof window !== 'undefined' ? window.location.href : '',
-    });
-  }, [error]);
+    const checkBuild = async () => {
+      try {
+        const res = await fetch('/api/build', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { build?: string };
+        const serverBuild = typeof data?.build === 'string' ? data.build : '';
+        const alreadyReloadedFor = sessionStorage.getItem(RELOAD_FLAG);
+        // Уже перезагружались на этой сборке — второй раз не грузим,
+        // иначе получим петлю перезагрузок.
+        if (!shouldReloadForBuild({ clientBuild: BUILD_SHA, serverBuild, alreadyReloadedFor })) return;
+        sessionStorage.setItem(RELOAD_FLAG, serverBuild);
+        window.location.reload();
+      } catch {
+        /* сеть недоступна — показываем экран с повтором */
+      }
+    };
+    void checkBuild();
+  }, []);
 
   return (
     <div
@@ -37,11 +52,6 @@ export default function AppError({
           style={{ color: '#EF4444', fontFamily: 'system-ui', marginBottom: '16px' }}
         >
           Ошибка загрузки доски
-        </p>
-        <p
-          style={{ color: '#8B8B8B', fontFamily: 'system-ui', fontSize: '12px', marginBottom: '16px' }}
-        >
-          build {BUILD_SHA.slice(0, 7)}
         </p>
         <button
           onClick={() => reset()}

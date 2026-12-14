@@ -7,7 +7,7 @@ import "@fontsource-variable/inter/opsz.css";
 import "./globals.css";
 import Script from "next/script";
 import { AiTaskCreator } from "@/components/shared/AiTaskCreator";
-import { ClientErrorBeacon } from "@/components/shared/ClientErrorBeacon";
+import { BuildWatcher } from "@/components/shared/BuildWatcher";
 import { TelegramThemeProvider } from "@/components/shared/TelegramThemeProvider";
 import { TelegramProvider } from "@/components/shared/TelegramProvider";
 import { AuthLoader } from "@/components/shared/AuthLoader";
@@ -84,7 +84,9 @@ export default function RootLayout({
           <TelegramProvider>
             <TelegramThemeProvider>
               <DataProvider>
-                <ClientErrorBeacon />
+                {/* Сторож версии: после деплоя старая вкладка сама берёт
+                    свежий бандл (чанги прежней сборки уже удалены). */}
+                <BuildWatcher />
                 <AuthLoader>
                   {children}
                 </AuthLoader>

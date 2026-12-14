@@ -2,12 +2,14 @@
 
 import { useEffect } from 'react';
 import { BUILD_SHA } from '@/lib/buildInfo';
-import { reportClientError } from '@/lib/clientErrorReport';
+import { shouldReloadForBuild } from '@/lib/buildCheck';
+
+const RELOAD_FLAG = 'onitask_reload_for_build';
 
 /**
- * ВРЕМЕННЫЙ перехват ошибок верхнего уровня (удалить после починки):
- * падение в layout (например, в DataProvider) иначе не попадает ни в один
- * серверный лог.
+ * Граница ошибок верхнего уровня (падение в layout, например в DataProvider).
+ * Ведёт себя так же, как app/error.tsx: понятный экран и перезагрузка,
+ * если падение вызвано устаревшим бандлом.
  */
 export default function GlobalError({
   error,
@@ -17,14 +19,22 @@ export default function GlobalError({
   reset: () => void;
 }) {
   useEffect(() => {
-    reportClientError({
-      where: 'app/global-error',
-      message: String(error?.message ?? ''),
-      stack: String(error?.stack ?? ''),
-      digest: error?.digest ?? null,
-      href: typeof window !== 'undefined' ? window.location.href : '',
-    });
-  }, [error]);
+    const checkBuild = async () => {
+      try {
+        const res = await fetch('/api/build', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = (await res.json()) as { build?: string };
+        const serverBuild = typeof data?.build === 'string' ? data.build : '';
+        const alreadyReloadedFor = sessionStorage.getItem(RELOAD_FLAG);
+        if (!shouldReloadForBuild({ clientBuild: BUILD_SHA, serverBuild, alreadyReloadedFor })) return;
+        sessionStorage.setItem(RELOAD_FLAG, serverBuild);
+        window.location.reload();
+      } catch {
+        /* сеть недоступна — показываем экран с повтором */
+      }
+    };
+    void checkBuild();
+  }, []);
 
   return (
     <html lang="ru">
@@ -37,11 +47,6 @@ export default function GlobalError({
             style={{ color: '#EF4444', fontFamily: 'system-ui', marginBottom: '16px' }}
           >
             Ошибка приложения
-          </p>
-          <p
-            style={{ color: '#8B8B8B', fontFamily: 'system-ui', fontSize: '12px', marginBottom: '16px' }}
-          >
-            build {BUILD_SHA.slice(0, 7)}
           </p>
           <button
             onClick={() => reset()}
