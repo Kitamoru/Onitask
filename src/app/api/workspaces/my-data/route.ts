@@ -344,7 +344,7 @@ export async function POST(req: NextRequest) {
     // «Пустая доска» (0 задач) и «висящая» загрузка — разные симптомы,
     // и без этих чисел их невозможно различить.
     console.log(
-      `[my-data] profile=${profileId} workspaces=${workspaceIds.length} tasks=${rawTasks.length} sprints=${allSprints.length} metrics=${metrics ? 'ok' : 'none'} took=${Date.now() - startedAt}ms`
+      `[my-data] profile=${profileId} workspaces=${workspaceIds.length} tasks=${rawTasks.length} sprints=${allSprints.length} metrics=${metrics ? 'ok' : 'none'} took=${Date.now() - startedAt}ms req=${requestedWorkspaceId ?? 'all'} partial=${isPartial ? 1 : 0} diag=${JSON.stringify((body as any).diag ?? null)}`
     );
 
     return NextResponse.json({
