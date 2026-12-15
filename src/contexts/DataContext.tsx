@@ -276,24 +276,6 @@ interface DataContextValue {
   removeWorkspace: (workspaceId: string) => void;
 }
 
-/**
- * ВРЕМЕННАЯ трассировка стора (снимается после починки): пишем в серверный
- * лог, что происходит с активной доской при каждой загрузке. По ней видно,
- * на каком переходе стор остался пустым или уехал на чужую доску.
- */
-function postBoardState(payload: Record<string, unknown>) {
-  try {
-    void fetch('/api/diag/board-state', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      keepalive: true,
-    }).catch(() => {});
-  } catch {
-    /* трассировка не должна ломать доску */
-  }
-}
-
 const DataContext = createContext<DataContextValue | null>(null);
 
 export function DataProvider({ children }: { children: React.ReactNode }) {
@@ -317,16 +299,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const [dataError, setDataError] = useState<string | null>(null);
   const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
-
-  // Снимок стора для трассировки (временная диагностика).
-  const storeRef = useRef({ active: null as string | null, tasks: 0, metrics: false });
-  useEffect(() => {
-    storeRef.current = {
-      active: state.activeWorkspaceId,
-      tasks: state.tasks.items.length,
-      metrics: !!state.metrics.data,
-    };
-  }, [state.activeWorkspaceId, state.tasks.items, state.metrics.data]);
 
   const queryClient = useQueryClient();
   const lastCountsInvalidateRef = useRef(0);
@@ -454,14 +426,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         if (!canApply()) return;
         applyBoardPayload(payload, workspaceId, isPartial);
         setDataError(null);
-        postBoardState({
-          ev: 'applied',
-          req: workspaceId ?? null,
-          partial: isPartial,
-          gotTasks: (payload.tasks ?? []).length,
-          gotMetrics: !!payload.metrics,
-          ...storeRef.current,
-        });
       } catch (err) {
         if (err instanceof NoInitDataError) {
           console.warn('[DataContext] loadBoardsData: initData не появился — грузить доску нечем');
@@ -485,13 +449,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         // Стор при сбое НЕ трогаем: прежние данные остаются на экране
         // (если стор уже пуст — страница покажет ошибку с повтором).
         setDataError(message);
-        postBoardState({
-          ev: 'error',
-          req: workspaceId ?? null,
-          partial: isPartial,
-          msg: message,
-          ...storeRef.current,
-        });
         // Release the first-load gate even on failure, so dataError screens
         // with a retry button become reachable instead of an infinite loader.
         dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
@@ -579,7 +536,6 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
       activeWorkspaceIdRef.current = workspaceId;
       dispatch({ type: 'SET_ACTIVE_WORKSPACE', payload: workspaceId });
-      postBoardState({ ev: 'switch', to: workspaceId, ...storeRef.current });
 
       // Stale-while-revalidate: если по этой доске есть свежий ответ в кэше
       // загрузчика — показываем его сразу, а актуальные данные подтягиваем в
