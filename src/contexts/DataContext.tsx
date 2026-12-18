@@ -699,6 +699,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           firstLoadDone: state._firstLoadDone,
           isSwitchingWorkspace,
           hasMetrics: !!state.metrics.data,
+          hasTasks: state.tasks.items.length > 0,
           dataError,
           pendingLoads,
         }),

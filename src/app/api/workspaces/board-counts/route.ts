@@ -19,6 +19,8 @@ import {
   RPC_BUNDLE_FN,
   type BoardCountsBundle,
 } from '../../../../../lib/server/rpcBundle';
+import { recordBoardUnavailable } from '../../../../../lib/server/rpcMetrics';
+import { BOARD_UNAVAILABLE_CODE } from '@/lib/boardDataError';
 
 /** Пустой ответ «Стола» — доска без досок (и облегчённый ответ при degraded). */
 const EMPTY_BOARD_COUNTS = {
@@ -76,9 +78,16 @@ export async function POST(req: NextRequest) {
       );
 
       if (outcome.status === 'degraded') {
-        // Тяжёлый старый путь не выполняем (breaker/временная ошибка).
+        // Тяжёлый старый путь не выполняем (breaker/временная ошибка). Но
+        // пустые счётчики с кодом 200 не отдаём: клиент принял бы их за
+        // «счётчиков нет» и затерел бы прежние. 503 + код — клиент оставит
+        // прежние цифры и покажет баннер.
         console.error(`[board-counts] bundle degraded code=${outcome.code}`);
-        return NextResponse.json({ success: true, degraded: true, data: EMPTY_BOARD_COUNTS });
+        recordBoardUnavailable('board-counts');
+        return NextResponse.json(
+          { success: false, error: BOARD_UNAVAILABLE_CODE, degraded: true },
+          { status: 503 },
+        );
       }
 
       if (outcome.status === 'ok') {

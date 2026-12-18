@@ -15,12 +15,17 @@ export function deriveDataStatus(args: {
   firstLoadDone: boolean;
   isSwitchingWorkspace: boolean;
   hasMetrics: boolean;
+  /** Есть ли задачи на экране: доска может быть без метрик, но с задачами. */
+  hasTasks?: boolean;
   dataError: string | null;
   pendingLoads: number;
 }): DataStatus {
-  const { firstLoadDone, isSwitchingWorkspace, hasMetrics, dataError, pendingLoads } = args;
+  const { firstLoadDone, isSwitchingWorkspace, hasMetrics, hasTasks = false, dataError, pendingLoads } =
+    args;
   if (isSwitchingWorkspace) return 'loading';
-  if (dataError && (!firstLoadDone || !hasMetrics)) return 'error';
+  // Показать нечего ⇒ экран ошибки. Задачи на экране — это кое-что показать,
+  // поэтому такая доска остаётся на месте, а ошибка уходит в баннер.
+  if (dataError && (!firstLoadDone || !(hasMetrics || hasTasks))) return 'error';
   if (!firstLoadDone) return 'loading';
   if (pendingLoads > 0) return 'refreshing';
   return 'ready';

@@ -21,6 +21,7 @@
  */
 import type { QueryClient } from '@tanstack/react-query';
 import { BOARDS_DATA_TIMEOUT_MS } from '@/lib/latestLoadGuard';
+import { BOARD_UNAVAILABLE_CODE } from './boardDataError';
 
 /** Ответ POST /api/workspaces/my-data (поле data). Типы полей — на стороне DataContext. */
 export interface BoardPayload {
@@ -142,6 +143,11 @@ export function createBoardLoader(deps: BoardLoaderDeps): BoardLoader {
       const json = await res.json();
       if (!json?.success) {
         throw new BoardLoadError(json?.error || 'Failed to load board data', res.status, false);
+      }
+      // Ответ «деградация» — НЕ валидные данные: доска в нём пустая. Применять
+      // его нельзя (задачи исчезнут), поэтому считаем это ошибкой загрузки.
+      if (json?.degraded === true) {
+        throw new BoardLoadError(BOARD_UNAVAILABLE_CODE, res.status, true);
       }
       return json.data as BoardPayload;
     } finally {

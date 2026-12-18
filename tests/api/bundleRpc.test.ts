@@ -389,7 +389,7 @@ describe('RPC-бандл (шаг 2): флаг, fallback, degraded', () => {
     expect(from).toHaveBeenCalled();
   });
 
-  it('три ошибки подряд → degraded, старый путь не выполняется', async () => {
+  it('три ошибки подряд → breaker открыт: 503 без данных, старый путь не выполняется', async () => {
     const { client, from } = buildClient({
       rpc: async () => PERMISSION_ERROR,
       legacy: {
@@ -406,16 +406,26 @@ describe('RPC-бандл (шаг 2): флаг, fallback, degraded', () => {
 
     from.mockClear();
 
-    // Третья ошибка открывает breaker: старый путь НЕ выполняется.
+    // Третья ошибка открывает breaker: старый путь НЕ выполняется, а ответ —
+    // 503 без данных (пустые счётчики с кодом 200 затерели бы прежние).
     const third = await boardCountsPost(request({ init_data: 'x' }));
-    const payload = (await third.json()) as { success: boolean; degraded?: boolean };
+    const payload = (await third.json()) as {
+      success: boolean;
+      error?: string;
+      degraded?: boolean;
+      data?: unknown;
+    };
 
-    expect(third.status).toBe(200);
+    expect(third.status).toBe(503);
+    expect(payload.success).toBe(false);
+    expect(payload.error).toBe('board_unavailable');
     expect(payload.degraded).toBe(true);
+    // Пустых счётчиков в теле нет — клиент не примет их за «счётчиков нет».
+    expect(payload.data).toBeUndefined();
     expect(from).not.toHaveBeenCalled();
   });
 
-  it('ошибка 5xx → сразу degraded, старый путь не выполняется', async () => {
+  it('ошибка 57014 → сразу 503 без данных, старый путь не выполняется', async () => {
     const { client, from } = buildClient({
       rpc: async () => ({
         data: null,
@@ -426,9 +436,103 @@ describe('RPC-бандл (шаг 2): флаг, fallback, degraded', () => {
     mockCreateServerClient.mockReturnValue(client);
 
     const response = await boardCountsPost(request({ init_data: 'x' }));
-    const payload = (await response.json()) as { degraded?: boolean };
+    const payload = (await response.json()) as {
+      success: boolean;
+      error?: string;
+      degraded?: boolean;
+      data?: unknown;
+    };
 
+    expect(response.status).toBe(503);
+    expect(payload.success).toBe(false);
+    expect(payload.error).toBe('board_unavailable');
     expect(payload.degraded).toBe(true);
+    expect(payload.data).toBeUndefined();
     expect(from).not.toHaveBeenCalled();
+  });
+
+  it('my-data: 57014 → 503 board_unavailable, пустой доски в теле нет', async () => {
+    const { client, from } = buildClient({
+      rpc: async () => ({
+        data: null,
+        error: { code: '57014', message: 'canceling statement due to statement timeout' },
+        status: 500,
+      }),
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await myDataPost(request({ init_data: 'x', partial: true }));
+    const payload = (await response.json()) as {
+      success: boolean;
+      error?: string;
+      degraded?: boolean;
+      data?: { tasks?: unknown[] };
+    };
+
+    expect(response.status).toBe(503);
+    expect(payload.success).toBe(false);
+    expect(payload.error).toBe('board_unavailable');
+    expect(payload.degraded).toBe(true);
+    // Главное: ответ НЕ содержит «пустую доску» под видом успеха.
+    expect(payload.data).toBeUndefined();
+    expect(from).not.toHaveBeenCalled();
+  });
+
+  it('attention/queue: 57014 → 503, пустой очереди в теле нет', async () => {
+    const { client } = buildClient({
+      rpc: async () => ({
+        data: null,
+        error: { code: '57014', message: 'canceling statement due to statement timeout' },
+        status: 500,
+      }),
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await attentionQueuePost(
+      request({ init_data: 'x', scope: 'all', filter: 'all', limit: 20 }),
+    );
+    const payload = (await response.json()) as {
+      success: boolean;
+      error?: string;
+      degraded?: boolean;
+      data?: unknown;
+    };
+
+    expect(response.status).toBe(503);
+    expect(payload.success).toBe(false);
+    expect(payload.degraded).toBe(true);
+    expect(payload.data).toBeUndefined();
+  });
+
+  it('my-data: метрики не пришли (57014) → 200 с меткой degraded и metrics=null', async () => {
+    const { client } = buildClient({
+      rpc: async (name: string) =>
+        name === 'get_workspace_core'
+          ? { data: CORE_BUNDLE, error: null, status: 200 }
+          : {
+              data: null,
+              error: { code: '57014', message: 'canceling statement due to statement timeout' },
+              status: 500,
+            },
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await myDataPost(request({ init_data: 'x' }));
+    const payload = (await response.json()) as {
+      success: boolean;
+      degraded?: boolean;
+      metrics_degraded?: boolean;
+      data: { tasks: unknown[]; metrics: unknown };
+    };
+
+    expect(response.status).toBe(200);
+    expect(payload.success).toBe(true);
+    // Доска пришла, метрики — нет: потеря помечена, а не спрятана.
+    expect(payload.data.tasks).toHaveLength(1);
+    expect(payload.data.metrics).toBeNull();
+    expect(payload.metrics_degraded).toBe(true);
+    // Ответ НЕ помечен degraded: данные доски пришли, потеряна только метрика —
+    // клиент такой ответ применяет.
+    expect(payload.degraded).toBeUndefined();
   });
 });

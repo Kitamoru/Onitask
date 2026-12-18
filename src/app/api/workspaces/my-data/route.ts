@@ -41,16 +41,8 @@ import {
   type WorkspaceCoreBundle,
   type WorkspaceMetricsBundle,
 } from '../../../../../lib/server/rpcBundle';
-
-/** Облегчённый ответ доски (degraded): форма та же, данных нет. */
-const EMPTY_BOARD_DATA = {
-  workers: [],
-  allWorkspaceWorkers: [],
-  workspaces: [],
-  tasks: [],
-  metrics: null,
-  sprintsByWorkspace: {},
-};
+import { recordBoardUnavailable } from '../../../../../lib/server/rpcMetrics';
+import { BOARD_UNAVAILABLE_CODE } from '@/lib/boardDataError';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
 
@@ -150,9 +142,16 @@ export async function POST(req: NextRequest) {
       ]);
 
       if (coreOutcome.status === 'degraded') {
-        // Тяжёлый старый путь не выполняем — отдаём облегчённую доску.
+        // Тяжёлый старый путь не выполняем. Но пустую доску с кодом 200 НЕ
+        // отдаём: клиент затирал бы ею стор («задач нет») — это потеря данных
+        // для пользователя. 503 + код: клиент оставит прежние задачи и
+        // покажет баннер «данные недоступны».
         console.error(`[my-data] bundle degraded code=${coreOutcome.code}`);
-        return NextResponse.json({ success: true, degraded: true, data: EMPTY_BOARD_DATA });
+        recordBoardUnavailable('my-data');
+        return NextResponse.json(
+          { success: false, error: BOARD_UNAVAILABLE_CODE, degraded: true },
+          { status: 503 },
+        );
       }
 
       if (coreOutcome.status === 'ok') {
@@ -165,10 +164,14 @@ export async function POST(req: NextRequest) {
         // Метрики — отдельная функция: её отказ не роняет доску (частичная
         // устойчивость, приёмка шага 2 п.3).
         const metrics = metricsOutcome.status === 'ok' ? metricsOutcome.data : null;
+        // Частичная деградация: доска пришла, метрики — нет. Без метки в теле
+        // потеря метрик не видна ни клиенту, ни счётчикам (счётчик ведёт rpcBundle).
+        const metricsDegraded = metricsOutcome.status !== 'ok';
         return buildBundleBoardResponse(core, metrics, {
           requestedWorkspaceId,
           isPartial,
           startedAt,
+          metricsDegraded,
         });
       }
       // status === 'fallback' → один откат на старый путь (ниже).
@@ -473,6 +476,8 @@ function buildBundleBoardResponse(
     requestedWorkspaceId?: string;
     isPartial?: boolean;
     startedAt: number;
+    /** Метрики не пришли: помечаем тело, иначе потеря не видна. */
+    metricsDegraded?: boolean;
   },
 ): NextResponse {
   const workspaceIds = core.workspace_ids ?? [];
@@ -572,6 +577,10 @@ function buildBundleBoardResponse(
 
   return NextResponse.json({
     success: true,
+    // Метка отдельная от degraded: флаг degraded в успешном ответе означает
+    // «данных нет» и клиент отвергает такой ответ целиком, а метрики здесь
+    // пришли — потеряла только метрика.
+    ...(options.metricsDegraded ? { metrics_degraded: true } : {}),
     data: {
       workers: userWorkers,
       allWorkspaceWorkers: workersWithStatus,

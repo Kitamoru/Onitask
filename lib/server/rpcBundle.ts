@@ -19,6 +19,8 @@
  */
 
 /** Имена четырёх RPC-функций миграции 174. */
+import { logRpcMetricsIfDue, recordRpcCall } from './rpcMetrics';
+
 export const RPC_BUNDLE_FN = {
   core: 'get_workspace_core',
   metrics: 'get_workspace_metrics',
@@ -140,15 +142,21 @@ function handleFailure(
   if (klass === 'B') {
     breaker.degradedUntil = now + FAILURE_WINDOW_MS;
     console.error(`rpc_bundle_degraded{fn=${fn}} class=B`);
+    recordRpcCall(fn, 'degraded', code);
+    logRpcMetricsIfDue();
     return { status: 'degraded', code };
   }
 
   if (breaker.failures >= BREAKER_THRESHOLD) {
     breaker.degradedUntil = now + FAILURE_WINDOW_MS;
     console.error(`rpc_bundle_degraded{fn=${fn}} class=A breaker_open`);
+    recordRpcCall(fn, 'degraded', code);
+    logRpcMetricsIfDue();
     return { status: 'degraded', code };
   }
 
+  recordRpcCall(fn, 'fallback', code);
+  logRpcMetricsIfDue();
   return { status: 'fallback', code };
 }
 
@@ -175,6 +183,8 @@ export async function callBundleRpc<T>(
 
   if (now < breaker.degradedUntil) {
     console.error(`rpc_bundle_degraded{fn=${fn}} breaker_open`);
+    recordRpcCall(fn, 'degraded', 'breaker_open');
+    logRpcMetricsIfDue();
     return { status: 'degraded', code: 'breaker_open' };
   }
 
@@ -193,6 +203,8 @@ export async function callBundleRpc<T>(
 
   // Успех сбрасывает счётчик неудач подряд.
   breaker.failures = 0;
+  recordRpcCall(fn, 'ok');
+  logRpcMetricsIfDue();
   return { status: 'ok', data: response.data as T };
 }
 

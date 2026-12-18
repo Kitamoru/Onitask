@@ -32,6 +32,8 @@ import { isReviewBypassBlocked, REVIEW_BYPASS_BLOCKED } from '@/lib/reviewDecisi
 import { TASK_COLUMN_META, TASK_COLUMN_ORDER } from '@/lib/taskColumns';
 import { isSubtask } from '@/lib/subtasks';
 import { SubtaskViewSheet } from '@/components/flowboard/SubtaskViewSheet';
+import { BoardDataErrorBanner } from '@/components/flowboard/BoardDataErrorBanner';
+import { boardDataErrorText } from '@/lib/boardDataError';
 import { useSubtaskMutations } from '@/components/flowboard/useSubtaskMutations';
 
 // Сброс скролла при переходе на страницу
@@ -777,6 +779,12 @@ function FlowBoardPageContent() {
 
   return (
     <>
+      {dataError ? (
+        <BoardDataErrorBanner
+          message={boardDataErrorText(dataError) ?? ''}
+          onRetry={() => refreshMetrics({ force: true })}
+        />
+      ) : null}
       {isStreamView ? (
         <StreamView
           key={state.activeWorkspaceId || 'default'}
@@ -791,7 +799,6 @@ function FlowBoardPageContent() {
           cognitiveWeight={metrics?.evaluation.cognitiveWeightEnabled ? (metrics.workers.find((worker) => worker.id === currentUserId)?.cognitive_load ?? 0) : 0}
           loadStatus={metrics?.evaluation.cognitiveWeightEnabled && (metrics.workers.find((worker) => worker.id === currentUserId)?.cognitive_load ?? 0) >= 3 ? 'Перегружен' : 'Свободен'}
           loading={isSwitchingWorkspace}
-          error={dataError}
           onRefresh={(options: { force?: boolean } | undefined) => refreshMetrics(options ?? { force: true })}
           onMoveTask={handleMoveTask}
           onTaskTap={handleTaskTap}
@@ -839,7 +846,6 @@ function FlowBoardPageContent() {
            }}
            agents={agents}
           loading={isSwitchingWorkspace}
-          error={dataError}
           onAddWorker={() => setShowInviteModal(true)}
           onAddAgent={() => setShowAgentSheet(true)}
           onRefresh={(options: { force?: boolean } | undefined) => refreshMetrics(options ?? { force: true })}

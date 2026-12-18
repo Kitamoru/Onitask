@@ -33,6 +33,7 @@ import {
   RPC_BUNDLE_FN,
   type AttentionBundle,
 } from '../../../../../lib/server/rpcBundle';
+import { recordBoardUnavailable } from '../../../../../lib/server/rpcMetrics';
 
 const EMPTY_PAGE = {
   items: [],
@@ -85,9 +86,15 @@ export async function POST(req: NextRequest) {
       );
 
       if (outcome.status === 'degraded') {
-        // Тяжёлый старый путь не выполняем — отдаём пустую очередь.
+        // Тяжёлый старый путь не выполняем. Пустую очередь с кодом 200 не
+        // отдаём: пользователь увидел бы «очередь пуста», а не «не удалось
+        // загрузить». 503 + код — клиент покажет ошибку загрузки.
         console.error(`[attention/queue] bundle degraded code=${outcome.code}`);
-        return NextResponse.json({ success: true, degraded: true, data: EMPTY_PAGE });
+        recordBoardUnavailable('attention-queue');
+        return NextResponse.json(
+          { success: false, error: 'attention_unavailable', degraded: true },
+          { status: 503 },
+        );
       }
 
       if (outcome.status === 'ok') {

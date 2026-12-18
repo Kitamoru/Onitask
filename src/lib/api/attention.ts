@@ -18,10 +18,17 @@ function getTelegramInitData(): string {
   return '';
 }
 
+/** Тексты для служебных кодов ответа — пользователю показываем понятное. */
+const ATTENTION_ERROR_TEXTS: Record<string, string> = {
+  attention_unavailable: 'Очередь временно недоступна — сервер не отвечает.',
+};
+
 function getErrorMessage(payload: unknown, fallback: string): string {
   if (typeof payload === 'object' && payload !== null && 'error' in payload) {
     const error = (payload as { error?: unknown }).error;
-    if (typeof error === 'string' && error) return error;
+    if (typeof error === 'string' && error) {
+      return ATTENTION_ERROR_TEXTS[error] ?? error;
+    }
   }
   return fallback;
 }

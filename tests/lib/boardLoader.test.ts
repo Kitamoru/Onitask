@@ -130,6 +130,35 @@ describe('boardLoader: повторы', () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
+  it('degraded-ответ (200, degraded:true) — ошибка: пустую доску не применяем', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, degraded: true, data: { tasks: [] } }),
+    } as unknown as Response);
+    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
+
+    const err = await loader.load('ws-1', { partial: true }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(BoardLoadError);
+    expect(err.message).toBe('board_unavailable');
+    // Временная ошибка → один повтор, затем отказ: пустых данных не отдаём.
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('503 board_unavailable — временная ошибка, один повтор', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(errResponse(503, 'board_unavailable'));
+    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
+
+    const err = await loader.load('ws-1', { partial: true }).catch((e) => e);
+
+    expect(err).toBeInstanceOf(BoardLoadError);
+    expect(err.status).toBe(503);
+    expect(err.message).toBe('board_unavailable');
+    expect(isTransientBoardError(err)).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it('таймаут обрывает запрос (AbortError), повтор один', async () => {
     const fetchImpl = vi.fn(
       (_url: string, init?: RequestInit) =>
@@ -250,6 +279,18 @@ describe('deriveDataStatus', () => {
   it('сбой фонового обновления при наличии данных — НЕ error', () => {
     expect(deriveDataStatus({ ...ready, dataError: 'timeout', pendingLoads: 0 })).toBe('ready');
     expect(deriveDataStatus({ ...ready, dataError: 'timeout', pendingLoads: 1 })).toBe('refreshing');
+  });
+
+  it('доска с задачами, но без метрик: ошибка не закрывает доску', () => {
+    expect(
+      deriveDataStatus({ ...ready, hasMetrics: false, hasTasks: true, dataError: 'board_unavailable' }),
+    ).toBe('ready');
+  });
+
+  it('ни задач, ни метрик — экран ошибки', () => {
+    expect(
+      deriveDataStatus({ ...ready, hasMetrics: false, hasTasks: false, dataError: 'board_unavailable' }),
+    ).toBe('error');
   });
 
   it('во время смены доски старая ошибка не перекрывает загрузку', () => {
