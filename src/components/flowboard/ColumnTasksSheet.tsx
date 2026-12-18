@@ -1,13 +1,14 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, lazy, Suspense } from 'react';
+import { loadSwipeableTaskCard } from './swipeableTaskCardLoader';
 import { SHEET_CHROME_HEIGHT_PX, BottomSheet } from '@/components/ui/BottomSheet';
 import type { TaskEntity } from '@/types/flowboard';
 
-// Lazy-load SwipeableTaskCard to avoid SSR serialization issues with useRef
-const SwipeableTaskCard = lazy(() =>
-  import('@/components/flowboard/SwipeableTaskCard').then((mod) => ({ default: mod.SwipeableTaskCard })),
-);
+// Lazy-load SwipeableTaskCard to avoid SSR serialization issues with useRef.
+// Загрузчик общий с предзагрузкой (swipeableTaskCardLoader): прогретый чанк
+// не грузится второй раз, и шторка открывается без серых скелетонов.
+const SwipeableTaskCard = lazy(loadSwipeableTaskCard);
 
 /**
  * ColumnTasksSheet — bottom sheet listing tasks from a specific column.
