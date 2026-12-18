@@ -101,7 +101,7 @@ describe('staleOverloadStateRefs', () => {
   });
 });
 
-function makeDeleter(error: unknown = null) {
+function makeDeleter(error: unknown = null, failOnRef?: string) {
   const calls: Array<Record<string, string>> = [];
   const client: AttentionStateDeleter = {
     from(table: string) {
@@ -118,7 +118,8 @@ function makeDeleter(error: unknown = null) {
                     eq(column3: string, value3: string) {
                       current[column3] = value3;
                       calls.push({ ...current });
-                      return Promise.resolve({ error });
+                      const err = failOnRef && current.item_ref === failOnRef ? error : null;
+                      return Promise.resolve({ error: err });
                     },
                   };
                 },
@@ -161,11 +162,31 @@ describe('cleanupStaleOverloadState', () => {
     expect(calls).toEqual([]);
   });
 
-  it('пробрасывает ошибку удаления — вызывающий код не считает очистку успешной', async () => {
-    const { client } = makeDeleter({ message: 'boom' });
+  it('ошибка одного удаления не прерывает цикл — остальные отметки снимаются', async () => {
+    const { client, calls } = makeDeleter({ message: 'boom' }, 'worker-1');
 
-    await expect(
-      cleanupStaleOverloadState(client, [stateRow('overload', 'worker-1', '2026-12-11T00:00:00Z')], []),
-    ).rejects.toEqual({ message: 'boom' });
+    const deleted = await cleanupStaleOverloadState(
+      client,
+      [
+        stateRow('overload', 'worker-1', '2026-12-11T00:00:00Z'),
+        stateRow('overload', 'worker-2', '2026-12-11T00:00:00Z'),
+      ],
+      [],
+    );
+
+    expect(calls.map((c) => c.item_ref)).toEqual(['worker-1', 'worker-2']);
+    expect(deleted).toBe(1);
+  });
+
+  it('ограничивает число удалений за один проход (≤ 20)', async () => {
+    const { client, calls } = makeDeleter();
+    const stateRows = Array.from({ length: 25 }, (_, i) =>
+      stateRow('overload', `worker-${i}`, '2026-12-11T00:00:00Z'),
+    );
+
+    const deleted = await cleanupStaleOverloadState(client, stateRows, []);
+
+    expect(calls.length).toBe(20);
+    expect(deleted).toBe(20);
   });
 });

@@ -367,6 +367,126 @@ export async function enrichTaskRowsBatch(rows: TasksRow[]): Promise<EnrichedTas
   });
 }
 
+
+// ─── Enrich задач, пришедших из RPC-бандла (шаг 2 техплана нагрузки) ─────────
+
+/**
+ * Строка задачи из ответа get_workspace_core (миграция 174).
+ *
+ * Отличие от сырого ряда tasks: производные значения (префикс и имя доски,
+ * номер родителя, имена исполнителей, story_points, признак «ждёт агента»)
+ * уже посчитаны в функции — иначе роуту пришлось бы снова ходить в БД.
+ */
+export interface BundleTaskRow {
+  id: string;
+  workspace_id: string;
+  workspace_prefix?: string | null;
+  workspace_name?: string | null;
+  task_number?: number | null;
+  title: string;
+  description?: string | null;
+  tags?: string[];
+  column: string;
+  priority?: string;
+  deadline?: string | null;
+  deadline_urgency?: string | null;
+  is_inbox?: boolean;
+  is_blocked?: boolean;
+  needs_human?: boolean;
+  escalation_reason?: string | null;
+  assigned_to?: string | null;
+  assigned_to_name?: string | null;
+  reviewer_id?: string | null;
+  handoff_to?: string | null;
+  handoff_notes?: string | null;
+  sprint_id?: string | null;
+  cognitive_weight?: number | null;
+  story_points?: number | null;
+  raw_input?: string | null;
+  clarity_score?: number | null;
+  complexity?: number | null;
+  enrichment_strategy?: string | null;
+  version?: number;
+  moved_to_column_at?: string | null;
+  position?: number;
+  source?: string | null;
+  metadata?: Record<string, unknown>;
+  created_at?: string;
+  updated_at?: string;
+  created_by?: string | null;
+  created_by_name?: string | null;
+  parent_task_id?: string | null;
+  parent_task_number?: number | null;
+  subtask_index?: number | null;
+  waits_for_agent?: boolean;
+}
+
+/**
+ * Обогащение задач из RPC-бандла БЕЗ обращений к БД.
+ *
+ * Повторяет ровно форму, которую даёт enrichTaskRowsBatch (+ story_points и
+ * waits_for_agent из бандла), чтобы ответ /api/workspaces/my-data не отличался
+ * от прежнего. Единственное отличие — источник справочных данных: не
+ * дополнительные запросы, а уже посчитанные в функции значения.
+ */
+export function enrichTaskRowsBatchFromBundle(rows: BundleTaskRow[]): EnrichedTask[] {
+  return rows.map((row) => {
+    const prefix = row.workspace_prefix ?? 'TASK';
+    const workspaceName = row.workspace_name ?? prefix;
+    const fullId = buildFullId(
+      prefix,
+      row.task_number,
+      row.id,
+      row.subtask_index,
+      row.parent_task_number ?? null,
+    );
+
+    return {
+      id: row.id,
+      full_id: fullId,
+      workspace_id: row.workspace_id,
+      workspace_prefix: prefix,
+      workspace_name: workspaceName,
+      task_number: row.task_number ?? 0,
+      title: row.title,
+      description: row.description ?? null,
+      tags: row.tags ?? [],
+      column: row.column,
+      priority: row.priority ?? 'medium',
+      deadline: row.deadline ?? null,
+      deadline_urgency: row.deadline_urgency ?? null,
+      is_inbox: row.is_inbox ?? false,
+      is_blocked: row.is_blocked ?? false,
+      needs_human: row.needs_human ?? false,
+      escalation_reason: row.escalation_reason ?? null,
+      assigned_to: row.assigned_to ?? null,
+      assigned_to_name: row.assigned_to_name ?? undefined,
+      reviewer_id: row.reviewer_id ?? null,
+      handoff_to: row.handoff_to ?? null,
+      handoff_notes: row.handoff_notes ?? null,
+      sprint_id: row.sprint_id ?? null,
+      cognitive_weight: row.cognitive_weight ?? 1,
+      story_points: row.story_points ?? null,
+      raw_input: row.raw_input ?? null,
+      clarity_score: row.clarity_score ?? null,
+      complexity: row.complexity ?? null,
+      enrichment_strategy: row.enrichment_strategy ?? null,
+      version: row.version ?? 0,
+      moved_to_column_at: row.moved_to_column_at ?? null,
+      position: row.position ?? 0,
+      source: row.source ?? null,
+      metadata: (row.metadata as Record<string, unknown>) ?? {},
+      created_at: row.created_at ?? '',
+      updated_at: row.updated_at ?? '',
+      created_by: row.created_by ?? null,
+      parent_task_id: row.parent_task_id ?? null,
+      subtask_index: row.subtask_index ?? null,
+      created_by_name: row.created_by_name ?? undefined,
+      waits_for_agent: row.waits_for_agent ?? false,
+    };
+  });
+}
+
 // ─── Enrich multiple task rows (sequential — kept for backward compat) ────────
 
 export async function enrichTaskRows(rows: TasksRow[]): Promise<EnrichedTask[]> {

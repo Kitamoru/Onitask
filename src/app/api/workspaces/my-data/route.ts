@@ -14,8 +14,13 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../../lib/supabase';
-import { authenticateRequest } from '../../../../../lib/api-auth';
-import { enrichTaskRowsBatch, type EnrichedTask } from '../../../../../lib/taskEnrichment';
+import { authenticateRequest, authenticateTelegramOnly } from '../../../../../lib/api-auth';
+import {
+  enrichTaskRowsBatch,
+  enrichTaskRowsBatchFromBundle,
+  type BundleTaskRow,
+  type EnrichedTask,
+} from '../../../../../lib/taskEnrichment';
 import { buildSprintsByWorkspace } from '../../../../lib/sprintSummary';
 import {
   buildFlowMetrics,
@@ -29,6 +34,23 @@ import {
   getSprintTaskStats,
 } from '../../../../lib/server/flowMetrics';
 import type { Database } from '../../../../../types/supabase';
+import {
+  callBundleRpc,
+  isBundleRpcEnabled,
+  RPC_BUNDLE_FN,
+  type WorkspaceCoreBundle,
+  type WorkspaceMetricsBundle,
+} from '../../../../../lib/server/rpcBundle';
+
+/** Облегчённый ответ доски (degraded): форма та же, данных нет. */
+const EMPTY_BOARD_DATA = {
+  workers: [],
+  allWorkspaceWorkers: [],
+  workspaces: [],
+  tasks: [],
+  metrics: null,
+  sprintsByWorkspace: {},
+};
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
 
@@ -90,6 +112,69 @@ export async function POST(req: NextRequest) {
     const requestedWorkspaceId = body.workspace_id as string | undefined;
     const isPartial = body.partial as boolean | undefined;
 
+    const supabase = createServerClient();
+    const anySupabase = supabase as any;
+
+    // ─── Новый путь (RPC-бандл, шаг 2 техплана нагрузки) ───────────────────
+    if (isBundleRpcEnabled()) {
+      const telegramAuth = await authenticateTelegramOnly(initData);
+      if (!telegramAuth.authenticated) {
+        return NextResponse.json(
+          { error: telegramAuth.error || 'Не авторизован' },
+          { status: telegramAuth.status || 401 },
+        );
+      }
+
+      const telegramId = telegramAuth.telegramId!;
+      // Частичная загрузка — только запрошенная доска, полная — все мои доски.
+      const scopeIds = isPartial && requestedWorkspaceId ? [requestedWorkspaceId] : null;
+
+      const [coreOutcome, metricsOutcome] = await Promise.all([
+        callBundleRpc<WorkspaceCoreBundle>(
+          RPC_BUNDLE_FN.core,
+          {
+            p_telegram_id: telegramId,
+            p_workspace_ids: scopeIds,
+            p_metrics_workspace_id: requestedWorkspaceId ?? null,
+          },
+          anySupabase,
+        ),
+        callBundleRpc<WorkspaceMetricsBundle>(
+          RPC_BUNDLE_FN.metrics,
+          {
+            p_telegram_id: telegramId,
+            p_workspace_id: requestedWorkspaceId ?? null,
+          },
+          anySupabase,
+        ),
+      ]);
+
+      if (coreOutcome.status === 'degraded') {
+        // Тяжёлый старый путь не выполняем — отдаём облегчённую доску.
+        console.error(`[my-data] bundle degraded code=${coreOutcome.code}`);
+        return NextResponse.json({ success: true, degraded: true, data: EMPTY_BOARD_DATA });
+      }
+
+      if (coreOutcome.status === 'ok') {
+        const core = coreOutcome.data;
+        const workspaceIds = core.workspace_ids ?? [];
+        // Проверка «доска не моя / не найдена» — ПОСЛЕ ответа функции.
+        if (requestedWorkspaceId && !workspaceIds.includes(requestedWorkspaceId)) {
+          return NextResponse.json({ error: 'workspace_not_found' }, { status: 404 });
+        }
+        // Метрики — отдельная функция: её отказ не роняет доску (частичная
+        // устойчивость, приёмка шага 2 п.3).
+        const metrics = metricsOutcome.status === 'ok' ? metricsOutcome.data : null;
+        return buildBundleBoardResponse(core, metrics, {
+          requestedWorkspaceId,
+          isPartial,
+          startedAt,
+        });
+      }
+      // status === 'fallback' → один откат на старый путь (ниже).
+    }
+
+    // ─── Старый путь (без изменений; при BUNDLE_RPC_ENABLED=false) ──────────
     const auth = await authenticateRequest(initData);
     if (!auth.authenticated) {
       return NextResponse.json(
@@ -98,8 +183,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const supabase = createServerClient();
-    const anySupabase = supabase as any;
     const profileId = auth.profileId!;
 
     const { data: userWorkersData, error: userWorkersError } = await supabase
@@ -373,4 +456,129 @@ export async function POST(req: NextRequest) {
     console.error('my-data: unexpected error', err);
     return NextResponse.json({ error: 'internal_error' }, { status: 500 });
   }
+}
+
+/**
+ * Сборка ответа доски из данных RPC-бандла (get_workspace_core +
+ * get_workspace_metrics).
+ *
+ * Форма ответа та же, что на старом пути: те же поля, те же массивы, та же
+ * функция buildFlowMetrics. Разница только в источнике данных — один вызов
+ * функции вместо 12–19 сетевых кругов.
+ */
+function buildBundleBoardResponse(
+  core: WorkspaceCoreBundle,
+  metricsBundle: WorkspaceMetricsBundle | null,
+  options: {
+    requestedWorkspaceId?: string;
+    isPartial?: boolean;
+    startedAt: number;
+  },
+): NextResponse {
+  const workspaceIds = core.workspace_ids ?? [];
+  const metricsWorkspaceId =
+    metricsBundle?.metrics_workspace_id ?? core.metrics_workspace_id ?? null;
+
+  const userWorkers = core.user_workers ?? [];
+  const allWorkspaceWorkers = (core.workers ?? []) as any[];
+  const workspaces = core.workspaces ?? [];
+  const allSprints = (core.sprints ?? []) as any[];
+
+  // Пользовательский статус участника живёт в profiles (общий на все доски).
+  const statusByProfile = new Map(
+    (core.statuses ?? []).map((row) => [row.id, row.status] as const),
+  );
+  const workersWithStatus = allWorkspaceWorkers.map((worker) => ({
+    ...worker,
+    user_status:
+      worker.type === 'human' && worker.source_id
+        ? statusByProfile.get(worker.source_id) ?? null
+        : null,
+  }));
+
+  const tasks = enrichTaskRowsBatchFromBundle(
+    (core.tasks ?? []) as unknown as BundleTaskRow[],
+  );
+  const relevantTasks = metricsWorkspaceId
+    ? tasks.filter((task) => task.workspace_id === metricsWorkspaceId)
+    : tasks;
+
+  const settings =
+    (core.settings ?? []).find((row) => row.workspace_id === metricsWorkspaceId) ?? null;
+  const sprintsForMetrics = metricsWorkspaceId
+    ? allSprints.filter((sprint) => sprint.workspace_id === metricsWorkspaceId)
+    : [];
+  const sprintTaskStats = sprintsForMetrics[0]
+    ? getSprintTaskStats(relevantTasks, sprintsForMetrics[0].id)
+    : { taskIds: [], doneTasks: 0 };
+
+  const metrics = metricsBundle
+    ? buildFlowMetrics({
+        workspaceId: metricsWorkspaceId,
+        tasks: relevantTasks as FlowMetricsTask[],
+        workers: workersWithStatus as FlowMetricsWorker[],
+        attentionRiskRows: (metricsBundle.sources.attention_risk ?? []) as unknown as AttentionRiskRow[],
+        reviewBacklogRows: (metricsBundle.sources.review_backlog ?? []) as unknown as ReviewBacklogRow[],
+        stuckTaskRows: (metricsBundle.sources.stuck ?? []) as unknown as StuckTaskRow[],
+        orphanBlockerRows: (metricsBundle.sources.orphan ?? []) as unknown as OrphanBlockerRow[],
+        pendingEscalationRows: (metricsBundle.sources.escalations ?? []) as unknown as PendingEscalationRow[],
+        enableCognitiveBudget: (settings as any)?.enable_cognitive_budget ?? true,
+        storyPointsConfig: (settings as any)?.story_points_config,
+        enrichmentRows: (core.enrichments ?? []) as {
+          task_id: string;
+          story_points: number | null;
+        }[],
+        reworkRows: (
+          (core.rework ?? []) as Array<{
+            task_id: string;
+            from_column: string;
+            to_column: string;
+            moved_at: string;
+          }>
+        ).map((row) => ({
+          ...row,
+          worker_id:
+            relevantTasks.find((task) => task.id === row.task_id)?.assigned_to ?? '',
+        })),
+        velocityWindowDays: (settings as any)?.velocity_window_days ?? 14,
+        flowConfig: (settings as any)?.flow_config ?? null,
+        sprint: sprintsForMetrics[0]
+          ? {
+              id: sprintsForMetrics[0].id,
+              name: sprintsForMetrics[0].name || '',
+              topic: sprintsForMetrics[0].goal || '',
+              startDate: sprintsForMetrics[0].start_date || '',
+              endDate: sprintsForMetrics[0].end_date || '',
+              daysElapsed: 0,
+              totalDays: 7,
+              progress: 0,
+              doneSP: 0,
+              totalSP: sprintsForMetrics[0].capacity ?? 0,
+              inProgress: 0,
+              onReview: 0,
+              isActive: sprintsForMetrics[0].status === 'active',
+              ...sprintTaskStats,
+            }
+          : null,
+        sprintEnabled: (settings as any)?.story_points_config?.sprint_enabled === true,
+      })
+    : null;
+
+  const sprintsByWorkspace = buildSprintsByWorkspace(allSprints);
+
+  console.log(
+    `[my-data] bundle profile=${core.profile_id} workspaces=${workspaceIds.length} tasks=${tasks.length} sprints=${allSprints.length} metrics=${metrics ? 'ok' : 'none'} took=${Date.now() - options.startedAt}ms req=${options.requestedWorkspaceId ?? 'all'} partial=${options.isPartial ? 1 : 0}`
+  );
+
+  return NextResponse.json({
+    success: true,
+    data: {
+      workers: userWorkers,
+      allWorkspaceWorkers: workersWithStatus,
+      workspaces,
+      tasks,
+      metrics,
+      sprintsByWorkspace,
+    },
+  });
 }

@@ -30,7 +30,10 @@ export function useBoardCounts(enabled: boolean) {
     enabled,
     staleTime: 30_000,
     gcTime: 30 * 60_000,
+    // Ретрай — один, с джиттером 1–3 с (план нагрузки, шаг 6): без джиттера
+    // клиенты повторяют упавший запрос синхронно и добивают деградацию.
     retry: 1,
+    retryDelay: () => 1000 + Math.floor(Math.random() * 2000),
     refetchInterval: 60_000,
     placeholderData: (prev) => prev,
   });

@@ -101,6 +101,15 @@ export interface AttentionStateDeleter {
 }
 
 /**
+ * Максимум отметок, снимаемых за один проход очистки.
+ *
+ * Очистка выполняется на каждом чтении очереди, поэтому число DELETE'ов должно
+ * быть ограничено: иначе «читающий» эндпоинт сам становится источником записи
+ * (план нагрузки, шаг 6). Остаток отметок будет снят на следующем чтении.
+ */
+const MAX_STALE_DELETES_PER_PASS = 20;
+
+/**
  * Удаляет отметки «обработано» у участников, которые больше не перегружены.
  *
  * Вызывается при чтении очереди: только здесь видно, что перегрузка спала.
@@ -114,7 +123,8 @@ export async function cleanupStaleOverloadState(
   stateRows: AttentionActionStateRow[],
   overloadRows: AttentionActionOverloadRow[],
 ): Promise<number> {
-  const stale = staleOverloadStateRefs(stateRows, overloadRows);
+  const stale = staleOverloadStateRefs(stateRows, overloadRows).slice(0, MAX_STALE_DELETES_PER_PASS);
+  let deleted = 0;
   for (const row of stale) {
     const { error } = await client
       .from('attention_item_state')
@@ -122,7 +132,17 @@ export async function cleanupStaleOverloadState(
       .eq('workspace_id', row.workspace_id)
       .eq('item_kind', 'overload')
       .eq('item_ref', row.item_ref);
-    if (error) throw error;
+    if (error) {
+      // Ошибка не прерывает цикл: остальные отметки тоже должны быть сняты,
+      // иначе они «залипают» и повторяются на каждом следующем чтении очереди.
+      console.error('[attention] cleanupStaleOverloadState: delete failed', {
+        workspace_id: row.workspace_id,
+        item_ref: row.item_ref,
+        error,
+      });
+      continue;
+    }
+    deleted += 1;
   }
-  return stale.length;
+  return deleted;
 }

@@ -78,6 +78,58 @@ export async function authenticateRequest(initData: string | undefined): Promise
   };
 }
 
+/**
+ * Проверка подписи Telegram БЕЗ обращения к БД.
+ *
+ * Шаг 3 техплана нагрузки (docs/audit/load-implementation-plan.md, §5 шаг 3):
+ * профиль резолвится ВНУТРИ RPC-функции по telegram_id, поэтому роут читания
+ * не должен делать SELECT по profiles — иначе сетевой круг аутентификации
+ * остаётся. Здесь проверяется только HMAC-подпись initData (локально, 0
+ * обращений к БД) и возвращается telegram_id.
+ *
+ * Ровно та же проверка, что в authenticateRequest (первый шаг), только без
+ * второго шага (поиск профиля). Для роутов вне RPC authenticateRequest не
+ * меняется.
+ */
+export interface TelegramAuthResult {
+  authenticated: boolean;
+  telegramUser?: TelegramUser;
+  /** telegram_id из проверенной подписи — идёт в p_telegram_id. */
+  telegramId?: number;
+  error?: string;
+  status?: number;
+}
+
+export async function authenticateTelegramOnly(
+  initData: string | undefined,
+): Promise<TelegramAuthResult> {
+  if (!TELEGRAM_BOT_TOKEN) {
+    console.error('authenticateTelegramOnly: TELEGRAM_BOT_TOKEN is not set');
+    return { authenticated: false, error: 'server_configuration_error', status: 500 };
+  }
+
+  if (!initData) {
+    return { authenticated: false, error: 'missing_init_data', status: 400 };
+  }
+
+  const validation = validateTelegramInitData(initData, TELEGRAM_BOT_TOKEN);
+
+  if (!validation.valid || !validation.user) {
+    return { authenticated: false, error: validation.error || 'invalid_init_data', status: 401 };
+  }
+
+  const telegramId = Number(validation.user.id);
+  if (!Number.isSafeInteger(telegramId)) {
+    return { authenticated: false, error: 'invalid_init_data', status: 401 };
+  }
+
+  return {
+    authenticated: true,
+    telegramUser: validation.user,
+    telegramId,
+  };
+}
+
 // ─── Request context helpers ─────────────────────────────────────────────────
 
 /**

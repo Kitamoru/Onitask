@@ -10,7 +10,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../../lib/supabase';
-import { authenticateRequest } from '../../../../../lib/api-auth';
+import { authenticateRequest, authenticateTelegramOnly } from '../../../../../lib/api-auth';
 import {
   buildAttentionQueue,
   buildSnoozedAttentionQueue,
@@ -27,6 +27,12 @@ import {
   filterRelevantAttentionItems,
   type AttentionTaskInfo,
 } from '../../../../lib/server/attentionRelevance';
+import {
+  callBundleRpc,
+  isBundleRpcEnabled,
+  RPC_BUNDLE_FN,
+  type AttentionBundle,
+} from '../../../../../lib/server/rpcBundle';
 
 const EMPTY_PAGE = {
   items: [],
@@ -46,6 +52,65 @@ export async function POST(req: NextRequest) {
     const limit = typeof body.limit === 'number' ? body.limit : 20;
     const cursor = (body.cursor as string | null | undefined) ?? null;
 
+    const supabase = createServerClient();
+    const anySupabase = supabase as any;
+
+    // ─── Новый путь (RPC-бандл, шаг 2 техплана нагрузки) ───────────────────
+    if (isBundleRpcEnabled()) {
+      const telegramAuth = await authenticateTelegramOnly(initData);
+      if (!telegramAuth.authenticated) {
+        return NextResponse.json(
+          { error: telegramAuth.error || 'Не авторизован' },
+          { status: telegramAuth.status || 401 },
+        );
+      }
+      if (scope !== 'workspace' && scope !== 'all') {
+        return NextResponse.json({ error: 'invalid_scope' }, { status: 400 });
+      }
+      if (filter !== 'all' && filter !== 'agents' && filter !== 'humans' && filter !== 'snoozed') {
+        return NextResponse.json({ error: 'invalid_filter' }, { status: 400 });
+      }
+      if (scope === 'workspace' && !requestedWorkspaceId) {
+        return NextResponse.json({ error: 'workspace_id_required' }, { status: 400 });
+      }
+
+      const outcome = await callBundleRpc<AttentionBundle>(
+        RPC_BUNDLE_FN.attention,
+        {
+          p_telegram_id: telegramAuth.telegramId,
+          // NULL = «все мои доски»; чужая доска отбрасывается внутри функции.
+          p_workspace_ids: scope === 'workspace' ? [requestedWorkspaceId!] : null,
+        },
+        anySupabase,
+      );
+
+      if (outcome.status === 'degraded') {
+        // Тяжёлый старый путь не выполняем — отдаём пустую очередь.
+        console.error(`[attention/queue] bundle degraded code=${outcome.code}`);
+        return NextResponse.json({ success: true, degraded: true, data: EMPTY_PAGE });
+      }
+
+      if (outcome.status === 'ok') {
+        const bundle = outcome.data;
+        const bundleWorkspaceIds = bundle.workspace_ids ?? [];
+        // Проверка членства — ПОСЛЕ ответа функции (план §2.1).
+        if (scope === 'workspace' && !bundleWorkspaceIds.includes(requestedWorkspaceId!)) {
+          return NextResponse.json({ error: 'not_a_member' }, { status: 403 });
+        }
+        if (bundleWorkspaceIds.length === 0) {
+          return NextResponse.json({ success: true, data: EMPTY_PAGE });
+        }
+        return buildAttentionBundleResponse(
+          bundle,
+          { scope, filter, limit, cursor },
+          anySupabase,
+          startedAt,
+        );
+      }
+      // status === 'fallback' → один откат на старый путь (ниже).
+    }
+
+    // ─── Старый путь (без изменений; при BUNDLE_RPC_ENABLED=false) ──────────
     const auth = await authenticateRequest(initData);
     if (!auth.authenticated) {
       return NextResponse.json(
@@ -60,8 +125,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'invalid_filter' }, { status: 400 });
     }
 
-    const supabase = createServerClient();
-    const anySupabase = supabase as any;
     const profileId = auth.profileId!;
 
     const { data: userWorkers, error: userWorkersError } = await supabase
@@ -291,4 +354,128 @@ export async function POST(req: NextRequest) {
     console.error('attention/queue: unexpected error', err);
     return NextResponse.json({ error: 'internal_error' }, { status: 500 });
   }
+}
+
+/**
+ * Сборка очереди «Требует внимания» из ответа get_attention_bundle.
+ *
+ * Данные приходят теми же строками, что и на старом пути, поэтому чистая
+ * сборка (buildAttentionQueue) и правило релевантности остаются теми же.
+ * Цикл cleanupStaleOverloadState остаётся в роуте: он пишет (DELETE), а
+ * функция только читает.
+ */
+async function buildAttentionBundleResponse(
+  bundle: AttentionBundle,
+  options: {
+    scope: string;
+    filter: AttentionFilter;
+    limit: number;
+    cursor: string | null;
+  },
+  anySupabase: unknown,
+  startedAt: number,
+): Promise<NextResponse> {
+  const sources = bundle.sources ?? {};
+  const reviewRows = (sources.review ?? []) as never;
+  const escalationRows = (sources.escalations ?? []) as never;
+  const orphanRows = (sources.orphan ?? []) as never;
+  const failedRunRows = (sources.failed ?? []) as never;
+  const overloadRows = (sources.overload ?? []) as never;
+  const workerRows = (sources.workers ?? []) as never;
+  const stateRows = (sources.state ?? []) as never;
+  const waitingAgentRows = (sources.waiting_agent ?? []) as never;
+  const taskRows = (sources.tasks ?? []) as Array<{
+    id: string;
+    title: string;
+    task_number: number | null;
+    workspace_id: string;
+    created_by: string | null;
+    assigned_to: string | null;
+    reviewer_id: string | null;
+  }>;
+
+  // Отметка «обработано» у вида overload снимается, как только перегрузка спала.
+  try {
+    await cleanupStaleOverloadState(
+      anySupabase as AttentionStateDeleter,
+      stateRows as unknown as Array<{
+        workspace_id: string;
+        item_kind: string;
+        item_ref: string;
+        processed_at: string | null;
+      }>,
+      overloadRows as unknown as Array<{ id: string; workspace_id: string }>,
+    );
+  } catch (cleanupError) {
+    console.error('attention/queue: stale overload cleanup error', cleanupError);
+  }
+
+  const taskTitles: Record<string, string> = {};
+  const taskNumbers: Record<string, number | null> = {};
+  const taskInfoById: Record<string, AttentionTaskInfo> = {};
+  for (const row of taskRows) {
+    taskTitles[row.id] = row.title;
+    taskNumbers[row.id] = row.task_number ?? null;
+    taskInfoById[row.id] = {
+      workspace_id: row.workspace_id,
+      created_by: row.created_by ?? null,
+      assigned_to: row.assigned_to ?? null,
+      reviewer_id: row.reviewer_id ?? null,
+    };
+  }
+
+  const taskPrefixByWorkspace: Record<string, string> = {};
+  for (const row of bundle.workspaces ?? []) {
+    taskPrefixByWorkspace[row.id] = row.task_prefix ?? 'TASK';
+  }
+
+  const buildInput = {
+    reviewRows,
+    escalationRows,
+    orphanRows,
+    failedRunRows,
+    overloadRows,
+    workerRows,
+    stateRows,
+    waitingAgentRows,
+    taskTitles,
+    taskNumbers,
+    taskPrefixByWorkspace,
+  };
+
+  const viewerScope = buildAttentionViewerScope(
+    (workerRows as unknown as Array<{
+      id: string;
+      workspace_id: string;
+      type: string | null;
+      role: string | null;
+      source_id: string | null;
+    }>).filter((row) => row.source_id === bundle.profile_id && row.type === 'human'),
+  );
+
+  const items = filterRelevantAttentionItems(
+    buildAttentionQueue(buildInput),
+    viewerScope,
+    taskInfoById,
+  );
+  const snoozedItems = filterRelevantAttentionItems(
+    buildSnoozedAttentionQueue(buildInput),
+    viewerScope,
+    taskInfoById,
+  );
+  const counters = countAttentionItems([...items, ...snoozedItems]);
+
+  console.log(
+    `[attention/queue] scope=${options.scope} profile=${bundle.profile_id} workspaces=${(bundle.workspace_ids ?? []).length} items=${items.length} snoozed=${snoozedItems.length} took=${Date.now() - startedAt}ms`
+  );
+
+  return NextResponse.json({
+    success: true,
+    data: paginateAttentionQueue(options.filter === 'snoozed' ? snoozedItems : items, {
+      filter: options.filter,
+      limit: options.limit,
+      cursor: options.cursor,
+      counters,
+    }),
+  });
 }

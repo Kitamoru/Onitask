@@ -164,8 +164,11 @@ export function createBoardLoader(deps: BoardLoaderDeps): BoardLoader {
         // Ответ — сотни задач; глубокое сравнение для structural sharing
         // здесь только тратит время.
         structuralSharing: false,
+        // Бюджет ретраев — не более одного повтора на запрос (план нагрузки, шаг 6).
         retry: (failureCount, err) => failureCount < 1 && isTransientBoardError(err),
-        retryDelay: retryDelayMs,
+        // Джиттер 1–3 с: без него тысяча клиентов с независимыми таймерами
+        // повторяет упавший запрос синхронно — ровно в момент деградации.
+        retryDelay: () => retryDelayMs + Math.floor(Math.random() * 2 * retryDelayMs),
       });
     },
 

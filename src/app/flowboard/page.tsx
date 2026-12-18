@@ -82,7 +82,13 @@ function FlowBoardPageContent() {
   const { openTask } = useTaskNavigator();
   // BOARD-AGG: мутации задач (move/submit/review/delete) → агрегаты «Стола» протухают
   const queryClient = useQueryClient();
+  // Троттл 5 с: каждая мутация инвалидирует агрегаты «Стола», при bulk-операциях
+  // это шторм одинаковых запросов к /api/workspaces/board-counts (план нагрузки, шаг 6).
+  const lastCountsInvalidateRef = useRef(0);
   const invalidateBoardCounts = useCallback(() => {
+    const now = Date.now();
+    if (now - lastCountsInvalidateRef.current < 5000) return;
+    lastCountsInvalidateRef.current = now;
     void queryClient.invalidateQueries({ queryKey: BOARD_COUNTS_QUERY_KEY });
   }, [queryClient]);
 
