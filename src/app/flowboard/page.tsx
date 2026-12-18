@@ -35,7 +35,6 @@ import { SubtaskViewSheet } from '@/components/flowboard/SubtaskViewSheet';
 import { BoardDataErrorBanner } from '@/components/flowboard/BoardDataErrorBanner';
 import { boardDataErrorText } from '@/lib/boardDataError';
 import { useSubtaskMutations } from '@/components/flowboard/useSubtaskMutations';
-import { preloadSwipeableTaskCard } from '@/components/flowboard/swipeableTaskCardLoader';
 
 // Сброс скролла при переходе на страницу
 function useScrollReset() {
@@ -176,26 +175,6 @@ function FlowBoardPageContent() {
   // (исполнитель должен видеть «ваша подзадача»), и они нужны для поиска по
   // связанным задачам. Отрезать их на бэкенде значило бы отрезать их везде.
   const boardTasks = useMemo(() => tasks.filter((t) => !t.parent_task_id), [tasks]);
-
-  // PERF: прогреваем чанк карточек задач. Шторка колонки рендерит карточки
-  // через React.lazy, и пока чанк не загружен, на их месте стоят серые
-  // скелетоны (fallback Suspense) — задачи к этому моменту уже в сторе, ждать
-  // приходится только JS. Прогрев идёт в фоне: при монтировании (в простое)
-  // и когда задачи дошли.
-  useEffect(() => {
-    const warm = () => { void preloadSwipeableTaskCard(); };
-    if (typeof window.requestIdleCallback === 'function') {
-      const handle = window.requestIdleCallback(warm, { timeout: 2000 });
-      return () => window.cancelIdleCallback(handle);
-    }
-    const timer = window.setTimeout(warm, 1000);
-    return () => window.clearTimeout(timer);
-  }, []);
-
-  useEffect(() => {
-    if (boardTasks.length === 0) return;
-    void preloadSwipeableTaskCard();
-  }, [boardTasks.length]);
 
   useEffect(() => {
     if (!requestedWorkspaceId || authLoading || dataError) return;

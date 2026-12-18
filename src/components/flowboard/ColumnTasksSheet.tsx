@@ -1,14 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, lazy, Suspense } from 'react';
-import { loadSwipeableTaskCard } from './swipeableTaskCardLoader';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { SHEET_CHROME_HEIGHT_PX, BottomSheet } from '@/components/ui/BottomSheet';
 import type { TaskEntity } from '@/types/flowboard';
 
-// Lazy-load SwipeableTaskCard to avoid SSR serialization issues with useRef.
-// Загрузчик общий с предзагрузкой (swipeableTaskCardLoader): прогретый чанк
-// не грузится второй раз, и шторка открывается без серых скелетонов.
-const SwipeableTaskCard = lazy(loadSwipeableTaskCard);
+// Карточка импортируется статически (как до 07.08.2026, коммит 46a76d0).
+// Ленивый импорт давал ровно тот дефект, который видели: пока чанк не пришёл,
+// на месте карточек стоял fallback Suspense — серые блоки. Плюс к этому кэш
+// статики в Telegram WebView не переживает перезапуск приложения, то есть
+// скелетоны повторялись при каждом старте. Карточка — 7 КБ, берём её сразу.
+import { SwipeableTaskCard } from '@/components/flowboard/SwipeableTaskCard';
 
 /**
  * ColumnTasksSheet — bottom sheet listing tasks from a specific column.
@@ -264,17 +265,16 @@ export function ColumnTasksSheet({
                 : task.column;
 
               return (
-                <Suspense key={task.id} fallback={<div className="h-24 rounded bg-white/5" />}>
-                  <SwipeableTaskCard
-                    task={task}
-                    columnOrder={COLUMN_ORDER}
-                    currentColumn={actualColumn}
-                    onMoveNext={handleMoveNext}
-                    onMovePrev={handleMovePrev}
-                    onTap={handleTap}
-                    onSwipeAway={handleSwipeAway}
-                  />
-                </Suspense>
+                <SwipeableTaskCard
+                  key={task.id}
+                  task={task}
+                  columnOrder={COLUMN_ORDER}
+                  currentColumn={actualColumn}
+                  onMoveNext={handleMoveNext}
+                  onMovePrev={handleMovePrev}
+                  onTap={handleTap}
+                  onSwipeAway={handleSwipeAway}
+                />
               );
             })}
           </div>
