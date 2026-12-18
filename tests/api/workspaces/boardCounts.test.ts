@@ -27,6 +27,8 @@ function chain(result: QResult) {
   const c: Record<string, unknown> = {
     eq: vi.fn(() => c),
     in: vi.fn(() => c),
+    // SUB-01 (176): запрос задач фильтруется по parent_task_id на уровне БД.
+    is: vi.fn(() => c),
     order: vi.fn(() => c),
     then: (onF: (v: QResult) => unknown, onR: (e: unknown) => unknown) =>
       Promise.resolve(result).then(onF, onR),
@@ -49,7 +51,7 @@ function buildSupabase(bySelect: Record<string, QResult>) {
 
 const SELECT_USER_WORKERS = 'workspace_id';
 const SELECT_MEMBERS = 'id, workspace_id, type, display_name';
-const SELECT_TASKS = 'workspace_id, column, assigned_to, reviewer_id, cognitive_weight, is_inbox';
+const SELECT_TASKS = 'workspace_id, column, assigned_to, reviewer_id, cognitive_weight, is_inbox, parent_task_id';
 const SELECT_SPRINTS = 'workspace_id, name, goal, status, start_date, end_date';
 const SELECT_SETTINGS = 'workspace_id, enable_cognitive_budget';
 const SELECT_REVIEW = 'workspace_id, reviewer_id, review_count';
@@ -131,6 +133,9 @@ describe('POST /api/workspaces/board-counts — BOARD-AGG (route)', () => {
           { workspace_id: 'ws-2', column: 'done', assigned_to: null, needs_human: false, is_inbox: false },
           // неканоническая колонка → в counts не попадает
           { workspace_id: 'ws-2', column: 'inbox', assigned_to: 'p3', needs_human: false, is_inbox: false },
+          // SUB-01 (176): подзадачи — не самостоятельные задачи → в счётчики не попадают
+          { workspace_id: 'ws-1', column: 'backlog', assigned_to: null, needs_human: false, is_inbox: false, parent_task_id: 'parent-1' },
+          { workspace_id: 'ws-1', column: 'done', assigned_to: 'p2', needs_human: false, is_inbox: false, parent_task_id: 'parent-1' },
         ],
         error: null,
       },

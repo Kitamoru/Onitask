@@ -13,6 +13,7 @@ import {
   nextSubtaskIndex,
   normalizeSubtaskTitle,
   resolveSubtaskReviewerId,
+  shouldSuggestCloseParent,
   subtaskOwnerRow,
   subtaskState,
   validateSubtaskParent,
@@ -263,5 +264,44 @@ describe('константы контракта', () => {
     ]) {
       expect(text.length).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('shouldSuggestCloseParent', () => {
+  const base = {
+    subtaskColumns: ['done', 'done'],
+    parentColumn: 'in_progress',
+  };
+
+  it('подсказывает закрыть, когда все подзадачи выполнены, а родитель открыт', () => {
+    expect(shouldSuggestCloseParent(base)).toBe(true);
+  });
+
+  it('подсказывает и для родителя в очереди', () => {
+    expect(
+      shouldSuggestCloseParent({ ...base, parentColumn: 'backlog' }),
+    ).toBe(true);
+  });
+
+  it('не подсказывает, если закрыта не вся подзадача', () => {
+    expect(
+      shouldSuggestCloseParent({ ...base, subtaskColumns: ['done', 'in_progress'] }),
+    ).toBe(false);
+  });
+
+  it('не подсказывает без подзадач', () => {
+    expect(shouldSuggestCloseParent({ ...base, subtaskColumns: [] })).toBe(false);
+  });
+
+  it('не подсказывает, если родитель уже в «Сделано»', () => {
+    expect(
+      shouldSuggestCloseParent({ ...base, parentColumn: 'done' }),
+    ).toBe(false);
+  });
+
+  it('не подсказывает из «На проверке» — там закрывает ревью-решение', () => {
+    expect(
+      shouldSuggestCloseParent({ ...base, parentColumn: 'review' }),
+    ).toBe(false);
   });
 });

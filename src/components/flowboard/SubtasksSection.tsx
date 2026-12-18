@@ -26,7 +26,7 @@ import {
 } from '@/components/ui/desk-ui';
 import { createSubtask, getSubtasks } from '@/lib/api/subtasks';
 import { useSubtaskMutations } from './useSubtaskMutations';
-import { MAX_SUBTASKS, subtaskState } from '@/lib/subtasks';
+import { MAX_SUBTASKS, shouldSuggestCloseParent, subtaskState } from '@/lib/subtasks';
 import { getSubtaskPermission } from '@/lib/taskPermissions';
 import { taskColumnLabel } from '@/lib/taskColumns';
 import { formatDueShort } from '@/lib/date';
@@ -171,6 +171,20 @@ export function SubtasksSection({
   // страницы (тап по подзадаче в стриме), и правка оттуда обязана инвалидировать
   // тот же ключ ['task-subtasks', taskId] — иначе список не обновился бы.
   const { patchSubtask, deleteSubtask } = useSubtaskMutations(task.id, setActionError);
+
+  /**
+   * SUB-01: подсказка «подзадачи закрыты — задачу можно закрыть» (решение
+   * владельца 18.12.2026: авто-закрытия нет и кнопки закрытия не добавляем —
+   * лишний путь записи ломал бы логику).
+   *
+   * Правило — в чистом модуле (src/lib/subtasks.ts), чтобы его можно было
+   * покрыть тестом. Это подсказка, а не действие: закрыть родителя человек
+   * может сам (переносом карточки), новых путей записи мы не добавляем.
+   */
+  const shouldSuggestClose = shouldSuggestCloseParent({
+    subtaskColumns: subtasks.map((s) => s.column),
+    parentColumn: task.column,
+  });
 
   /** Решение по ревью принято: колонка подзадачи сменилась — перечитываем. */
   const deleteSubtaskRefetch = useCallback(() => {
@@ -334,6 +348,17 @@ export function SubtasksSection({
                   </NotchedPanel>
                 );
               })}
+            </div>
+          )}
+
+          {shouldSuggestClose && (
+            // Только подсказка: закрыть родителя человек может сам. Кнопки
+            // здесь нет намеренно — лишний путь записи ломал бы ожидания.
+            <div
+              className="rounded border border-[var(--color-priority-green-border)] px-3 py-2 text-[13px] text-text"
+              role="status"
+            >
+              Все подзадачи выполнены — задачу можно закрыть.
             </div>
           )}
 

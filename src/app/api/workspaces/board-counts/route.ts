@@ -147,8 +147,12 @@ export async function POST(req: NextRequest) {
       const [taskResult, memberResult, sprintResult, settingsResult, reviewResult, stuckResult, orphanResult, escalationResult] = await Promise.all([
         supabase
           .from('tasks')
-          .select('workspace_id, column, assigned_to, reviewer_id, cognitive_weight, is_inbox')
-          .in('workspace_id', workspaceIds),
+          .select('workspace_id, column, assigned_to, reviewer_id, cognitive_weight, is_inbox, parent_task_id')
+          .in('workspace_id', workspaceIds)
+          // SUB-01: подзадачи — не самостоятельные задачи (миграция 140).
+          // Без фильтра «Стол» считал бы пункты работы как задачи, и «В очереди» /
+          // «Сделано» на карточке доски расходились бы с колонками доски.
+          .is('parent_task_id', null),
         supabase
           .from('workers')
           .select('id, workspace_id, type, display_name')
@@ -197,6 +201,8 @@ export async function POST(req: NextRequest) {
       reviewer_id: string | null;
       cognitive_weight: number | null;
       is_inbox: boolean;
+      /** SUB-01: непустой = строка подзадачи, в счётчиках колонок её нет. */
+      parent_task_id: string | null;
     };
     type MemberRow = { id: string | null; workspace_id: string | null; type: string | null };
 
@@ -243,6 +249,9 @@ export async function POST(req: NextRequest) {
 
     for (const t of taskData as TaskAggRow[]) {
       if (!t.workspace_id || !counts[t.workspace_id]) continue;
+      // Подзадачи не самостоятельные задачи (миграция 140): в счётчиках
+      // колонок их нет — иначе «Стол» и сама доска показывали бы разные числа.
+      if (t.parent_task_id) continue;
       if (t.column === 'backlog') counts[t.workspace_id].inQueue++;
       else if (t.column === 'in_progress') counts[t.workspace_id].inWork++;
       else if (t.column === 'review') counts[t.workspace_id].onReview++;
@@ -303,6 +312,9 @@ export async function POST(req: NextRequest) {
     const cognitiveLoadByWorker = new Map<string, number>();
     for (const task of taskData as TaskAggRow[]) {
       if (task.is_inbox) continue;
+      // Нагрузку наследует родитель (миграция 140): подзадача не добавляет
+      // когнитивного веса отдельно, иначе исполнитель «перегружен» дважды.
+      if (task.parent_task_id) continue;
       if (task.column === 'in_progress' && task.assigned_to) {
         cognitiveLoadByWorker.set(task.assigned_to, (cognitiveLoadByWorker.get(task.assigned_to) ?? 0) + Math.max(0, Number(task.cognitive_weight ?? 0)));
       }

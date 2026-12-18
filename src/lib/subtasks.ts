@@ -244,3 +244,29 @@ export function validateSubtaskParent(
   if (parent.parent_task_id) return SUBTASK_PARENT_IS_SUBTASK;
   return null;
 }
+
+/**
+ * SUB-01: показывать ли подсказку «подзадачи закрыты — можно закрыть задачу».
+ *
+ * Решение владельца (18.12.2026): авто-закрытия родителя нет, и кнопку закрытия
+ * мы не добавляем — лишний путь записи (PATCH родителя) в блоке подзадач ломал бы
+ * ожидания и логику (история перемещений, сохранение результата, уведомления,
+ * пересчёт спринта, конфликт версий). Подсказка — только текст, без записи.
+ *
+ * Условия:
+ *   · есть хотя бы одна подзадача и ВСЕ они в «Сделано»;
+ *   · родитель сам ещё открыт (backlog или in_progress) — из «На проверке» и
+ *     «Сделано» подсказка неуместна.
+ */
+export function shouldSuggestCloseParent(input: {
+  /** Колонки подзадач родителя — по одной на подзадачу. */
+  subtaskColumns: readonly string[];
+  /** Текущая колонка родителя. */
+  parentColumn: string | null | undefined;
+}): boolean {
+  if (input.subtaskColumns.length === 0) return false;
+  if (!input.subtaskColumns.every((column) => column === 'done')) return false;
+  return (
+    input.parentColumn === 'backlog' || input.parentColumn === 'in_progress'
+  );
+}
