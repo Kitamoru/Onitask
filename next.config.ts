@@ -1,4 +1,4 @@
-import type { NextConfig } from "next";
+import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   // SHA сборки вшивается в клиентский бандл: по нему видно, какой бандл
@@ -7,6 +7,20 @@ const nextConfig: NextConfig = {
   // статической.
   env: {
     NEXT_PUBLIC_BUILD_SHA: process.env.VERCEL_GIT_COMMIT_SHA || 'local',
+  },
+  // HTML-документ нельзя отдавать с кэшем для браузера: в WebView
+  // (Telegram) закэшированный документ переживает деплой, и открытая
+  // страница продолжает ссылаться на чанки, которых уже нет (404 →
+  // «Failed to fetch dynamically imported module» → чёрный экран).
+  // Статика /_next/static остаёся с immutable-кэшем — её содержимое
+  // адресуется хэшем в имени файла.
+  async headers() {
+    return [
+      {
+        source: '/((?!api|_next/static|_next/image).*)',
+        headers: [{ key: 'Cache-Control', value: 'no-store, must-revalidate' }],
+      },
+    ];
   },
   // ── Rendering strategy for Telegram Web App ──────────────────────────
   // TWA apps are fully client-driven: Telegram SDK (window.Telegram)

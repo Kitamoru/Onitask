@@ -7,7 +7,8 @@ import "@fontsource-variable/inter/opsz.css";
 import "./globals.css";
 import Script from "next/script";
 import { AiTaskCreator } from "@/components/shared/AiTaskCreator";
-import { BuildWatcher } from "@/components/shared/BuildWatcher";
+import { buildReloadBootstrapScript } from "@/lib/reloadBootstrap";
+import { BUILD_SHA } from "@/lib/buildInfo";
 import { TelegramThemeProvider } from "@/components/shared/TelegramThemeProvider";
 import { TelegramProvider } from "@/components/shared/TelegramProvider";
 import { AuthLoader } from "@/components/shared/AuthLoader";
@@ -67,6 +68,13 @@ export default function RootLayout({
             переиспользования первого. */}
         <link rel="preconnect" href="https://t.me" />
         <link rel="dns-prefetch" href="https://t.me" />
+        {/* Восстановление после деплоя — В HTML, а не в чанке приложения.
+            После деплоя Vercel удаляет чанки прежнего бандла; логика
+            перезагрузки, жившая в компоненте, сама оказывалась удалена, и
+            перезагрузиться было нечем (чёрный экран). Inline-скрипт живёт в
+            документе, который переживает деплой, и срабатывает до загрузки
+            чанков. Подробности — src/lib/reloadBootstrap.ts. */}
+        <script dangerouslySetInnerHTML={{ __html: buildReloadBootstrapScript(BUILD_SHA) }} />
       </head>
       {/* PERF-03: SDK грузится afterInteractive — не блокирует рендер и гидратацию.
           Готовность SDK/initData теперь ожидается явно (waitForInitData в
@@ -84,9 +92,6 @@ export default function RootLayout({
           <TelegramProvider>
             <TelegramThemeProvider>
               <DataProvider>
-                {/* Сторож версии: после деплоя старая вкладка сама берёт
-                    свежий бандл (чанги прежней сборки уже удалены). */}
-                <BuildWatcher />
                 <AuthLoader>
                   {children}
                 </AuthLoader>

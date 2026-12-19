@@ -6,7 +6,23 @@
 // отдать старый HTML из кэша WebView — и клиент уйдёт в цикл перезагрузок.
 // Подробности и обоснование — в src/lib/reloadPolicy.ts.
 
-import { buildFreshUrl, stripFreshParam } from './reloadPolicy';
+import {
+  buildFreshUrl,
+  markReloadAttempt,
+  readReloadState,
+  shouldReloadWithinWindow,
+  type ReloadStorage,
+} from './reloadPolicy';
+
+/** sessionStorage может быть недоступен (приватный режим, ограничения WebView). */
+function safeStorage(): ReloadStorage | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Перезагрузить страницу так, чтобы документ точно не пришёл из кэша.
@@ -24,18 +40,24 @@ export function hardReload(now: number = Date.now()): void {
 }
 
 /**
- * Убрать служебный параметр-антикэш из адресной строки после загрузки.
+ * Перезагрузка с общим бюджетом попыток.
  *
- * Иначе он остаётся в URL до конца сессии и попадает в ссылки, которые
- * пользователь копирует.
+ * Все механизмы (inline-скрипт в HTML, ErrorScreen) проходят через неё и
+ * делят один счётчик в sessionStorage. Без общего счётчика каждый механизм
+ * считал бы попытки отдельно, и одна поломка давала бы серию перезагрузок
+ * подряд — это и выглядело как «приложение грузится несколько раз подряд».
+ *
+ * Возвращает false, если бюджет исчерпан: тогда показываем экран ошибки,
+ * чтобы пользователь перезагрузил вручную.
  */
-export function cleanFreshParam(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    const current = window.location.href;
-    if (!current.includes('_r=')) return;
-    window.history.replaceState(null, '', stripFreshParam(current));
-  } catch {
-    /* history недоступна — не критично */
+export function requestReload(now: number = Date.now()): boolean {
+  if (typeof window === 'undefined') return false;
+  const storage = safeStorage();
+  const state = readReloadState(storage);
+  if (!shouldReloadWithinWindow({ lastReloadAt: state.lastReloadAt, attempts: state.attempts, now })) {
+    return false;
   }
+  markReloadAttempt(storage, now);
+  hardReload(now);
+  return true;
 }
