@@ -205,3 +205,77 @@ CONTEXT:  PL/pgSQL function inline_code_block line 49 at RAISE
 - **Желательно (F4)** — REVOKE первым и отдельной обработкой ошибки; ошибки не терять в NOTICE.
 
 После F1–F4 вердикт — **PASS_WITH_FIXES** (F5/F6 — улучшения).
+
+
+---
+
+# Раунд 2 — исправления по итогам ревью и повторная проверка
+
+**Дата:** 2026-12-19
+**Вердикт после исправлений: PASS_WITH_FIXES** (в текущем виде готова к применению к боевой БД; остаточные риски — в разделе 6)
+
+## 1. Что исправлено
+
+| # | Находка | Исправление | Где |
+|---|---|---|---|
+| F1 | Контроль (b) ложно определял PUBLIC-EXECUTE по подстроке `'=X/'` (матчило и владельческую запись `postgres=X/postgres`) | Публичный грант определяется структурой ACL: `aclexplode(...), grantee = 0`; текст ACL только в сообщении об ошибке | миграция 180, блок (b) |
+| F2 | Контроль (c) — тот же дефект | То же исправление + отдельная проверка через `has_function_privilege('authenticated', …)` | миграция 180, блок (c) |
+| F3 | `CREATE OR REPLACE` тихо снимал EXECUTE у anon/authenticated | Гард больше **не трогает** anon/authenticated вообще; их недоступность обеспечивается слоем 1 (default ACL), а явные гранты автора переживают пересоздание | миграция 180, слой 1 + `guard_apply_one` |
+| F4 | Fail-open: ошибка проглатывалась через NOTICE | Сбои пишутся в `onitask_private.guard_audit` и выдаются как WARNING; REVOKE идёт первым, поэтому сбой последующих шагов не отменяет закрытие PUBLIC | миграция 180, `guard_apply_one` + контроль (e) |
+| F5 | `LIKE 'public.%'` (точка = любой символ) | Фильтр по `d.schema_name = 'public'` (точное совпадение) + `d.classid = 'pg_proc'::regclass` + `NOT d.in_extension` | миграция 180, функция-гард |
+| F6 | Шаблон search_path без onitask_private | Оставлено как есть: конвенция «приватные вызовы — с полной квалификацией» уже зафиксирована в коде (ФАКТ: 0 неквалифицированных вызовов) и закреплена комментарием в шапке миграции | шапка миграции |
+| — | Разбор `object_identity` через `to_regprocedure` ненадёжен (у функции с аргументом DEFAULT идентичность неоднозначна) | OID берётся напрямую из `pg_event_trigger_ddl_commands().objid`; сигнатура для REVOKE/GRANT — `pg_get_function_identity_arguments()` | миграция 180, `guard_apply_one` |
+| — | `aclexplode` не принимает `text` | Переменная объявлена как `aclitem[]`, `acldefault('f', proowner)` подставлен для случая `proacl IS NULL` | миграция 180, блоки (b)/(c)/(d) |
+| — | `REVOKE ALL ON SCHEMA onitask_private FROM authenticated` сломал бы 38 RLS-политик | Строка удалена. ФАКТ: `onitask_private` = `{postgres=UC, authenticated=U, service_role=U}` — у authenticated есть USAGE, и на эту схему ссылаются политики `user_workspace_ids()`, `is_workspace_admin()`, `can_edit_task()` и др. | миграция 180, часть 0 |
+
+## 2. Ключевые новые факты (ФАКТ, боевая БД, откатываемые транзакции)
+
+1. **`command_tag` не различает CREATE и CREATE OR REPLACE.** Для `CREATE OR REPLACE FUNCTION` в `pg_event_trigger_ddl_commands()` приходит `command_tag = 'CREATE FUNCTION'` — то же значение, что и у обычного CREATE. Различить можно только по `d.command`, но это тип `pg_ddl_command`, который нельзя привести к тексту (`ERROR: cannot display a value of type pg_ddl_command`). Поэтому гард не опирается на tag и не строит логику на различии CREATE/CREATE OR REPLACE.
+2. **PostgreSQL сохраняет ACL при `CREATE OR REPLACE FUNCTION`.** Проверено без гарда: функция с `GRANT EXECUTE TO authenticated` сохраняет и ACL (`{=X, postgres, anon, authenticated, service_role}`), и право `authenticated` после пересоздания. Именно поэтому снятие прав в гарде было ложной поломкой, а не защитой.
+3. **`ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated` работает.** После команды default ACL роли postgres в public = `{postgres=X, service_role=X}`, и новая функция получает `proacl = {=X, postgres=X, service_role=X}` — без anon и authenticated. Это и есть слой 1: браузерные роли больше не достаются новым функциям.
+4. **`ALTER DEFAULT PRIVILEGES … REVOKE … FROM PUBLIC` НЕ работает** — грант `=X` остаётся (подтверждено отдельной пробой). Ровно поэтому нужен event trigger с явным `REVOKE EXECUTE … FROM PUBLIC` (слой 2).
+5. **Default ACL роли `supabase_admin` в public выдаёт EXECUTE anon и authenticated** (`{postgres=X/supabase_admin, anon=X/supabase_admin, authenticated=X/supabase_admin, service_role=X/supabase_admin}`). Изменить default ACL другой роли postgres не может (не суперпользователь). Все 112 существующих функций public принадлежат postgres (ФАКТ), миграции репозитория выполняются от postgres.
+
+## 3. Итоговая конструкция (три слоя)
+
+| Слой | Механизм | Что закрывает |
+|---|---|---|
+| 1 | `ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated` | Браузерные роли не достаются новым функциям (в т.ч. созданным через CREATE OR REPLACE) |
+| 2 | Event trigger `guard_public_function_execute` на `ddl_command_end` | PUBLIC-EXECUTE (`=X`, снять из default ACL нельзя) + явный `search_path` + `GRANT … TO service_role` |
+| 3 | Контрольный `DO`-блок (a)–(e) | Миграция откатывается целиком, если гард не сработал или записал сбой в `guard_audit` |
+
+Ключевое отличие от первой версии: гард **не отзывает** права у anon/authenticated, а явные `GRANT` автора переживают `CREATE OR REPLACE`. Три функции, намеренно доступные `authenticated` (`task_full_id`, `send_alert_immediate`, `get_task_feed`), больше не могут быть сломаны правкой триггерной функции.
+
+## 4. Проверка на боевой БД (откатываемые транзакции)
+
+Прогон миграции целиком + матрица проб, всё в одной транзакции с `ROLLBACK`:
+
+| Проба | Результат | Ожидаемо |
+|---|---|---|
+| Новая функция `public.p180_plain()` | acl `{postgres=X, service_role=X}`, anon=false, auth=false, pub=false, svc=true, search_path=`public, extensions, pg_temp` | ✅ |
+| Функция с аргументом `DEFAULT` | acl `{postgres=X, service_role=X}`, anon=false, pub=false, search_path задан | ✅ (баг с `object_identity` устранён) |
+| Явный `search_path` автора | сохранён (`search_path=public`) | ✅ авторское не перетирается |
+| `CREATE OR REPLACE` после `GRANT … TO authenticated` | authenticated=true, pub=false, svc=true | ✅ явный грант пережил пересоздание |
+| Функция в чужой схеме `p180_other` | acl=null, anon=true, pub=true, search_path пуст | ✅ чужие схемы не тронуты |
+| Функции гарда | anon=false, authenticated=false | ✅ недоступны извне |
+| `guard_audit` | 0 записей | ✅ сбоев нет |
+| Event trigger | активен (evt=1) | ✅ |
+| default ACL postgres/public/f | `{postgres=X, service_role=X}` | ✅ слой 1 сработал |
+| USAGE на `onitask_private` | anon=false, authenticated=true (без изменений) | ✅ политики не сломаны |
+
+**Идемпотентность:** тело миграции дважды подряд в одной транзакции — без ошибок, результат идентичен одному прогону (acl `{postgres=X, service_role=X}`, anon=false, pub=false, audit=0, evt=1).
+
+**Чистота отката (ФАКТ, проверено ПОСЛЕ откатов):** `evt_left=0`, `probe_left=0`, `migprobe_left=0`, `audit_tbl_left=0`, `other_schema_left=0`; `onitask_private` содержит только 7 исходных функций политик. Baseline не изменился: public_exec=0, anon_reach=0, mutable_sp=0, svc=112, event trigger'ов 6, `schema_migrations` max=`20261219180000` (миграция 180 не применена). Счётчики строк: tasks=274, workspaces=5, task_comments=140, agent_runs=17, enrichment_queue=5, dispatch_outbox=0, task_events=10.
+
+## 5. Требования к будущим миграциям (обновлённые)
+
+1. Новая функция в `public`, доступная из приложения под `authenticated`, требует явного `GRANT EXECUTE ON FUNCTION … TO authenticated` **после** CREATE. Это следствие слоя 1: default ACL больше не выдаёт браузерным ролям права автоматически. Вторая возможность — создать функцию в другой схеме.
+2. Приватные вызовы (`onitask_private.*`) — только с полной квалификацией: шаблон `search_path` гарда приватную схему не включает.
+3. Явный `search_path` автора гард не перетирает.
+
+## 6. Осталось непроверенным (ДОП.)
+
+1. **ДОП.** Фактическое поведение гарда после применения к боевой БД (подтверждено только прогоном в откатываемой транзакции).
+2. **ДОП.** Сценарий «DDL от роли ≠ postgres» — эмпирически не воспроизведён; остаётся остаточным риском (см. F4 в разделе 2, пункт 5). При сбое попадёт в `onitask_private.guard_audit` и в WARNING.
+3. **ДОП.** Нагрузочный аспект: на каждую новую функцию в public гард делает `ALTER FUNCTION` + `REVOKE` + `GRANT`. Массовый DDL (сотни функций) замедлится — не измерялось.
+4. **ДОП.** Поведение гарда при `CREATE EXTENSION` с объектами в public — в БД таких расширений нет.
