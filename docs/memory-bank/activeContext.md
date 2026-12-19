@@ -1,3 +1,45 @@
+## Миграция 180 ПРИМЕНЕНА к Production БД (2026-12-19) ✅
+
+**Миграция:** `supabase/migrations/180_regression_guard_public_function_execute.sql` —
+регресс-гард: новая функция в `public` больше не получает PUBLIC-EXECUTE.
+
+**Состояние БД после выкатки (ФАКТ):**
+- запись в `supabase_migrations.schema_migrations`: версия `20261219190000`;
+- event trigger `guard_public_function_execute` активен (evt_guard=1);
+- функций гарда в `onitask_private`: 4 (`guard_public_function_execute`,
+  `guard_apply_one`, `guard_log_failure`, `guard_revoke_public_execute`);
+- `public.guard_health_snapshot()` создана и работает;
+- default ACL роли `postgres` в `public`: `{postgres=X, service_role=X}` —
+  `anon`/`authenticated` убраны (было 4 роли);
+- PUBLIC-EXECUTE в `public`: **0**; достижимость `anon`: **0**;
+  `authenticated`: **3** (три намеренные функции);
+  функции без явного `search_path`: **0**;
+- advisor: security 12 INFO (без WARN), performance 34 INFO (без WARN) —
+  новых замечаний нет;
+- счётчики строк не изменились: tasks 274, workspaces 5, task_comments 140,
+  agent_runs 17, enrichment_queue 5, dispatch_outbox 0, task_events 10.
+
+**Проверка после выкатки (ФАКТ):**
+- 13 RPC через PostgREST: `service_role` → 200 по всем, `anon` → 401 (42501)
+  по всем;
+- `public.guard_health_snapshot()`: `service_role` → 200 с JSON, `anon` → 401
+  (кэш схемы PostgREST перечитал — `NOTIFY pgrst` сработал);
+- живое приложение: `/api/workspaces/my-data`, `/api/workspaces/board-counts`,
+  `/api/attention/queue` → 400 `missing_init_data` (корректная валидация, не
+  500) — регрессии нет.
+
+**Как применилась:** скрипт собран из финального файла (md5 тела
+`649332b0bf55d5b197c7a63f7c81207f`, commit `027e8a0`); запись в журнал
+встроена ВНУТРЬ транзакции миграции (перед COMMIT) — гард и журнал
+применились атомарно. Перед выкаткой выполнен контрольный прогон точного
+payload с `ROLLBACK` вместо `COMMIT` (201, следов не осталось), затем
+реальное применение (201).
+
+**Что дальше (решение владельца, 19.12.2026):** пустые таблицы и столбцы —
+отдельная задача. Также открыты: периодическая проверка через `pg_cron` +
+retention для `guard_audit`; P2-индексы (низкий приоритет — ~2 МБ из 97 МБ,
+риск удалить индексы поиска).
+
 ## Миграция 180 — регресс-гард: готова к выкатке, ждёт решения владельца (2026-12-19)
 
 **Миграция:** `supabase/migrations/180_regression_guard_public_function_execute.sql`
