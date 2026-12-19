@@ -4611,3 +4611,25 @@ NULL во всех 365; `task_comments.parent_id/ref_task_id/edited_at/deleted_a
 **Побочно:** контур исполнителя (`agent_runs`, `agent_executions`, `dispatch_receipts`,
 `task_events`) молчит с 05.12, тогда как MCP/RST-вызовы (`agent_tool_usage`) шли до
 13.12.
+
+**Раунд 4 ревью (2026-12-19) — исправлен MAJOR из раунда 2.** Ревьюер
+доказал на боевой БД: в PL/pgSQL блок с обработчиком ошибок откатывается
+целиком, поэтому общий EXCEPTION-блок гарда откатывал уже выполненный
+`REVOKE EXECUTE ... FROM PUBLIC` при сбое на шаге GRANT — fail-open
+возвращался. ФАКТ-модель на боевой БД: старая конструкция даёт
+`public_exec=true` после сбоя шага 2, новая — `false`. Исправлено: каждый
+шаг гарда в отдельном `BEGIN ... EXCEPTION ... END`, логирование вынесено в
+`onitask_private.guard_log_failure(text,text,text)`. Плюс 3 MINOR:
+`GRANT SELECT` на `guard_audit` для `service_role` (мониторинг видит журнал
+сбоев), уточнена формулировка детектора остаточного риска, контрольный блок
+(b) проверяет все три функции гарда. Коммит `a299aa3`.
+
+**Остаточный риск после раунда 4 (ДОП.):** функцию в `public` может создать
+не только `postgres`, но и `supabase_admin` (суперпользователь; ФАКТ: CREATE
+на `public` есть только у `pg_database_owner`, `postgres` и `supabase_admin`).
+У `supabase_admin` в default ACL `public` есть `anon=X` и `authenticated=X`,
+а изменить default ACL чужой роли `postgres` не может (42501). Гард такую
+функцию закрыть не сможет (нет владения) — сработает детектор остаточного
+риска, запись попадёт в `onitask_private.guard_audit` (теперь читается
+`service_role`). Рекомендация: правило «функции в `public` создаёт только
+`postgres`» + периодическая проверка `public_exec=0` / `anon_reach=0`.
