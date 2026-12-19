@@ -1,3 +1,56 @@
+## Миграция 180 — регресс-гард: готова к выкатке, ждёт решения владельца (2026-12-19)
+
+**Миграция:** `supabase/migrations/180_regression_guard_public_function_execute.sql`
+— три слоя против рецидива P0-инцидента (новая функция в `public` снова
+получает PUBLIC-EXECUTE).
+
+1. **Слой 1 — default ACL:** `ALTER DEFAULT PRIVILEGES IN SCHEMA public
+   REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated`. Работает (ФАКТ):
+   браузерные роли больше не достаются новым функциям.
+2. **Слой 2 — event trigger** `guard_public_function_execute` на
+   `ddl_command_end`: явный `REVOKE EXECUTE … FROM PUBLIC` (его
+   default ACL не снимает — проверено), `GRANT … TO service_role`,
+   явный `search_path` если автор не задал.
+3. **Слой 3 — контрольный `DO`-блок (a)–(e):** миграция откатывается
+   целиком, если гард не сработал или записал сбой в `onitask_private.guard_audit`.
+
+**Ключевые новые факты (ФАКТ, боевая БД, откатываемые транзакции):**
+- `command_tag` **не различает** CREATE и CREATE OR REPLACE (для обоих
+  `'CREATE FUNCTION'`); `d.command` — тип `pg_ddl_command`, не приводится
+  к тексту ⇒ гард не опирается на tag.
+- PostgreSQL **сохраняет ACL** при `CREATE OR REPLACE FUNCTION` ⇒ отзыв прав
+  у anon/authenticated в гарде был ложной поломкой, а не защитой.
+- `ALTER DEFAULT PRIVILEGES … REVOKE … FROM PUBLIC` **не работает**; для
+  anon/authenticated — работает.
+
+**Ревью бэкендер-агента:** `docs/audit/migration-180-review.md`
+(коммит `2d1d257`) — вердикт FAIL: 2 BLOCKER (паттерн `'=X/'` матчит и
+владельческую запись `postgres=X/postgres` ⇒ миграция всегда падала на своём
+контрольном блоке) + 2 MAJOR (fail-open через NOTICE; CREATE OR REPLACE
+снимал EXECUTE у authenticated ⇒ тихая поломка `task_full_id` и триггеров).
+Все 4 исправлены (коммит `f1a675d`), + 3 находки сверх ревью: `aclexplode`
+принимает `aclitem[]`, а не `text`; разбор `object_identity` через
+`to_regprocedure` ненадёжен (аргументы с DEFAULT) ⇒ OID берётся из
+`d.objid`, сигнатура — `pg_get_function_identity_arguments()`; и снят
+`REVOKE ALL ON SCHEMA onitask_private FROM authenticated` — он сломал бы
+38 RLS-политик (у authenticated есть USAGE на схему, ФАКТ).
+
+**Проверка (ФАКТ, откатываемые транзакции на боевой БД):** миграция проходит
+целиком; новая функция → acl `{postgres, service_role}`, anon=false,
+pub=false, search_path=`public, extensions, pg_temp`; аргумент `DEFAULT`
+разбирается; явный `search_path` автора не перетирается; `CREATE OR REPLACE`
+**сохраняет** явный `GRANT … TO authenticated`; чужие схемы не тронуты;
+функции гарда недоступны извне; `guard_audit` пуст; идемпотентность (двойной
+прогон) подтверждена. После откатов следов нет: evt=0, probe=0, audit_tbl=0,
+other_schema=0; baseline без изменений (public_exec=0, anon_reach=0,
+mutable_sp=0, svc=112, 6 event trigger'ов, `schema_migrations` max=`20261219180000`);
+счётчики строк прежние (tasks 274, workspaces 5, task_comments 140,
+agent_runs 17).
+
+**Статус:** миграция в репозитории (коммит `f1a675d`), повторное ревью
+бэкендер-агентом запущено. **К боевой БД не применена** — это отдельное
+решение владельца (после инцидента с 179 выкатка подтверждается отдельно).
+
 ## Миграция 179 применена к Production БД (2026-12-19) ✅
 
 **Миграция:** `supabase/migrations/179_security_public_function_execute.sql` —
