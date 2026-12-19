@@ -1,3 +1,33 @@
+## workspace_telegram_chats: два независимых блокера, ждём выбора варианта (2026-12-19)
+
+**ФАКТ (БД).** `public.workspace_telegram_chats` — 0 строк, `n_tup_ins = 0` с 2026-07-06.
+Колонка называется **`chat_id` bigint**; `telegram_chat_id` в таблице **нет**. RLS включён (4 политики:
+SELECT для участников, INSERT/UPDATE/DELETE — только `is_workspace_admin`). Триггеров нет.
+`workspaces.telegram_chat_id` в БД тоже нет (клиентский тип Workspace содержит фантомные поля).
+
+**ФАКТ (код).**
+- **D1 (баг):** `lib/domain/agent/sendMessageToChat.ts:88` читает `.eq('telegram_chat_id', ...)` — такой
+  колонки нет ⇒ PostgREST отдаёт ошибку, но `error` **не проверяется** ⇒ вызывающий видит
+  `forbidden` вместо диагноза. Тестов на `send_message_to_chat` нет вообще.
+- **D2 (фича не реализована):** писателя нет нигде — `git log --all -p -S` показывает, что единственный
+  `insert` во всей истории относится к `telegram_message_queue`. Привязку чата создать нечем,
+  хотя требование зафиксировано в `docs/onitask_mcp_contract_.md:707`.
+- Читатели (корректные): `src/lib/bot/workspaceResolver.ts:135`, `src/lib/bot/taskHandler.ts:291`,
+  `supabase/functions/bot-notify/index.ts:858`.
+
+**ВЫВОД.** Цепочка: агент → `send_message_to_chat` → forbidden → очередь `telegram_message_queue`
+не пополняется (`n_tup_ins = 0`, `idx_scan 143 957` — консьюмер опрашивает пустую очередь) ⇒ бот-уведомления
+в чат от агента невозможны; broadcast в группы некуда. **Персональные уведомления работают**
+(trigger → `enrichment_queue type='bot_notify'` → `workers.source_id` → `profiles.telegram_id` → личный чат) —
+они от реестра не зависят.
+
+**Варианты (ждут решения владельца):** A — привязка админом через бота (рекомендую; миграция не нужна,
+таблица и RLS готовы); B — авто-привязка при первом сообщении в группе (размывает INV-10);
+C — признать фичу нереализованной и вычистить (инструмент, читатели, таблица, договор);
+D — починить только D1, реестр не трогать.
+
+**Отчёт:** `docs/audit/workspace-telegram-chats-2026-12-19.md`.
+
 ## Решения владельца по миграции 181 выполнены (2026-12-19) ✅
 
 **Сверка журнала (санкционирована владельцем, выполнена).** В `supabase_migrations.schema_migrations`
