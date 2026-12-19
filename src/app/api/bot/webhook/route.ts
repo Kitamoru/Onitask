@@ -47,6 +47,10 @@ import {
   getPendingMode,
 } from '../../../../../src/lib/bot/pendingMode';
 import {
+  handleChatLinkCommand,
+  handleChatLinkCallback,
+} from '../../../../../src/lib/bot/chatHandler';
+import {
   extractFileFromMessage,
   isAllowedBotFile,
   downloadTelegramFileBytes,
@@ -89,6 +93,7 @@ const HELP_TEXT =
   '/summary — сводка на сегодня: события и задачи с дедлайном\n' +
   '/call TASK-123 — показать задачу\n' +
   '/backlog — задачи без исполнителя\n' +
+  '/chat — привязать чат к доске (в группе, для администратора)\n' +
   '/help — справка';
 
 let cachedBotUsername: string | null = null;
@@ -400,6 +405,28 @@ async function dispatchUpdate(update: any): Promise<void> {
       await sendMessage(BOT_TOKEN, {
         chat_id: chatId,
         text: '⚠️ Не удалось собрать сводку. Попробуйте позже.',
+      }).catch(() => {});
+    }
+    return;
+  }
+
+  // ── /chat — привязка группового чата к доске (owner/admin) ──
+  // Команда не требует резолва workspace: наоборот, она и создаёт привязку
+  // «чат → доска». Права проверяет сам обработчик (getUserAdminWorkspaces).
+  if (parsedCommand && parsedCommand[0] === 'chat') {
+    try {
+      await handleChatLinkCommand({
+        token: BOT_TOKEN,
+        chatId,
+        chatType,
+        userId: effectiveUserId,
+        chatTitle: chat.title ?? null,
+      });
+    } catch (err) {
+      console.error('[Bot Webhook] ERROR /chat:', err);
+      await sendMessage(BOT_TOKEN, {
+        chat_id: chatId,
+        text: '⚠️ Не удалось привязать чат. Попробуйте позже.',
       }).catch(() => {});
     }
     return;
@@ -1278,6 +1305,30 @@ async function handleCallbackQuery(callbackQuery: any): Promise<void> {
 
   if (!chatId || !data) {
     await answer({ text: 'Неизвестная ошибка', show_alert: true });
+    return;
+  }
+
+  // Привязка чата к доске (/chat): chat_link:<workspace_uuid>:<chat_id>
+  // Обработчик сам отвечает на нажатие (answerCallbackQuery) и редактирует
+  // сообщение. Права проверяются внутри — кнопку в группе может нажать кто угодно.
+  if (data.startsWith('chat_link:')) {
+    await handleChatLinkCallback({
+      token,
+      callbackQuery: {
+        id: callbackQuery.id,
+        data: callbackQuery.data,
+        from: callbackQuery.from,
+        message: callbackQuery.message
+          ? {
+              message_id: callbackQuery.message.message_id,
+              chat: {
+                id: callbackQuery.message.chat.id,
+                title: callbackQuery.message.chat.title,
+              },
+            }
+          : undefined,
+      },
+    });
     return;
   }
 

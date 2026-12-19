@@ -15,6 +15,10 @@ import {
   ExternalLinksCard,
   type ExternalLink,
 } from "@/components/desk-create/ExternalLinksCard";
+import {
+  TelegramChatsCard,
+  type LinkedTelegramChat,
+} from "@/components/desk-create/TelegramChatsCard";
 import { TrafficLightCard } from "@/components/desk-create/TrafficLightCard";
 import { ColleagueSelectSheet, type ColleagueItem } from "@/components/desk-create/ColleagueSelectSheet";
 
@@ -36,6 +40,8 @@ export interface BoardViewEditInitialData {
   documentsEnabled: boolean;
   linksEnabled: boolean;
   links: ExternalLink[];
+  /** Привязанные Telegram-чаты доски (workspace_telegram_chats). */
+  telegramChats?: LinkedTelegramChat[];
   trafficLightEnabled: boolean;
   warningDays: number;
   urgentDays: number;
@@ -122,6 +128,10 @@ export function BoardViewEdit({
   const [docs, setDocs] = useState<ServerDocument[]>(serverDocuments ?? []);
   const [linksEnabled, setLinksEnabled] = useState(initialData.linksEnabled);
   const [links, setLinks] = useState<ExternalLink[]>(initialData.links);
+  const [telegramChats, setTelegramChats] = useState<LinkedTelegramChat[]>(
+    initialData.telegramChats ?? []
+  );
+  const [unlinkingChatId, setUnlinkingChatId] = useState<number | null>(null);
   const [trafficLightEnabled, setTrafficLightEnabled] = useState(initialData.trafficLightEnabled);
   const [warningDays, setWarningDays] = useState(initialData.warningDays);
   const [urgentDays, setUrgentDays] = useState(initialData.urgentDays);
@@ -274,6 +284,36 @@ export function BoardViewEdit({
       alert('Произошла ошибка при удалении документа');
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  /**
+   * Unlink a Telegram chat from the board (the X in the «Linked chats» block).
+   * The list is updated only after the server confirms the deletion.
+   */
+  const handleUnlinkChat = async (chatId: number) => {
+    setUnlinkingChatId(chatId);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/telegram-chats/${chatId}`, {
+        method: 'DELETE',
+        headers: {
+          'x-telegram-init-data': getTelegramInitData(),
+        },
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({ error: res.statusText }));
+        console.error('Telegram chat unlink failed:', errData);
+        alert(`Failed to unlink chat: ${errData.error || res.statusText}`);
+        return;
+      }
+
+      setTelegramChats((prev) => prev.filter((c) => c.chat_id !== chatId));
+    } catch (err) {
+      console.error('Telegram chat unlink error:', err);
+      alert('Failed to unlink chat');
+    } finally {
+      setUnlinkingChatId(null);
     }
   };
 
@@ -482,6 +522,12 @@ export function BoardViewEdit({
               links={links}
               onLinksChange={setLinks}
               disabled={isView}
+              readOnly={isView}
+            />
+            <TelegramChatsCard
+              chats={telegramChats}
+              onUnlink={handleUnlinkChat}
+              unlinkingChatId={unlinkingChatId}
               readOnly={isView}
             />
           </div>

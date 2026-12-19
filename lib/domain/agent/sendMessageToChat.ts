@@ -83,13 +83,25 @@ export async function sendMessageToChat(
     );
   }
 
-  // chat_id must belong to this workspace (tenant isolation, A-7)
-  const { data: chat } = await supabase
+  // chat_id must belong to this workspace (tenant isolation, A-7).
+  //
+  // Колонка в public.workspace_telegram_chats называется `chat_id` (bigint);
+  // `telegram_chat_id` есть только в telegram_message_queue. Раньше здесь
+  // стояло `.eq('telegram_chat_id', ...)`, а `error` не проверялся — PostgREST
+  // отдавал ошибку «column does not exist», но вызывающий видел только
+  // `forbidden` и не мог отличить «чат не привязан» от «сломан запрос».
+  const { data: chat, error: chatError } = await supabase
     .from('workspace_telegram_chats')
     .select('id')
     .eq('workspace_id', workspaceId)
-    .eq('telegram_chat_id', String(params.chat_id))
+    .eq('chat_id', params.chat_id)
+    .eq('is_active', true)
     .maybeSingle();
+
+  if (chatError) {
+    console.error('Telegram chat binding lookup failed:', chatError);
+    throw internalError('Failed to verify chat binding.');
+  }
 
   if (!chat) {
     throw forbidden('chat_id does not belong to this workspace.');

@@ -232,7 +232,7 @@ export async function answerCallbackQuery(
 // Bot Commands Registration (§6.2d)
 // ============================================================================
 type PrimaryBotCommand = {
-  command: 'task' | 'call' | 'backlog' | 'event' | 'summary' | 'help';
+  command: 'task' | 'call' | 'backlog' | 'event' | 'summary' | 'help' | 'chat';
   description: string;
 };
 
@@ -245,6 +245,14 @@ const PRIMARY_BOT_COMMANDS: readonly PrimaryBotCommand[] = [
   { command: 'backlog', description: 'Задачи без исполнителя' },
   { command: 'call', description: 'Показать задачу' },
   { command: 'help', description: 'Справка' },
+] as const;
+
+// Команда /chat (привязка группового чата к доске) есть в меню Telegram, но
+// не в постоянной reply-клавиатуре: та раскладывается по два на ряд и
+// рассчитана на шесть команд — лишняя кнопка сломала бы её разметку.
+const BOT_MENU_COMMANDS: readonly PrimaryBotCommand[] = [
+  ...PRIMARY_BOT_COMMANDS,
+  { command: 'chat', description: 'Привязать чат к доске' },
 ] as const;
 
 /**
@@ -270,7 +278,7 @@ export function buildCommandReplyKeyboard(): ReplyKeyboardMarkup {
  */
 export async function setBotCommands(token: string): Promise<void> {
   await botApiRequest(token, 'setMyCommands', {
-    commands: PRIMARY_BOT_COMMANDS,
+    commands: BOT_MENU_COMMANDS,
   });
 }
 export async function deleteBotCommands(token: string): Promise<void> {

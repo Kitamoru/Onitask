@@ -9,6 +9,7 @@
  * Response:
  *   workspace_settings: workspace_settings row (jsonb fields included)
  *   workspace_links: external links rows for this workspace
+ *   telegram_chats: linked Telegram chats (workspace_telegram_chats)
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -76,11 +77,26 @@ export async function POST(
       return NextResponse.json({ error: 'database_error' }, { status: 500 });
     }
 
+    // 3. Get linked Telegram chats (workspace_telegram_chats).
+    // Читается service-клиентом (RLS обходится), но доступ к настройкам уже
+    // проверен выше по строке workers.
+    const { data: chatsData, error: chatsError } = await supabase
+      .from('workspace_telegram_chats')
+      .select('chat_id, title, is_active, linked_at')
+      .eq('workspace_id', workspaceId)
+      .order('linked_at', { ascending: true });
+
+    if (chatsError) {
+      console.error('workspace-settings: telegram chats query error', chatsError);
+      return NextResponse.json({ error: 'database_error' }, { status: 500 });
+    }
+
     return NextResponse.json({
       success: true,
       data: {
         workspace_settings: settingsData,
         workspace_links: linksData ?? [],
+        telegram_chats: chatsData ?? [],
       },
     });
   } catch (err) {

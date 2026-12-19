@@ -6,6 +6,7 @@ import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { BoardViewEdit } from '@/components/board';
 import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
 import type { ExternalLink } from '@/components/desk-create/ExternalLinksCard';
+import type { LinkedTelegramChat } from '@/components/desk-create/TelegramChatsCard';
 import type { ServerDocument } from '@/components/desk-create/DocumentsCard';
 import type { ColleagueItem } from '@/components/desk-create/ColleagueSelectSheet';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
@@ -65,6 +66,7 @@ export default function BoardDetailPage() {
       documentsEnabled: boolean;
       linksEnabled: boolean;
       links: ExternalLink[];
+      telegramChats?: LinkedTelegramChat[];
       trafficLightEnabled: boolean;
       warningDays: number;
       urgentDays: number;
@@ -124,6 +126,7 @@ export default function BoardDetailPage() {
 
         let settingsData: any = null;
         let linksData: any[] = [];
+        let chatsData: any[] = [];
         let serverDocuments: ServerDocument[] = [];
 
         if (settingsRes.ok) {
@@ -131,6 +134,7 @@ export default function BoardDetailPage() {
           if (settingsJson.success) {
             settingsData = settingsJson.data?.workspace_settings;
             linksData = settingsJson.data?.workspace_links ?? [];
+            chatsData = settingsJson.data?.telegram_chats ?? [];
           }
         }
 
@@ -217,6 +221,12 @@ export default function BoardDetailPage() {
             links: linksData.map((link: any) => ({
               label: link.name || link.label || '',
               url: link.url || '',
+            })),
+            telegramChats: chatsData.map((chat: any) => ({
+              chat_id: Number(chat.chat_id),
+              title: chat.title ?? null,
+              is_active: chat.is_active ?? true,
+              linked_at: chat.linked_at ?? '',
             })),
             trafficLightEnabled: hasSignals,
             warningDays: amberSignal?.value ?? 3,
