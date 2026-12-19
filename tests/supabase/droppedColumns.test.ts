@@ -28,7 +28,7 @@ import * as ts from 'typescript';
  *
  *   Файл также НЕ проверяет, что столбец удалён: он не может — в тестовой
  *   среде БД нет. Для этого есть контрольный блок в самой миграции
- *      (шаг 3: столбец отсутствует + живые строки на месте).
+ *      (шаг 3: столбец отсутствует, таблица на месте и читается).
  *
  * Проверка осмысленна только потому, что удаление состоялось: если миграция
  * 181 не применена, тест всё равно зелёный (в коде обращений нет).
@@ -105,7 +105,26 @@ describe('Миграция 181 присутствует и удаляет име
   it('содержит DROP COLUMN для task_enrichments.requested_at', () => {
     // ⚠️ Текстовая проверка (AGENTS.md §5): подтверждает наличие намерения в
     // файле миграции, но НЕ доказывает, что миграция выполнена в БД.
-    expect(migration).toMatch(/ALTER TABLE public\.task_enrichments DROP COLUMN IF EXISTS requested_at;/);
+    //
+    // DROP выполняется динамически (EXECUTE 'ALTER TABLE ...'), а не статичным
+    // оператором: таблицы может не быть вовсе, и статичный ALTER упал бы с
+    // 42P01 вместо no-op. Поэтому регулярка ищет саму конструкцию DROP COLUMN
+    // в любой форме, а не точное написание статичного оператора.
+    expect(migration).toMatch(/DROP COLUMN IF EXISTS requested_at/);
+    expect(migration).toMatch(/ALTER TABLE public\.task_enrichments DROP COLUMN IF EXISTS requested_at/);
+  });
+
+  it('оборачивает шаги в транзакцию (BEGIN/COMMIT) и перечитывает схему PostgREST', () => {
+    // ⚠️ Текстовая проверка (AGENTS.md §5) — см. комментарий выше.
+    //
+    // Зачем: без BEGIN внутри файла раннер, выполняющий файл не в одной
+    // транзакции (psql -f без --single-transaction), выполнил бы DROP и только
+    // потом упал бы на fail-closed проверке — то есть удалил бы столбец до
+    // того, как ошибка откатила бы изменения. NOTIFY pgrst нужен, чтобы
+    // PostgREST перечитал схему: в его кэше ещё есть удалённый столбец.
+    expect(migration).toMatch(/^BEGIN;/m);
+    expect(migration).toMatch(/^COMMIT;/m);
+    expect(migration).toMatch(/NOTIFY pgrst, 'reload schema'/);
   });
 
   it('имеет fail-closed проверку: непустой столбец отменяет удаление', () => {
