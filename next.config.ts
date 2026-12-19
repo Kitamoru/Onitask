@@ -14,10 +14,13 @@ const nextConfig: NextConfig = {
   // «Failed to fetch dynamically imported module» → чёрный экран).
   // Статика /_next/static остаёся с immutable-кэшем — её содержимое
   // адресуется хэшем в имени файла.
+  // Прочие файлы с расширением (/icons/*.svg, /flowboard-assets/*.svg) тоже
+  // исключены из no-store: им no-store не нужен, а без исключения они
+  // перестали бы кэшироваться.
   async headers() {
     return [
       {
-        source: '/((?!api|_next/static|_next/image).*)',
+        source: '/((?!api|_next/static|_next/image|.*\\..*).*)',
         headers: [{ key: 'Cache-Control', value: 'no-store, must-revalidate' }],
       },
     ];

@@ -1,7 +1,7 @@
 // Правила перезагрузки и восстановления после деплоя.
 //
-// Тесты ВЫПОЛНЯЮТ код (чистые функции из src/lib/reloadPolicy.ts, реальный
-// requestReload из src/lib/hardReload.ts и inline-скрипт из
+// Тесты ВЫПОЛНЯЮТ код (чистые функции из src/lib/reloadPolicy.ts, реальные
+// requestReload/hardReload из src/lib/hardReload.ts и inline-скрипт из
 // src/lib/reloadBootstrap.ts, запущенный в песочнице), а не ищут текст в
 // исходнике (AGENTS.md §5).
 //
@@ -10,78 +10,66 @@
 // чёрный экран). Логика перезагрузки, жившая в компоненте приложения, сама
 // лежала в удалённом чанке — перезагрузиться было нечем. Теперь восстановление
 // живёт в inline-скрипте внутри HTML и срабатывает до загрузки чанков.
-import { describe, expect, it, afterEach } from 'vitest';
+//
+// Отдельно проверяется регрессия, найденная ревью 2026-12-19: при
+// недоступном sessionStorage бюджет петли исчезал целиком, и страница
+// перезагружалась бесконечно. Теперь счётчик попыток едет ещё и в URL,
+// поэтому ограничение работает вообще без хранилища.
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
+  BUILD_PARAM,
   FRESH_PARAM,
   RELOAD_AT_KEY,
   RELOAD_COUNT_KEY,
   RELOAD_FOR_BUILD_KEY,
   RELOAD_MAX_ATTEMPTS,
-  RELOAD_MIN_GAP_MS,
+  RELOAD_STATE_KEY,
   buildFreshUrl,
-  isChunkLoadError,
-  markReloadAttempt,
-  readReloadState,
-  shouldReloadWithinWindow,
+  decideReload,
+  formatFreshCounter,
+  mergeCounters,
+  parseFreshCounter,
+  readStoredCounter,
+  stripReloadParams,
+  writeStoredCounter,
 } from '@/lib/reloadPolicy';
 import { buildReloadBootstrapScript } from '@/lib/reloadBootstrap';
 
-describe('buildFreshUrl — обход кэша документа', () => {
-  it('добавляет параметр-антикэш', () => {
-    const url = new URL(buildFreshUrl('https://onitask.vercel.app/flowboard', 1755612345678));
+const EMBEDDED = 'aaa111';
 
-    expect(url.searchParams.get(FRESH_PARAM)).toBe('1755612345678');
+describe('счётчик попыток: URL + хранилище', () => {
+  it('разбирает значение параметра-«антикэша»', () => {
+    expect(parseFreshCounter('1755612345678.2')).toEqual({
+      at: 1755612345678,
+      attempts: 2,
+    });
   });
 
-  it('перезаписывает прежний параметр — второй вызов даёт новый ключ кэша', () => {
-    const first = buildFreshUrl('https://onitask.vercel.app/', 1000);
-    const second = buildFreshUrl(first, 2000);
-
-    expect(second).not.toBe(first);
-    expect(new URL(second).searchParams.get(FRESH_PARAM)).toBe('2000');
+  it('формат прежней версии (без номера попытки) считается одной попыткой', () => {
+    expect(parseFreshCounter('1755612345678')).toEqual({
+      at: 1755612345678,
+      attempts: 1,
+    });
   });
 
-  it('не теряет остальные параметры и якорь', () => {
-    const url = new URL(
-      buildFreshUrl('https://onitask.vercel.app/flowboard?view=stream#top', 1000),
-    );
-
-    expect(url.pathname).toBe('/flowboard');
-    expect(url.searchParams.get('view')).toBe('stream');
-    expect(url.hash).toBe('#top');
-  });
-});
-
-describe('счётчик перезагрузок — общий бюджет попыток', () => {
-  function fakeStorage(initial: Record<string, string> = {}) {
-    const map = new Map(Object.entries(initial));
-    return {
-      getItem: (k: string) => map.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        map.set(k, v);
-      },
-      map,
-    };
-  }
-
-  it('пустое хранилище — перезагрузок ещё не было', () => {
-    const state = readReloadState(fakeStorage());
-
-    expect(state.lastReloadAt).toBe(0);
-    expect(state.attempts).toBe(0);
+  it('мусор в параметре не ломает разбор', () => {
+    expect(parseFreshCounter('не-число')).toBeNull();
+    expect(parseFreshCounter(null)).toBeNull();
+    expect(parseFreshCounter(undefined)).toBeNull();
   });
 
-  it('попытка помечается и увеличивает счётчик', () => {
-    const storage = fakeStorage();
-
-    markReloadAttempt(storage, 5000);
-
-    const state = readReloadState(storage);
-    expect(state.lastReloadAt).toBe(5000);
-    expect(state.attempts).toBe(1);
+  it('собирает значение параметра обратно', () => {
+    expect(formatFreshCounter(123, 2)).toBe('123.2');
   });
 
-  it('недоступное хранилище не ломает правила', () => {
+  it('объединение берёт максимум (иначе счётчик занижается и петля возвращается)', () => {
+    expect(mergeCounters({ attempts: 3, lastAt: 10 }, { attempts: 1, lastAt: 99 })).toEqual({
+      attempts: 3,
+      lastAt: 99,
+    });
+  });
+
+  it('недоступное хранилище даёт нулевой счётчик и не бросает', () => {
     const broken = {
       getItem() {
         throw new Error('denied');
@@ -91,89 +79,183 @@ describe('счётчик перезагрузок — общий бюджет п
       },
     };
 
-    expect(readReloadState(broken)).toEqual({ lastReloadAt: 0, attempts: 0 });
-    expect(() => markReloadAttempt(broken, 1000)).not.toThrow();
-  });
-
-  it('в пределах минимального интервала — не перезагружаем', () => {
-    expect(
-      shouldReloadWithinWindow({
-        lastReloadAt: 10_000,
-        attempts: 1,
-        now: 10_000 + RELOAD_MIN_GAP_MS - 1,
-      }),
-    ).toBe(false);
-  });
-
-  it('после интервала — перезагружаем', () => {
-    expect(
-      shouldReloadWithinWindow({
-        lastReloadAt: 10_000,
-        attempts: 1,
-        now: 10_000 + RELOAD_MIN_GAP_MS,
-      }),
-    ).toBe(true);
-  });
-
-  it('лимит попыток исчерпан — не перезагружаем (иначе петля)', () => {
-    expect(
-      shouldReloadWithinWindow({
-        lastReloadAt: 10_000,
-        attempts: RELOAD_MAX_ATTEMPTS,
-        now: 10_000 + 60_000,
-      }),
-    ).toBe(false);
+    expect(readStoredCounter(broken)).toEqual({ attempts: 0, lastAt: 0 });
+    expect(writeStoredCounter(broken, { attempts: 1, lastAt: 2 })).toBe(false);
   });
 });
 
-describe('isChunkLoadError — распознавание устаревших чанков', () => {
-  it('узнаёт ошибки загрузки чанка', () => {
-    expect(isChunkLoadError({ name: 'ChunkLoadError', message: 'Loading chunk 123 failed.' })).toBe(true);
+describe('decideReload — единое решение «перезагружать ли»', () => {
+  const counter = { attempts: 0, lastAt: 0 };
+
+  it('свежая сессия — перезагружать можно', () => {
+    expect(decideReload({ counter })).toEqual({ allow: true, reason: 'ok', attempts: 0 });
+  });
+
+  it('в этом документе уже перезагружались — второй раз нельзя', () => {
+    expect(decideReload({ counter, initiatedInDocument: true }).reason).toBe('already-initiated');
+  });
+
+  it('бюджет исчерпан — показываем экран ошибки', () => {
+    const decision = decideReload({ counter: { attempts: RELOAD_MAX_ATTEMPTS, lastAt: 0 } });
+
+    expect(decision.allow).toBe(false);
+    expect(decision.reason).toBe('max-attempts');
+  });
+
+  it('последняя доступная попытка — ещё разрешена', () => {
     expect(
-      isChunkLoadError({ name: 'Error', message: 'Failed to fetch dynamically imported module: /_next/x.js' }),
+      decideReload({ counter: { attempts: RELOAD_MAX_ATTEMPTS - 1, lastAt: 0 } }).allow,
     ).toBe(true);
   });
 
-  it('обычную ошибку не считает загрузкой чанка', () => {
+  it('гард по сборке: уже перезагружались ради этой сборки, а клиент не на ней', () => {
+    const decision = decideReload({
+      counter,
+      reloadedForBuild: 'bbb222',
+      serverBuild: 'bbb222',
+      embeddedBuild: 'aaa111',
+    });
+
+    expect(decision.allow).toBe(false);
+    expect(decision.reason).toBe('same-build');
+  });
+
+  it('гард не мешает, когда клиент уже на нужной сборке (восстановление состоялось)', () => {
     expect(
-      isChunkLoadError({ name: 'TypeError', message: "Cannot read properties of undefined (reading 'next_cursor')" }),
-    ).toBe(false);
+      decideReload({
+        counter,
+        reloadedForBuild: 'bbb222',
+        serverBuild: 'bbb222',
+        embeddedBuild: 'bbb222',
+      }).allow,
+    ).toBe(true);
+  });
+
+  it('новая серверная сборка — гард от прошлой не мешает', () => {
+    expect(
+      decideReload({
+        counter,
+        reloadedForBuild: 'bbb222',
+        serverBuild: 'ccc333',
+        embeddedBuild: 'aaa111',
+      }).allow,
+    ).toBe(true);
   });
 });
+
+describe('buildFreshUrl — обход кэша документа', () => {
+  it('кладёт метку времени и номер попытки', () => {
+    const url = new URL(buildFreshUrl('https://onitask.vercel.app/flowboard', 1755612345678, 2));
+
+    expect(url.searchParams.get(FRESH_PARAM)).toBe('1755612345678.2');
+  });
+
+  it('перезаписывает прежний параметр — второй вызов даёт новый ключ кэша', () => {
+    const first = buildFreshUrl('https://onitask.vercel.app/', 1000, 1);
+    const second = buildFreshUrl(first, 2000, 2);
+
+    expect(second).not.toBe(first);
+    expect(new URL(second).searchParams.get(FRESH_PARAM)).toBe('2000.2');
+  });
+
+  it('носит гард по сборке и убирает его, когда сборки нет', () => {
+    const withBuild = new URL(buildFreshUrl('https://onitask.vercel.app/', 1000, 1, 'bbb222'));
+    const without = new URL(buildFreshUrl('https://onitask.vercel.app/?_rb=bbb222', 1000, 1, null));
+
+    expect(withBuild.searchParams.get(BUILD_PARAM)).toBe('bbb222');
+    expect(without.searchParams.has(BUILD_PARAM)).toBe(false);
+  });
+
+  it('не теряет остальные параметры и якорь', () => {
+    const url = new URL(
+      buildFreshUrl('https://onitask.vercel.app/flowboard?view=stream#top', 1000, 1),
+    );
+
+    expect(url.pathname).toBe('/flowboard');
+    expect(url.searchParams.get('view')).toBe('stream');
+    expect(url.hash).toBe('#top');
+  });
+
+  it('чистка служебных параметров не трогает остальные', () => {
+    const url = new URL(stripReloadParams('https://onitask.vercel.app/?view=stream&_r=1.1&_rb=abc'));
+
+    expect(url.searchParams.get('view')).toBe('stream');
+    expect(url.searchParams.has(FRESH_PARAM)).toBe(false);
+    expect(url.searchParams.has(BUILD_PARAM)).toBe(false);
+  });
+});
+
+interface SandboxOptions {
+  buildSha?: string;
+  serverBuild?: string | null;
+  storage?: Record<string, string>;
+  storageBroken?: boolean;
+  href?: string;
+  navigateFails?: boolean;
+  initiated?: boolean;
+  knownServerBuild?: string | null;
+}
+
+interface Sandbox {
+  store: Map<string, string>;
+  calls: { replaced: string[]; assigned: string[]; reloaded: number };
+  loadDocument(): void;
+  fire(type: string, event: unknown): void;
+  fireResetTimer(): void;
+  fireBuildCheck(): void;
+  href(): string;
+  navigations(): number;
+}
 
 /**
  * Песочница для inline-скрипта: подменяет window/document/fetch и выполняет
- * скрипт как есть. Так проверяется поведение РЕАЛЬНОГО кода, который уедет
- * в HTML, а не его текст.
+ * скрипт как есть. loadDocument() имитирует следующий документ: адрес и
+ * хранилище переживают перезагрузку, состояние окна — нет.
  */
-function runBootstrap(opts: {
-  buildSha: string;
-  serverBuild: string;
-  storage?: Record<string, string>;
-}) {
+function createSandbox(opts: SandboxOptions = {}): Sandbox {
   const store = new Map(Object.entries(opts.storage ?? {}));
-  const calls: { replaced: string[]; reloaded: string[] } = { replaced: [], reloaded: [] };
+  const calls = { replaced: [] as string[], assigned: [] as string[], reloaded: 0 };
+  let currentHref = opts.href ?? 'https://onitask.vercel.app/flowboard';
   const listeners: Record<string, ((e: unknown) => void)[]> = {};
+  const timeouts: (() => void)[] = [];
+  const intervals: (() => void)[] = [];
+
+  const location: Record<string, unknown> = {
+    replace: (url: string) => {
+      if (opts.navigateFails) throw new Error('blocked');
+      calls.replaced.push(url);
+      currentHref = url;
+    },
+    reload: () => {
+      if (opts.navigateFails) throw new Error('blocked');
+      calls.reloaded += 1;
+    },
+  };
+  Object.defineProperty(location, 'href', {
+    get: () => currentHref,
+    set: (value: string) => {
+      if (opts.navigateFails) throw new Error('blocked');
+      calls.assigned.push(value);
+      currentHref = value;
+    },
+  });
 
   const win: Record<string, unknown> = {
     sessionStorage: {
-      getItem: (k: string) => store.get(k) ?? null,
+      getItem: (k: string) => {
+        if (opts.storageBroken) throw new Error('denied');
+        return store.get(k) ?? null;
+      },
       setItem: (k: string, v: string) => {
+        if (opts.storageBroken) throw new Error('denied');
         store.set(k, v);
       },
     },
-    location: {
-      href: 'https://onitask.vercel.app/flowboard',
-      search: '',
-      replace: (url: string) => {
-        calls.replaced.push(url);
-      },
-      reload: () => {
-        calls.reloaded.push('reload');
-      },
-    },
+    location,
     history: {
-      replaceState: () => {},
+      replaceState: (_a: unknown, _b: unknown, url: string) => {
+        currentHref = url;
+      },
     },
     addEventListener: (type: string, fn: (e: unknown) => void) => {
       (listeners[type] ??= []).push(fn);
@@ -187,214 +269,503 @@ function runBootstrap(opts: {
 
   const fetchMock = async () => ({
     ok: true,
-    json: async () => ({ build: opts.serverBuild }),
+    json: async () => ({ build: opts.serverBuild ?? null }),
   });
 
-  const script = buildReloadBootstrapScript(opts.buildSha);
-  // eslint-disable-next-line no-new-func
-  const fn = new Function('window', 'document', 'fetch', 'setInterval', 'URL', script);
-  fn(win, doc, fetchMock, () => 0, URL);
+  function loadDocument(): void {
+    win[RELOAD_STATE_KEY] = {
+      initiated: opts.initiated ?? false,
+      serverBuild: opts.knownServerBuild ?? null,
+    };
+    const script = buildReloadBootstrapScript(opts.buildSha ?? EMBEDDED);
+    // eslint-disable-next-line no-new-func
+    const fn = new Function('window', 'document', 'fetch', 'setInterval', 'setTimeout', 'URL', script);
+    fn(win, doc, fetchMock, (cb: () => void) => intervals.push(cb), (cb: () => void) => timeouts.push(cb), URL);
+  }
 
-  const fire = (type: string, event: unknown) => {
-    for (const l of listeners[type] ?? []) l(event);
+  function fire(type: string, event: unknown): void {
+    for (const listener of listeners[type] ?? []) listener(event);
+  }
+
+  return {
+    store,
+    calls,
+    loadDocument,
+    fire,
+    fireResetTimer: () => {
+      for (const cb of timeouts) cb();
+    },
+    fireBuildCheck: () => {
+      for (const cb of intervals) cb();
+    },
+    href: () => currentHref,
+    navigations: () => calls.replaced.length + calls.assigned.length + calls.reloaded,
   };
+}
 
-  return { calls, store, fire };
+/** Ошибка загрузки чанка в терминах DOM-события. */
+function chunkScriptError() {
+  return { target: { src: 'https://onitask.vercel.app/_next/static/chunks/app/page-123.js' } };
 }
 
 describe('inline-скрипт восстановления (реально исполняется)', () => {
   it('при разошедшейся сборке перезагружает страницу с обходом кэша', async () => {
-    const { calls } = runBootstrap({ buildSha: 'aaa111', serverBuild: 'bbb222' });
-    await new Promise((r) => setTimeout(r, 10));
+    const sandbox = createSandbox({ serverBuild: 'bbb222' });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
 
-    expect(calls.replaced.length).toBe(1);
-    const url = new URL(calls.replaced[0]);
-    expect(url.searchParams.get(FRESH_PARAM)).toBeTruthy();
+    expect(sandbox.calls.replaced.length).toBe(1);
+    const url = new URL(sandbox.calls.replaced[0]);
     expect(url.pathname).toBe('/flowboard');
+    expect(url.searchParams.get(FRESH_PARAM)).toContain('.');
+    expect(url.searchParams.get(BUILD_PARAM)).toBe('bbb222');
   });
 
   it('при совпавшей сборке не перезагружает', async () => {
-    const { calls } = runBootstrap({ buildSha: 'aaa111', serverBuild: 'aaa111' });
-    await new Promise((r) => setTimeout(r, 10));
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
 
-    expect(calls.replaced.length).toBe(0);
+    expect(sandbox.navigations()).toBe(0);
   });
 
   it('ошибка загрузки чанка (событие error на script) вызывает перезагрузку', () => {
-    const { calls, fire } = runBootstrap({ buildSha: 'aaa111', serverBuild: 'aaa111' });
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
 
-    fire('error', { target: { src: 'https://onitask.vercel.app/_next/static/chunks/app/page-123.js' } });
+    sandbox.fire('error', chunkScriptError());
 
-    expect(calls.replaced.length).toBe(1);
-    expect(new URL(calls.replaced[0]).searchParams.get(FRESH_PARAM)).toBeTruthy();
+    expect(sandbox.calls.replaced.length).toBe(1);
+    expect(new URL(sandbox.calls.replaced[0]).searchParams.get(FRESH_PARAM)).toBeTruthy();
   });
 
   it('ошибка загрузки чанка (unhandledrejection) вызывает перезагрузку', () => {
-    const { calls, fire } = runBootstrap({ buildSha: 'aaa111', serverBuild: 'aaa111' });
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
 
-    fire('unhandledrejection', {
+    sandbox.fire('unhandledrejection', {
       reason: { name: 'TypeError', message: 'Failed to fetch dynamically imported module' },
     });
 
-    expect(calls.replaced.length).toBe(1);
+    expect(sandbox.calls.replaced.length).toBe(1);
   });
 
   it('ошибка НЕ про чанк (404 картинки) перезагрузку не вызывает', () => {
-    const { calls, fire } = runBootstrap({ buildSha: 'aaa111', serverBuild: 'aaa111' });
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
 
-    fire('error', { target: { src: 'https://onitask.vercel.app/_next/static/media/avatar.woff2' } });
+    sandbox.fire('error', {
+      target: { src: 'https://onitask.vercel.app/_next/static/media/avatar.woff2' },
+    });
 
-    expect(calls.replaced.length).toBe(0);
+    expect(sandbox.navigations()).toBe(0);
   });
 
-  it('серия ошибок чанка НЕ даёт серию перезагрузок (окно между попытками)', () => {
-    const { calls, fire } = runBootstrap({ buildSha: 'aaa111', serverBuild: 'aaa111' });
+  it('серия ошибок чанка в одном документе даёт ОДНУ перезагрузку', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
 
     for (let i = 0; i < RELOAD_MAX_ATTEMPTS + 5; i += 1) {
-      fire('error', { target: { src: 'https://onitask.vercel.app/_next/static/chunks/app/page-123.js' } });
+      sandbox.fire('error', chunkScriptError());
     }
 
-    expect(calls.replaced.length).toBe(1);
+    expect(sandbox.calls.replaced.length).toBe(1);
   });
 
   it('исчерпанный лимит попыток — перезагрузки больше нет', () => {
-    const { calls, fire } = runBootstrap({
-      buildSha: 'aaa111',
-      serverBuild: 'aaa111',
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
       storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) },
     });
+    sandbox.loadDocument();
 
-    fire('error', { target: { src: 'https://onitask.vercel.app/_next/static/chunks/app/page-123.js' } });
+    sandbox.fire('error', chunkScriptError());
 
-    expect(calls.replaced.length).toBe(0);
+    expect(sandbox.navigations()).toBe(0);
   });
 
-  it('повторная перезагрузка под ту же серверную сборку НЕ делается (бесконечная петля)', async () => {
-    // Сборка уже помечена как «перезагружались» — второй заход ничего не даст:
-    // HTML всё ещё отдаёт кэш, и клиент уйдёт в бесконечный цикл.
-    const { calls } = runBootstrap({
-      buildSha: 'aaa111',
+  it('РЕГРЕССИЯ P0-1: без sessionStorage бюджет всё равно ограничивает петлю', () => {
+    // sessionStorage недоступен (приватный режим / ограничения WebView).
+    // Счётчик попыток в этом случае живёт только в URL — и он обязан
+    // ограничивать число перезагрузок, иначе страница грузится вечно.
+    const sandbox = createSandbox({ serverBuild: EMBEDDED, storageBroken: true });
+
+    for (let doc = 0; doc < RELOAD_MAX_ATTEMPTS; doc += 1) {
+      sandbox.loadDocument();
+      sandbox.fire('error', chunkScriptError());
+    }
+    const navigationsDuringBudget = sandbox.navigations();
+
+    // Следующий документ: бюджет исчерпан — перезагрузки нет.
+    sandbox.loadDocument();
+    sandbox.fire('error', chunkScriptError());
+
+    expect(navigationsDuringBudget).toBe(RELOAD_MAX_ATTEMPTS);
+    expect(sandbox.navigations()).toBe(RELOAD_MAX_ATTEMPTS);
+  });
+
+  it('без хранилища счётчик остаётся в URL (иначе бюджет пропал бы)', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED, storageBroken: true });
+    sandbox.loadDocument();
+    sandbox.fire('error', chunkScriptError());
+
+    expect(new URL(sandbox.href()).searchParams.get(FRESH_PARAM)).toContain('.');
+  });
+
+  it('с доступным хранилищем служебные параметры убираются из адреса', () => {
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
+      href: 'https://onitask.vercel.app/flowboard?_r=1000.1&_rb=bbb222',
+    });
+    sandbox.loadDocument();
+
+    expect(new URL(sandbox.href()).searchParams.has(FRESH_PARAM)).toBe(false);
+    expect(new URL(sandbox.href()).searchParams.has(BUILD_PARAM)).toBe(false);
+    expect(sandbox.store.get(RELOAD_COUNT_KEY)).toBe('1');
+  });
+
+  it('гард по сборке: вторая перезагрузка под ту же серверную сборку НЕ делается', async () => {
+    // Первый документ: сборка разошлась → перезагрузка под новую сборку.
+    const sandbox = createSandbox({ serverBuild: 'bbb222' });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sandbox.calls.replaced.length).toBe(1);
+
+    // Второй документ: HTML всё ещё старый (его отдаёт кэш), серверная сборка
+    // та же → повторная перезагрузка ничего не изменит.
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(sandbox.calls.replaced.length).toBe(1);
+  });
+
+  it('гард по сборке не блокирует ветку «ошибка чанка»', () => {
+    const sandbox = createSandbox({
       serverBuild: 'bbb222',
+      knownServerBuild: 'bbb222',
       storage: { [RELOAD_FOR_BUILD_KEY]: 'bbb222' },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    sandbox.loadDocument();
 
-    expect(calls.replaced.length).toBe(0);
+    sandbox.fire('error', chunkScriptError());
+
+    expect(sandbox.navigations()).toBe(0);
   });
 
   it('исчерпанный бюджет: сборка НЕ помечается, иначе восстановление заблокировано навсегда', async () => {
-    const { calls, store } = runBootstrap({
-      buildSha: 'aaa111',
+    const sandbox = createSandbox({
       serverBuild: 'bbb222',
       storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
 
-    // Бюджет исчерпан — перезагрузки нет.
-    expect(calls.replaced.length).toBe(0);
-    // И сборка не помечена: когда бюджет восстановится, восстановление должно
-    // сработать. Пометка «уже перезагружались» до успеха блокировала бы его
-    // навсегда.
-    expect(store.get(RELOAD_FOR_BUILD_KEY)).toBeUndefined();
+    expect(sandbox.navigations()).toBe(0);
+    expect(sandbox.store.get(RELOAD_FOR_BUILD_KEY)).toBeUndefined();
   });
 
-  it('новая серверная сборка — перезагрузка разрешена', async () => {
-    const { calls } = runBootstrap({
-      buildSha: 'aaa111',
-      serverBuild: 'ccc333',
-      storage: { [RELOAD_FOR_BUILD_KEY]: 'bbb222' },
+  it('неудавшийся переход не помечает сборку (P1-3)', async () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222', navigateFails: true });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(sandbox.navigations()).toBe(0);
+    expect(sandbox.store.get(RELOAD_FOR_BUILD_KEY)).toBeUndefined();
+    // Счётчик не вырос: неудачная попытка не должна съедать бюджет.
+    expect(sandbox.store.get(RELOAD_COUNT_KEY)).toBe('0');
+  });
+
+  it('счётчик попыток общий с React-механизмом (те же ключи sessionStorage)', async () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222' });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(sandbox.store.get(RELOAD_AT_KEY)).toBeTruthy();
+    expect(sandbox.store.get(RELOAD_COUNT_KEY)).toBe('1');
+  });
+
+  it('после тихой жизни бюджет восстанавливается (следующий деплой сможет перезагрузиться)', () => {
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
+      storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) },
     });
-    await new Promise((r) => setTimeout(r, 10));
+    sandbox.loadDocument();
 
-    expect(calls.replaced.length).toBe(1);
-  });
+    sandbox.fireResetTimer();
 
-  it('счётчик попыток общий с React-механизмами (те же ключи sessionStorage)', async () => {
-    const { store } = runBootstrap({ buildSha: 'aaa111', serverBuild: 'bbb222' });
-    await new Promise((r) => setTimeout(r, 10));
-
-    expect(store.get(RELOAD_AT_KEY)).toBeTruthy();
-    expect(store.get(RELOAD_COUNT_KEY)).toBe('1');
+    expect(sandbox.store.get(RELOAD_COUNT_KEY)).toBe('0');
   });
 });
 
 /**
- * requestReload — единственная точка перезагрузки для React-механизма
- * (ErrorScreen). Она делит бюджет с inline-скриптом: если скрипт уже
- * перезагружал страницу, React-механизм молчит.
+ * React-путь: реальный requestReload/hardReload из src/lib/hardReload.ts
+ * в подменённом окне.
  */
-describe('requestReload — общий бюджет с inline-скриптом', () => {
-  const originalWindow = (globalThis as { window?: unknown }).window;
+interface ReactEnv {
+  calls: { replaced: string[]; assigned: string[]; reloaded: number };
+  store: Map<string, string>;
+  href(): string;
+  navigations(): number;
+  /** Имитация следующего документа: состояние окна обнуляется, адрес — нет. */
+  newDocument(): void;
+}
 
-  afterEach(() => {
-    if (originalWindow === undefined) {
-      delete (globalThis as { window?: unknown }).window;
-    } else {
-      (globalThis as { window?: unknown }).window = originalWindow;
-    }
-  });
+const originalWindow = (globalThis as { window?: unknown }).window;
 
-  function stubWindow(store: Map<string, string>) {
-    const replaced: string[] = [];
-    (globalThis as { window?: unknown }).window = {
-      sessionStorage: {
-        getItem: (k: string) => store.get(k) ?? null,
-        setItem: (k: string, v: string) => {
-          store.set(k, v);
-        },
-      },
-      location: {
-        href: 'https://onitask.vercel.app/boards',
-        replace: (url: string) => {
-          replaced.push(url);
-        },
-        reload: () => {},
-      },
-      history: { replaceState: () => {} },
-    };
-    return replaced;
+afterEach(() => {
+  if (originalWindow === undefined) {
+    delete (globalThis as { window?: unknown }).window;
+  } else {
+    (globalThis as { window?: unknown }).window = originalWindow;
   }
+});
 
-  it('перезагружает и помечает попытку', async () => {
-    const store = new Map<string, string>();
-    const replaced = stubWindow(store);
-    const { requestReload } = await import('@/lib/hardReload');
+function createReactEnv(opts: SandboxOptions = {}): ReactEnv {
+  const store = new Map(Object.entries(opts.storage ?? {}));
+  const calls = { replaced: [] as string[], assigned: [] as string[], reloaded: 0 };
+  let currentHref = opts.href ?? 'https://onitask.vercel.app/boards';
 
-    expect(requestReload(1000)).toBe(true);
-    expect(replaced.length).toBe(1);
-    expect(store.get(RELOAD_COUNT_KEY)).toBe('1');
+  const location: Record<string, unknown> = {
+    replace: (url: string) => {
+      if (opts.navigateFails) throw new Error('blocked');
+      calls.replaced.push(url);
+      currentHref = url;
+    },
+    reload: () => {
+      if (opts.navigateFails) throw new Error('blocked');
+      calls.reloaded += 1;
+    },
+  };
+  Object.defineProperty(location, 'href', {
+    get: () => currentHref,
+    set: (value: string) => {
+      if (opts.navigateFails) throw new Error('blocked');
+      calls.assigned.push(value);
+      currentHref = value;
+    },
   });
 
-  it('второй вызов в пределах окна — отказ (петля перезагрузок)', async () => {
-    const store = new Map<string, string>();
-    const replaced = stubWindow(store);
-    const { requestReload } = await import('@/lib/hardReload');
+  const win: Record<string, unknown> = {
+    sessionStorage: {
+      getItem: (k: string) => {
+        if (opts.storageBroken) throw new Error('denied');
+        return store.get(k) ?? null;
+      },
+      setItem: (k: string, v: string) => {
+        if (opts.storageBroken) throw new Error('denied');
+        store.set(k, v);
+      },
+    },
+    location,
+    history: {
+      replaceState: (_a: unknown, _b: unknown, url: string) => {
+        currentHref = url;
+      },
+    },
+  };
+  if (opts.initiated || opts.knownServerBuild) {
+    win[RELOAD_STATE_KEY] = {
+      initiated: opts.initiated ?? false,
+      serverBuild: opts.knownServerBuild ?? null,
+    };
+  }
+  (globalThis as { window?: unknown }).window = win;
+
+  return {
+    calls,
+    store,
+    href: () => currentHref,
+    navigations: () => calls.replaced.length + calls.assigned.length + calls.reloaded,
+    newDocument: () => {
+      win[RELOAD_STATE_KEY] = {
+        initiated: false,
+        serverBuild: opts.knownServerBuild ?? null,
+      };
+    },
+  };
+}
+
+/** Загрузить hardReload с нужной вшитой сборкой (BUILD_SHA читается при импорте). */
+async function loadHardReload(buildSha: string) {
+  process.env.NEXT_PUBLIC_BUILD_SHA = buildSha;
+  vi.resetModules();
+  return import('@/lib/hardReload');
+}
+
+describe('requestReload — общий бюджет с inline-скриптом', () => {
+  it('перезагружает и помечает попытку', async () => {
+    const env = createReactEnv();
+    const { requestReload } = await loadHardReload(EMBEDDED);
 
     expect(requestReload(1000)).toBe(true);
-    expect(requestReload(2000)).toBe(false);
-    expect(replaced.length).toBe(1);
+    expect(env.navigations()).toBe(1);
+    expect(env.store.get(RELOAD_COUNT_KEY)).toBe('1');
+    expect(new URL(env.href()).searchParams.get(FRESH_PARAM)).toBe('1000.1');
   });
 
   it('после исчерпания лимита — отказ (показываем экран ошибки)', async () => {
-    const store = new Map<string, string>([[RELOAD_COUNT_KEY, String(RELOAD_MAX_ATTEMPTS)]]);
-    const replaced = stubWindow(store);
-    const { requestReload } = await import('@/lib/hardReload');
+    const env = createReactEnv({ storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) } });
+    const { requestReload } = await loadHardReload(EMBEDDED);
 
     expect(requestReload(1000)).toBe(false);
-    expect(replaced.length).toBe(0);
+    expect(env.navigations()).toBe(0);
   });
 
-  it('попытка, сделанная inline-скриптом, блокирует React-механизм', async () => {
-    const store = new Map<string, string>();
-    const replaced = stubWindow(store);
-    const { requestReload } = await import('@/lib/hardReload');
+  it('второй вызов в том же документе — отказ (серия перезагрузок подряд)', async () => {
+    const env = createReactEnv();
+    const { requestReload } = await loadHardReload(EMBEDDED);
 
-    // inline-скрипт уже перезагрузил страницу в этой сессии
-    store.set(RELOAD_AT_KEY, '1000');
-    store.set(RELOAD_COUNT_KEY, '1');
-
-    expect(requestReload(1000 + RELOAD_MIN_GAP_MS)).toBe(true);
-    expect(requestReload(1000 + RELOAD_MIN_GAP_MS)).toBe(false);
-    expect(replaced.length).toBe(1);
+    expect(requestReload(1000)).toBe(true);
+    expect(requestReload(2000)).toBe(false);
+    expect(env.navigations()).toBe(1);
   });
+
+  it('решение React-пути и inline-скрипта — одно и то же (общее состояние окна)', async () => {
+    const env = createReactEnv({ initiated: true });
+    const { requestReload } = await loadHardReload(EMBEDDED);
+
+    expect(requestReload(1000)).toBe(false);
+    expect(env.navigations()).toBe(0);
+  });
+
+  it('РЕГРЕССИЯ P0-1: без sessionStorage бюджет ограничивает петлю', async () => {
+    const env = createReactEnv({ storageBroken: true });
+    const { requestReload } = await loadHardReload(EMBEDDED);
+
+    // Первая попытка: адрес получает счётчик.
+    expect(requestReload(1000)).toBe(true);
+    const first = new URL(env.href());
+    expect(first.searchParams.get(FRESH_PARAM)).toBe('1000.1');
+
+    // Второй документ: счётчик приехал в URL, значит бюджет помнится.
+    env.newDocument();
+    expect(requestReload(2000)).toBe(true);
+    expect(new URL(env.href()).searchParams.get(FRESH_PARAM)).toBe('2000.2');
+
+    // Третий документ — последняя разрешённая попытка.
+    env.newDocument();
+    expect(requestReload(3000)).toBe(true);
+    expect(new URL(env.href()).searchParams.get(FRESH_PARAM)).toBe('3000.3');
+
+    // Четвёртый — бюджет исчерпан.
+    env.newDocument();
+    expect(requestReload(4000)).toBe(false);
+  });
+
+  it('неудавшийся переход возвращает false (P1-3)', async () => {
+    const env = createReactEnv({ navigateFails: true });
+    const { requestReload } = await loadHardReload(EMBEDDED);
+
+    expect(requestReload(1000)).toBe(false);
+    expect(env.navigations()).toBe(0);
+    expect(env.store.get(RELOAD_FOR_BUILD_KEY)).toBeUndefined();
+  });
+
+  it('гард по сборке блокирует React-путь так же, как inline-скрипт', async () => {
+    const env = createReactEnv({
+      knownServerBuild: 'bbb222',
+      storage: { [RELOAD_FOR_BUILD_KEY]: 'bbb222' },
+    });
+    const { requestReload } = await loadHardReload(EMBEDDED);
+
+    expect(requestReload(1000)).toBe(false);
+    expect(env.navigations()).toBe(0);
+  });
+});
+
+describe('hardReload — ручная перезагрузка (кнопка «Перезагрузить»)', () => {
+  it('работает даже при исчерпанном бюджете (пользователь решил сам)', async () => {
+    const env = createReactEnv({ storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) } });
+    const { hardReload } = await loadHardReload(EMBEDDED);
+
+    expect(hardReload(1000)).toBe(true);
+    expect(env.navigations()).toBe(1);
+  });
+
+  it('идёт по свежему адресу (обход кэша), а не обычным reload()', async () => {
+    const env = createReactEnv();
+    const { hardReload } = await loadHardReload(EMBEDDED);
+
+    expect(hardReload(1000)).toBe(true);
+    expect(env.calls.reloaded).toBe(0);
+    expect(new URL(env.href()).searchParams.get(FRESH_PARAM)).toBe('1000.1');
+  });
+});
+
+/**
+ * Паритет: inline-скрипт (HTML) и React-путь обязаны решать одинаково,
+ * иначе один из них обойдёт бюджет и вернёт серию перезагрузок.
+ */
+describe('паритет inline-скрипта и React-пути', () => {
+  const scenarios: {
+    name: string;
+    opts: SandboxOptions;
+    embedded: string;
+  }[] = [
+    {
+      name: 'чистая сессия',
+      opts: { serverBuild: EMBEDDED },
+      embedded: EMBEDDED,
+    },
+    {
+      name: 'осталась одна попытка',
+      opts: { serverBuild: EMBEDDED, storage: { [RELOAD_COUNT_KEY]: '2' } },
+      embedded: EMBEDDED,
+    },
+    {
+      name: 'бюджет исчерпан',
+      opts: { serverBuild: EMBEDDED, storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) } },
+      embedded: EMBEDDED,
+    },
+    {
+      name: 'гард активен (клиент не на нужной сборке)',
+      opts: {
+        serverBuild: 'bbb222',
+        knownServerBuild: 'bbb222',
+        storage: { [RELOAD_FOR_BUILD_KEY]: 'bbb222' },
+      },
+      embedded: EMBEDDED,
+    },
+    {
+      name: 'гард уже неактивен (клиент на нужной сборке)',
+      opts: {
+        serverBuild: 'bbb222',
+        knownServerBuild: 'bbb222',
+        storage: { [RELOAD_FOR_BUILD_KEY]: 'bbb222' },
+      },
+      embedded: 'bbb222',
+    },
+    {
+      name: 'перезагрузка уже инициирована в документе',
+      opts: { serverBuild: EMBEDDED, initiated: true },
+      embedded: EMBEDDED,
+    },
+  ];
+
+  for (const scenario of scenarios) {
+    it(scenario.name, async () => {
+      // inline-скрипт
+      const sandbox = createSandbox({ ...scenario.opts, buildSha: scenario.embedded });
+      sandbox.loadDocument();
+      sandbox.fire('error', chunkScriptError());
+      const inlineNavigated = sandbox.navigations() > 0;
+      const inlineUrl = new URL(sandbox.href());
+
+      // React-путь на тех же входных данных
+      const env = createReactEnv(scenario.opts);
+      const { requestReload } = await loadHardReload(scenario.embedded);
+      const reactNavigated = requestReload(1000);
+      const reactUrl = new URL(env.href());
+
+      expect(reactNavigated).toBe(inlineNavigated);
+      // Номер попытки должен совпасть: метка времени у путей своя
+      // (inline-скрипт берёт Date.now(), React-путь — переданное время).
+      const inlineAttempts = inlineUrl.searchParams.get(FRESH_PARAM)?.split('.')[1] ?? null;
+      const reactAttempts = reactUrl.searchParams.get(FRESH_PARAM)?.split('.')[1] ?? null;
+      expect(reactAttempts).toBe(inlineAttempts);
+      expect(reactUrl.searchParams.get(BUILD_PARAM)).toBe(
+        inlineUrl.searchParams.get(BUILD_PARAM),
+      );
+    });
+  }
 });

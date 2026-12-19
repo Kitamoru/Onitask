@@ -1,6 +1,23 @@
 // src/lib/reloadPolicy.ts
 // Правила «перезагружать ли страницу» — отдельно от React и от inline-скрипта,
 // чтобы их можно было проверить исполнением, а не чтением исходника.
+//
+// МОДЕЛЬ БЮДЖЕТА (после ревью 2026-12-19):
+//  • Счётчик попыток живёт в ДВУХ местах: в URL (параметр `_r=<ts>.<n>`) и в
+//    sessionStorage. URL переживает перезагрузку вообще без хранилища —
+//    значит петля невозможна даже тогда, когда sessionStorage недоступен
+//    (приватный режим, ограничения Telegram WebView). Прежняя реализация
+//    держала счётчик только в sessionStorage, и при отказе хранилища
+//    `budgetLeft()` всегда возвращал true ⇒ бесконечная перезагрузка.
+//  • Внутри одного документа перезагрузка инициируется ОДИН раз (флаг
+//    «уже перезагружались»): серия ошибок чанка не превращается в серию
+//    перезагрузок.
+//  • Между документами счётчик ограничен RELOAD_MAX_ATTEMPTS (3).
+//  • «Гард по сборке»: если мы уже перезагружались ради текущей серверной
+//    сборки и клиент всё ещё не на ней — повторная перезагрузка бесполезна
+//    (её отдаёт тот же кэш), показываем экран ошибки с ручной кнопкой.
+//  • Инцидент считается закрытым через RELOAD_RESET_AFTER_MS тихой жизни
+//    документа ⇒ бюджет восстанавливается для следующего деплоя.
 
 /**
  * Параметр-«антикэш» для перезагрузки.
@@ -14,43 +31,50 @@
  *
  * Смена URL (новый search-параметр) — это другой ключ кэша браузера ⇒
  * документ запрашивается заново и клиент получает свежий бандл.
+ *
+ * Формат значения: `<ts>.<n>` — метка времени (уникальность ключа кэша) и
+ * номер попытки (счётчик бюджета, который переживает перезагрузку без
+ * всякого хранилища).
  */
 export const FRESH_PARAM = '_r';
 
 /**
- * Единый счётчик перезагрузок в sessionStorage.
- *
- * Раньше у каждого механизма был свой ключ (чанковая ошибка / сторож
- * сборки), из-за чего одна и та же поломка могла вызвать несколько
- * перезагрузок подряд — это и выглядело как «приложение грузится несколько
- * раз подряд». Теперь запись одна: кто первым начал перезагрузку, тот и
- * сдвинул счётчик, остальные видят окно и молчат.
+ * Параметр с идентификатором серверной сборки, ради которой уже
+ * перезагружались (гард от бесконечной петли на одном и том же кэше).
+ */
+export const BUILD_PARAM = '_rb';
+
+/**
+ * Ключи счётчика в sessionStorage. Второй носитель бюджета: переживает
+ * уход со страницы, но может быть недоступен (приватный режим, WebView) —
+ * поэтому основным носителем считается URL.
  */
 export const RELOAD_AT_KEY = 'onitask:reload-at';
 export const RELOAD_COUNT_KEY = 'onitask:reload-n';
-
-/**
- * Ключ для пометки «уже перезагружались под эту серверную сборку».
- *
- * Повторная перезагрузка на ту же сборку бессмысленна: если HTML всё ещё
- * старый, значит его отдаёт кэш, и второй заход ничего не изменит. Это
- * ровно тот случай, который раньше давал бесконечную перезагрузку.
- */
 export const RELOAD_FOR_BUILD_KEY = 'onitask:reload-for-build';
 
-/** Минимальный интервал между перезагрузками, мс. */
-export const RELOAD_MIN_GAP_MS = 3_000;
-
-/** Максимум перезагрузок подряд за одну сессию (защита от петли). */
+/** Максимум автоматических перезагрузок за один инцидент (защита от петли). */
 export const RELOAD_MAX_ATTEMPTS = 3;
 
-/** Состояние счётчика перезагрузок. */
-export interface ReloadState {
-  /** Момент последней перезагрузки (мс), 0 — если перезагрузок не было. */
-  lastReloadAt: number;
-  /** Сколько перезагрузок уже было в этой сессии. */
-  attempts: number;
-}
+/**
+ * Через сколько мс тихой жизни документа инцидент считается закрытым и
+ * бюджет восстанавливается.
+ *
+ * Без этого счётчик жил бы всю сессию: после первого же сбоя приложение
+ * больше никогда не смогло бы перезагрузиться само. 15 с — с запасом больше
+ * времени загрузки страницы, но меньше времени, за которое пользователь
+ * успеет нажать что-то ещё.
+ */
+export const RELOAD_RESET_AFTER_MS = 15_000;
+
+/**
+ * Ключ общего состояния в window.
+ *
+ * Inline-скрипт (в HTML) и React-механизм (ErrorScreen) работают в одном
+ * окне и обязаны видеть одно и то же состояние: «перезагрузка в этом
+ * документе уже инициирована» и «какая сборка сейчас на сервере».
+ */
+export const RELOAD_STATE_KEY = '__onitask_reload_state';
 
 /** Минимальный интерфейс sessionStorage, нужный правилам. */
 export interface ReloadStorage {
@@ -58,69 +82,232 @@ export interface ReloadStorage {
   setItem(key: string, value: string): void;
 }
 
+/** Счётчик попыток перезагрузки в текущем инциденте. */
+export interface ReloadCounter {
+  /** Сколько перезагрузок уже было. */
+  attempts: number;
+  /** Момент последней перезагрузки (мс), 0 — если перезагрузок не было. */
+  lastAt: number;
+}
+
+/** Счётчик, разобранный из URL-параметра-«антикэша». */
+export interface FreshCounter {
+  /** Метка времени попытки (мс) — она же даёт уникальность ключа кэша. */
+  at: number;
+  /** Номер попытки. */
+  attempts: number;
+}
+
+/** Состояние окна: общее для inline-скрипта и React-механизма. */
+export interface ReloadWindowState {
+  /** Перезагрузка уже инициирована в этом документе. */
+  initiated: boolean;
+  /** Последняя известная серверная сборка (null — ещё не знаем). */
+  serverBuild: string | null;
+}
+
 /**
- * Прочитать состояние счётчика. Если хранилище недоступно (приватный режим,
- * ограничения WebView) — считаем, что перезагрузок не было.
+ * Разобрать значение параметра-«антикэша» (`<ts>.<n>`).
+ *
+ * Если части с номером попытки нет (формат прежней версии) — считаем, что
+ * попытка была: параметр в URL появляется только при перезагрузке.
  */
-export function readReloadState(storage: ReloadStorage | null | undefined): ReloadState {
+export function parseFreshCounter(raw: string | null | undefined): FreshCounter | null {
+  if (!raw) return null;
+  const parts = raw.split('.');
+  const at = Number.parseInt(parts[0] ?? '', 10);
+  const attempts = parts.length > 1 ? Number.parseInt(parts[1] ?? '', 10) : 1;
+  if (!Number.isFinite(at) || !Number.isFinite(attempts)) return null;
+  return { at, attempts };
+}
+
+/** Собрать значение параметра-«антикэша» из метки времени и номера попытки. */
+export function formatFreshCounter(at: number, attempts: number): string {
+  return `${at}.${attempts}`;
+}
+
+/**
+ * Объединить два источника счётчика (URL и хранилище).
+ *
+ * Берём максимум: источники могут расходиться (URL обновляется при каждой
+ * перезагрузке, хранилище может быть недоступно или обрезанным), и занижать
+ * счётчик опаснее — это вернуло бы бесконечную петлю.
+ */
+export function mergeCounters(a: ReloadCounter, b: ReloadCounter): ReloadCounter {
+  return {
+    attempts: Math.max(a.attempts, b.attempts),
+    lastAt: Math.max(a.lastAt, b.lastAt),
+  };
+}
+
+/** Прочитать счётчик из хранилища. Недоступное хранилище — нулевой счётчик. */
+export function readStoredCounter(storage: ReloadStorage | null | undefined): ReloadCounter {
   try {
-    const at = Number(storage?.getItem(RELOAD_AT_KEY) ?? 0);
-    const n = Number(storage?.getItem(RELOAD_COUNT_KEY) ?? 0);
+    const attempts = Number(storage?.getItem(RELOAD_COUNT_KEY) ?? 0);
+    const lastAt = Number(storage?.getItem(RELOAD_AT_KEY) ?? 0);
     return {
-      lastReloadAt: Number.isFinite(at) ? at : 0,
-      attempts: Number.isFinite(n) ? n : 0,
+      attempts: Number.isFinite(attempts) ? attempts : 0,
+      lastAt: Number.isFinite(lastAt) ? lastAt : 0,
     };
   } catch {
-    return { lastReloadAt: 0, attempts: 0 };
-  }
-}
-
-/** Зафиксировать попытку перезагрузки. */
-export function markReloadAttempt(
-  storage: ReloadStorage | null | undefined,
-  now: number,
-): void {
-  try {
-    const state = readReloadState(storage);
-    storage?.setItem(RELOAD_AT_KEY, String(now));
-    storage?.setItem(RELOAD_COUNT_KEY, String(state.attempts + 1));
-  } catch {
-    /* хранилище недоступно — перезагрузка всё равно произойдёт */
+    return { attempts: 0, lastAt: 0 };
   }
 }
 
 /**
- * Разрешить ли очередную перезагрузку.
+ * Записать счётчик в хранилище.
  *
- * Две причины отказать:
- *  — прошло меньше RELOAD_MIN_GAP_MS после последней (иначе клиент
- *    перезагружается много раз подряд и это выглядит как зацикливание);
- *  — уже исчерпан лимит попыток (тогда показываем экран ошибки, чтобы
- *    пользователь мог перезагрузить вручную).
+ * false — хранилище недоступно. Это не ошибка: счётчик в этом случае уедет
+ * в URL следующего документа.
  */
-export function shouldReloadWithinWindow(args: {
-  /** Момент последней перезагрузки (мс), 0 — если перезагрузок не было. */
-  lastReloadAt?: number | null;
-  /** Сколько перезагрузок уже было в этой сессии. */
-  attempts?: number | null;
-  now: number;
-  minGapMs?: number;
-  maxAttempts?: number;
-}): boolean {
-  const minGap = args.minGapMs ?? RELOAD_MIN_GAP_MS;
-  const maxAttempts = args.maxAttempts ?? RELOAD_MAX_ATTEMPTS;
-  const last = Number(args.lastReloadAt ?? 0);
-  const attempts = Number(args.attempts ?? 0);
-  if (attempts >= maxAttempts) return false;
-  if (last && args.now - last < minGap) return false;
-  return true;
+export function writeStoredCounter(
+  storage: ReloadStorage | null | undefined,
+  counter: ReloadCounter,
+): boolean {
+  try {
+    if (!storage) return false;
+    storage.setItem(RELOAD_AT_KEY, String(counter.lastAt));
+    storage.setItem(RELOAD_COUNT_KEY, String(counter.attempts));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-/** URL с параметром-антикэшем: гарантированно новый ключ кэша. */
-export function buildFreshUrl(href: string, now: number): string {
+/** Прочитать гард по сборке из хранилища. */
+export function readStoredBuild(storage: ReloadStorage | null | undefined): string | null {
+  try {
+    const value = storage?.getItem(RELOAD_FOR_BUILD_KEY);
+    return value ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Записать гард по сборке в хранилище.
+ *
+ * Пустая строка — сброс гарда (значение читается как отсутствие).
+ */
+export function writeStoredBuild(
+  storage: ReloadStorage | null | undefined,
+  build: string | null,
+): boolean {
+  try {
+    if (!storage) return false;
+    storage.setItem(RELOAD_FOR_BUILD_KEY, build ?? '');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Причина отказа в перезагрузке. */
+export type ReloadDenyReason = 'already-initiated' | 'max-attempts' | 'same-build';
+
+/** Решение о перезагрузке. */
+export interface ReloadDecision {
+  /** Разрешена ли перезагрузка. */
+  allow: boolean;
+  /** Почему отказали (при allow === true — 'ok'). */
+  reason: 'ok' | ReloadDenyReason;
+  /** Счётчик попыток на момент решения. */
+  attempts: number;
+}
+
+/**
+ * ЕДИНАЯ функция решения «перезагружать ли».
+ *
+ * Её зовут и проверка сборки (checkBuild), и обработчик ошибки загрузки
+ * чанка — раньше эти пути решали по-разному, и гард по сборке работал
+ * только для одного из них.
+ *
+ * Отказ в трёх случаях:
+ *  — 'already-initiated': в этом документе уже инициирована перезагрузка,
+ *    значит вторая не нужна (иначе серия перезагрузок подряд);
+ *  — 'max-attempts': бюджет инцидента исчерпан — показываем экран ошибки,
+ *    пользователь перезагрузит вручную;
+ *  — 'same-build': мы уже перезагружались ради этой серверной сборки, а
+ *    клиент всё ещё не на ней ⇒ документ отдаёт тот же кэш, повтор ничего
+ *    не изменит.
+ */
+export function decideReload(args: {
+  /** Счётчик попыток (объединённый из URL и хранилища). */
+  counter: ReloadCounter;
+  /** Перезагрузка уже инициирована в этом документе? */
+  initiatedInDocument?: boolean;
+  /** Сборка, ради которой уже перезагружались (гард). */
+  reloadedForBuild?: string | null;
+  /** Текущая серверная сборка (null — ещё не знаем). */
+  serverBuild?: string | null;
+  /** Сборка, вшитая в текущий документ/бандл клиента. */
+  embeddedBuild?: string | null;
+  /** Лимит попыток (по умолчанию RELOAD_MAX_ATTEMPTS). */
+  maxAttempts?: number;
+}): ReloadDecision {
+  const max = args.maxAttempts ?? RELOAD_MAX_ATTEMPTS;
+  const attempts = Math.max(0, Math.trunc(Number(args.counter?.attempts ?? 0)));
+  if (args.initiatedInDocument) {
+    return { allow: false, reason: 'already-initiated', attempts };
+  }
+  if (attempts >= max) {
+    return { allow: false, reason: 'max-attempts', attempts };
+  }
+  const guard = args.reloadedForBuild ?? null;
+  const server = args.serverBuild ?? null;
+  const embedded = args.embeddedBuild ?? null;
+  // Гард активен, только пока клиент НЕ на той сборке, ради которой
+  // перезагружались: если клиент уже на ней — восстановление состоялось и
+  // гард больше не нужен (иначе он заблокировал бы перезагрузку при
+  // следующем сбое уже на свежей сборке).
+  if (guard && server && guard === server && guard !== embedded) {
+    return { allow: false, reason: 'same-build', attempts };
+  }
+  return { allow: true, reason: 'ok', attempts };
+}
+
+/**
+ * URL с параметром-«антикэшем»: гарантированно новый ключ кэша + перенос
+ * счётчика и гарда в следующий документ.
+ */
+export function buildFreshUrl(
+  href: string,
+  now: number,
+  attempts: number,
+  build?: string | null,
+): string {
   const url = new URL(href);
-  url.searchParams.set(FRESH_PARAM, String(now));
+  url.searchParams.set(FRESH_PARAM, formatFreshCounter(now, attempts));
+  if (build) url.searchParams.set(BUILD_PARAM, build);
+  else url.searchParams.delete(BUILD_PARAM);
   return url.toString();
+}
+
+/** Убрать служебные параметры перезагрузки из адреса. */
+export function stripReloadParams(href: string): string {
+  const url = new URL(href);
+  url.searchParams.delete(FRESH_PARAM);
+  url.searchParams.delete(BUILD_PARAM);
+  return url.toString();
+}
+
+/**
+ * Состояние окна: общее для inline-скрипта и React-механизма.
+ *
+ * Создаётся при первом обращении и кладётся в window под RELOAD_STATE_KEY.
+ */
+export function getReloadWindowState(win: unknown): ReloadWindowState {
+  const w = win as Record<string, unknown> | null | undefined;
+  if (!w) return { initiated: false, serverBuild: null };
+  const existing = w[RELOAD_STATE_KEY] as ReloadWindowState | undefined;
+  if (existing && typeof existing === 'object') return existing;
+  const state: ReloadWindowState = { initiated: false, serverBuild: null };
+  try {
+    w[RELOAD_STATE_KEY] = state;
+  } catch {
+    /* окно заморожено — вернём локальное состояние */
+  }
+  return state;
 }
 
 /**

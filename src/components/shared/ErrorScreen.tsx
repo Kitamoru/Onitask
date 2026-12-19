@@ -2,7 +2,7 @@
 
 import React, { useEffect } from 'react';
 import { isChunkLoadError } from '@/lib/reloadPolicy';
-import { requestReload } from '@/lib/hardReload';
+import { hardReload, requestReload } from '@/lib/hardReload';
 
 /** Устаревшие чанки после деплоя: у открытой мини-аппы старый HTML, а файлов уже нет. */
 export { isChunkLoadError };
@@ -80,7 +80,7 @@ export function ErrorScreen({ error, reset }: { error: Error & { digest?: string
             Повторить
           </button>
         )}
-        <button style={button} onClick={() => window.location.reload()}>
+        <button style={button} onClick={() => hardReload()}>
           Перезагрузить
         </button>
       </div>
