@@ -209,3 +209,61 @@ LTM (edge fn `consolidate` в `docs/onitask_dev_setup.md` §3), который �
 ФАКТ: `types/supabase.ts` содержит `requested_at` в трёх местах (1613, 1632, 1651) —
 файл автогенерируется (`supabase gen types`), после применения миграции его нужно
 перегенерировать. Отдельная задача, в миграцию 181 не входит.
+
+---
+
+## 9. Уточнения по двум объектам, ждущим продуктового решения (2026-12-19)
+
+### 9.1. `consolidation_errors` + edge fn `consolidate`
+
+**ФАКТ (снято с Production БД и из репозитория):**
+
+- Таблица `public.consolidation_errors`: `id uuid`, `task_event_id uuid`, `error_message text`, `created_at timestamptz`.
+  Строк 0, `n_tup_ins = 0` — **записи не было ни разу**.
+- Writer — только edge fn `consolidate`. Её **нет нигде**: в репозитории в `supabase/functions/` девять папок
+  (agent-runtime, bot-notify, calendar-reminder, calendar-sync, doc-process, doc-rag, enrich-task, task-embed,
+  task-search) — `consolidate` отсутствует; на сервере развёрнуты те же девять функций. INSERT в
+  `consolidation_errors` существует только в документации (`docs/onitask_ai_.md:1289`,
+  `docs/onitask_security_.md:134`).
+- Потребитель — только `public.gc_consolidation_errors(p_batch integer)` и cron jobid 26
+  (`SELECT public.gc_consolidation_errors(5000)`, ежедневно в 00:05, active) — чистит пустую таблицу.
+- Побочный факт: `agent_memory` — 560 вставок с 2026-07-06, при этом в `pg_proc` нет ни одной функции
+  с `agent_memory` в `prosrc` (только читатель `match_agent_memory`), и в edge-функциях репозитория —
+  только чтение (`enrich-task/index.ts:470`). Значит, 560 строк — наследие прошлого запуска
+  `consolidate`; таблица (5,3 МБ индексов) содержит устаревшие суммаризации.
+- Читатели памяти: `match_agent_memory` (RPC), `enrich-task/index.ts:470` (только при
+  `sharingLevel !== 'minimal'` И `COUNT(done) ≥ 500`), `lib/domain/agent/getTaskContext.ts:126`.
+- Задача в бэклоге не начата: `docs/TASKS.md:695` LTM-01 `[ ]`.
+
+**Что надо решить:** нужен ли LTM-контур. Варианты: (1) **развернуть** — но это не «раскатать готовое»:
+функции нет в репозитории, есть только описание (task_events старше 30 дней → суммаризация → agent_memory;
+`docs/onitask_Architecture_Master_.md:1707` — cron вызывает `/consolidate`), плюс cron, тесты, расходы LLM
+и риск качества суммаризации; (2) **закрыть** — миграцией удалить `consolidation_errors`,
+`gc_consolidation_errors`, cron 26, `agent_memory` (560 устаревших строк), `match_agent_memory` и вызовы
+из enrich-task/getTaskContext; (3) **оставить** — контур мёртвый, но безопасный; лишняя работа — пустой
+RPC `match_agent_memory` при ≥500 done задач и ежедневный GC пустой таблицы.
+
+### 9.2. `task_column_history.metadata`
+
+**ФАКТ:**
+
+- Таблица `public.task_column_history`: `id`, `task_id`, `from_column`, `to_column`, `moved_by`,
+  `task_version`, `metadata jsonb`, `moved_at`. Строк 365; `metadata` — **0 не-NULL**,
+  `moved_by` — **0 не-NULL**.
+- Writer — триггер `trg_record_task_column_move` (BEFORE UPDATE ON tasks) → функция
+  `record_task_column_move()` вставляет только `(task_id, from_column, to_column, task_version)`.
+  `moved_by` и `metadata` не пишет никто.
+- Reader — `getTaskColumnHistory` (`lib/shared/mcpAuth.ts:737`), используется в
+  `lib/domain/agent/getTaskContext.ts:106` (контекст задачи для агента).
+
+**Найдено попутно (тот же класс дефекта, что и D1 в `send_message_to_chat`).** Читатель фильтрует по
+`workspace_id`, но такого столбца в таблице нет ⇒ PostgREST отдаёт 42703, ошибка проглатывается в
+`catch` ⇒ агент **всегда** получает пустую историю перемещений. Проверено живым запросом к REST:
+с фильтром — `400 {"code":"42703","message":"column task_column_history.workspace_id does not exist"}`,
+без фильтра — `200` со строками (`moved_by: null`, `metadata: null`).
+
+**Что надо решить:** (1) **наполнять** — определить контракт `metadata` (причина перемещения? diff? актор?)
+и `moved_by` (кто двигал), что требует правки `record_task_column_move()` миграцией; (2) **починить
+читателя** — фильтровать по `task_id` и добить tenant-изоляцию через JOIN с `tasks` или RLS по
+`tasks.workspace_id` (просто убрать фильтр нельзя — тогда история любой задачи станет доступна);
+(3) **убрать мёртвое поле** — убрать `metadata` из выборки и удалить столбец миграцией.
