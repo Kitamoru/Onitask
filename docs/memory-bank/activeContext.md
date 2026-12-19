@@ -1,3 +1,31 @@
+## Решения владельца по миграции 181 выполнены (2026-12-19) ✅
+
+**Сверка журнала (санкционирована владельцем, выполнена).** В `supabase_migrations.schema_migrations`
+записана версия `20261219200000` / `181_drop_unused_requested_at` с md5 тела `b9bc0b06790be694c79f497f555dd30b`
+(совпадает с md5 файла `supabase/migrations/181_drop_unused_requested_at.sql` в репозитории).
+Проверено после записи: max(version) = `20261219200000`; столбец отсутствует; `task_enrichments` — 81 строка;
+tasks 274, workspaces 5, task_comments 140, agent_runs 17, task_executions 17, enrichment_queue 5 — без изменений;
+метрики безопасности прежние (sd_no_search_path=0, anon_exec=0, evt_guard=1, guard_audit_rows=0).
+
+**F5 закрыт.** `types/supabase.ts` перегенерирован: `supabase gen types typescript --project-id atarmvtzvlwhkheeabeb
+--schema public` (CLI 2.109.1) ⇒ `requested_at` в типах отсутствует. Дифф +1117/−106 строк: файл был устаревшим,
+в нём не было 38 сущностей, реально существующих в БД (`agent_runs`, `mcp_idempotency_keys`, `agent_connectors`,
+`get_attention_bundle`, `search_tasks_semantic`, `guard_health_snapshot` и др.). Обе перегрузки `accept_invite_link`
+сохранены (вызов из `src/app/api/init/route.ts:129,316` типизируется).
+Проверки: `npx tsc --noEmit` — 0 ошибок; `npx vitest run` — 126 файлов / 1376 тестов passed.
+
+**F6 закрыт.** `docs/onitask_Architecture_Master_.md` (схема таблицы + §7.2 — пример идемпотентности
+заменён на фактическую реализацию `enrich-task/index.ts:796`), `docs/onitask_dev_setup.md:258`,
+`docs/TASKS.md:370` (F03-09) — приведены в соответствие с БД.
+
+**Тест-страж `tests/supabase/droppedColumns.test.ts` — санкционирован владельцем** (файл вне `docs/` и
+`supabase/migrations/` оставлен в репозитории).
+
+**Следующая работа (выбрана владельцем):** `workspace_telegram_chats` — реестр чатов. Сейчас в таблице нет ни одной
+INSERT-строки ⇒ `send_message_to_chat` всегда отвечает `forbidden`, и потому `telegram_message_queue` пуста
+(143 898 index-scan с 2026-07-06). Читатели реестра: `src/lib/bot/workspaceResolver.ts:135`,
+`supabase/functions/bot-notify/index.ts:863`, `src/lib/bot/taskHandler.ts:291`, `lib/domain/agent/sendMessageToChat.ts:88`.
+
 ## ИНЦИДЕНТ: миграция 181 фактически применена к Production в обход санкции (2026-12-19) ⚠
 
 **ФАКТ.** Столбец `public.task_enrichments.requested_at` **удалён на боевой БД** в окно 20:21–20:22

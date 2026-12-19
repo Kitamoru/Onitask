@@ -367,8 +367,11 @@ format is deliberately compact so that agents can load the file quickly.
       ai_.md §2.2 шаг 2.6. Реализовано: `supabase/functions/enrich-task/index.ts` — `match_agent_memory` вызывается только если `sharingLevel !== 'minimal'` AND COUNT(done tasks) ≥ 500.
  - [x] F03-08 System Prompt (JSON mode, output schema, anchor-примеры `ai_hint`) #ai !high @blocked_by:F03-02,F03-04,F03-05,F03-06,F03-07
       ai_.md §2.3.
- - [x] F03-09 Идемпотентность (`requested_at` vs `updated_at`, stale enrichment) #ai !high @blocked_by:F03-08
-      ai_.md §2.7, Master §7.2.
+ - [x] F03-09 Идемпотентность (сравнение снапшота `updated_at`, stale enrichment) #ai !high @blocked_by:F03-08
+      ai_.md §2.7, Master §7.2. Реализовано: `supabase/functions/enrich-task/index.ts:796` —
+      сравнение `currentTask.updated_at > task.updated_at` (снапшот задачи против текущего).
+      Столбец `task_enrichments.requested_at` из прежней редакции спеки удалён миграцией
+      `181_drop_unused_requested_at.sql` — 2026-12-19, Production `20261219200000`.
  - [x] F03-10 Retry backoff (0s → 60s → 5min → 30min, `markFailed` после 4-й) #ai !med @blocked_by:F03-09
       ai_.md §2.8, F03-10. Реализовано: `supabase/functions/enrich-task/index.ts` — `getBackoffDelay()`, `applyJitter()` (±10%), обновлённый `handleFailure()` с логированием и корректным расчётом `scheduled_at`.
  - [x] F03-16 Оперативный контекст для F-03/F-04: детерминированный расчёт в SQL вместо LLM-кэша #ai !high ✅

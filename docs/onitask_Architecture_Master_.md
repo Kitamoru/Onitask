@@ -788,10 +788,14 @@ CREATE TABLE task_enrichments (
   enriched_at        timestamptz,
   failed_at          timestamptz,
   attempts           int DEFAULT 0,
-  last_attempt_at    timestamptz,
-  requested_at       timestamptz
+  last_attempt_at    timestamptz
 );
 ```
+
+> **Уточнение 2026-12-19.** Столбец `requested_at` из прежней редакции схемы удалён
+> миграцией `181_drop_unused_requested_at.sql` (Production, версия `20261219200000`):
+> он не писался и не читался. Идемпотентность обогащения реализована сравнением
+> снапшота `tasks.updated_at` — см. §7.2.
 
 **Миграция для существующей таблицы:**
 
@@ -1535,23 +1539,38 @@ if (!result.data) {
 
 ### 7.2 Идемпотентность обогащения (F-03)
 
+> **Уточнение 2026-12-19.** В прежней редакции здесь был столбец
+> `task_enrichments.requested_at`: в него писали время старта обогащения и
+> сравнивали его с `tasks.updated_at`. Фактически так не работало —
+> `requested_at` никто не писал и никто не читал (0 зависимостей в `pg_depend`,
+> 0 обращений в рантайм-коде), поэтому столбец удалён миграцией
+> `181_drop_unused_requested_at.sql` (Production, версия `20261219200000`).
+> Реальная идемпотентность реализована сравнением снапшота задачи: если
+> `tasks.updated_at` изменился за время обогащения, результат не применяется,
+> а обогащение помечается `stale`.
+
 ```typescript
-const requestedAt = new Date().toISOString();
-await supabase.from('task_enrichments')
-  .upsert({ task_id: taskId, requested_at: requestedAt, enrichment_status: 'processing' });
+// supabase/functions/enrich-task/index.ts — шаг 9 «Idempotency»
+const { data: currentTask } = await supabase
+  .from('tasks')
+  .select('version, updated_at, sprint_id, task_number')
+  .eq('id', taskId)
+  .single();
 
-const { data: current } = await supabase
-  .from('tasks').select('updated_at').eq('id', taskId).single();
-
-if (current.updated_at > requestedAt) {
-  await supabase.from('task_enrichments')
-    .update({ enrichment_status: 'stale', enrichment_notes: 'conflict: task updated during enrichment' })
-    .eq('task_id', taskId);
-  await scheduleEnrichment(taskId, 0);
-  return;
+// task.updated_at — снапшот задачи на момент постановки в очередь
+if (currentTask && currentTask.updated_at > task.updated_at) {
+  await supabase.from('task_enrichments').upsert({
+    task_id: taskId,
+    workspace_id: task.workspace_id,
+    enrichment_status: 'stale',
+    enrichment_notes: 'version conflict: task updated during enrichment',
+  }, { onConflict: 'task_id' });
+  await supabase
+    .from('enrichment_queue')
+    .update({ status: 'done', processed_at: new Date().toISOString() })
+    .eq('id', job.id);
+  return; // результат не применяется — задача изменилась во время обогащения
 }
-
-await upsertEnrichment(taskId, { ...result, enrichment_status: 'done' });
 ```
 
 ### 7.3 Retry (Exponential Backoff)

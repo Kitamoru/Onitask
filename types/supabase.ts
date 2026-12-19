@@ -14,25 +14,152 @@ export type Database = {
   }
   public: {
     Tables: {
+      agent_connectors: {
+        Row: {
+          agent_name: string
+          auth_scheme: string
+          autonomy: string
+          base_url: string
+          created_at: string
+          created_by: string | null
+          id: string
+          is_active: boolean
+          is_paused: boolean
+          kind: string
+          limits: NonNullable<Json>
+          mcp_allowlist: NonNullable<Json>
+          model: string | null
+          provider_version: string | null
+          response_schema: NonNullable<Json>
+          revoked_at: string | null
+          secret_hint: string | null
+          secret_ref: string | null
+          skills: NonNullable<Json>
+          updated_at: string
+          worker_id: string | null
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_name: string
+          auth_scheme?: string
+          autonomy?: string
+          base_url: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_active?: boolean
+          is_paused?: boolean
+          kind?: string
+          limits?: NonNullable<Json>
+          mcp_allowlist?: NonNullable<Json>
+          model?: string | null
+          provider_version?: string | null
+          response_schema?: NonNullable<Json>
+          revoked_at?: string | null
+          secret_hint?: string | null
+          secret_ref?: string | null
+          skills?: NonNullable<Json>
+          updated_at?: string
+          worker_id?: string | null
+          workspace_id: string
+        }
+        Update: {
+          agent_name?: string
+          auth_scheme?: string
+          autonomy?: string
+          base_url?: string
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_active?: boolean
+          is_paused?: boolean
+          kind?: string
+          limits?: NonNullable<Json>
+          mcp_allowlist?: NonNullable<Json>
+          model?: string | null
+          provider_version?: string | null
+          response_schema?: NonNullable<Json>
+          revoked_at?: string | null
+          secret_hint?: string | null
+          secret_ref?: string | null
+          skills?: NonNullable<Json>
+          updated_at?: string
+          worker_id?: string | null
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agent_connectors_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "attention_risk_pulse"
+            referencedColumns: ["worker_id"]
+          },
+          {
+            foreignKeyName: "agent_connectors_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "overloaded_workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_connectors_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_connectors_worker_id_fkey"
+            columns: ["worker_id"]
+            isOneToOne: false
+            referencedRelation: "attention_risk_pulse"
+            referencedColumns: ["worker_id"]
+          },
+          {
+            foreignKeyName: "agent_connectors_worker_id_fkey"
+            columns: ["worker_id"]
+            isOneToOne: false
+            referencedRelation: "overloaded_workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_connectors_worker_id_fkey"
+            columns: ["worker_id"]
+            isOneToOne: false
+            referencedRelation: "workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_connectors_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       agent_events: {
         Row: {
           agent_name: string
           created_at: string
           id: string
           is_undone: boolean
-          metadata: Json
+          metadata: NonNullable<Json>
           state_before: Json | null
           summary: string | null
           task_id: string | null
           tool: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           agent_name: string
           created_at?: string
           id?: string
           is_undone?: boolean
-          metadata?: Json
+          metadata?: NonNullable<Json>
           state_before?: Json | null
           summary?: string | null
           task_id?: string | null
@@ -44,7 +171,7 @@ export type Database = {
           created_at?: string
           id?: string
           is_undone?: boolean
-          metadata?: Json
+          metadata?: NonNullable<Json>
           state_before?: Json | null
           summary?: string | null
           task_id?: string | null
@@ -121,6 +248,7 @@ export type Database = {
           task_id: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           embedding?: string | null
@@ -200,6 +328,180 @@ export type Database = {
           },
         ]
       }
+      agent_runs: {
+        Row: {
+          attempt: number
+          connector_id: string
+          error_code: string | null
+          error_text: string | null
+          execution_id: string
+          finished_at: string | null
+          id: string
+          next_poll_at: string | null
+          provider_run_id: string | null
+          request_digest: NonNullable<Json>
+          response_digest: Json | null
+          runtime_id: string
+          started_at: string
+          status: string
+          task_id: string
+          updated_at: string
+          usage: Json | null
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          attempt?: number
+          connector_id: string
+          error_code?: string | null
+          error_text?: string | null
+          execution_id: string
+          finished_at?: string | null
+          id?: string
+          next_poll_at?: string | null
+          provider_run_id?: string | null
+          request_digest?: NonNullable<Json>
+          response_digest?: Json | null
+          runtime_id: string
+          started_at?: string
+          status?: string
+          task_id: string
+          updated_at?: string
+          usage?: Json | null
+          workspace_id: string
+        }
+        Update: {
+          attempt?: number
+          connector_id?: string
+          error_code?: string | null
+          error_text?: string | null
+          execution_id?: string
+          finished_at?: string | null
+          id?: string
+          next_poll_at?: string | null
+          provider_run_id?: string | null
+          request_digest?: NonNullable<Json>
+          response_digest?: Json | null
+          runtime_id?: string
+          started_at?: string
+          status?: string
+          task_id?: string
+          updated_at?: string
+          usage?: Json | null
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agent_runs_connector_id_fkey"
+            columns: ["connector_id"]
+            isOneToOne: false
+            referencedRelation: "agent_connectors"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_execution_id_fkey"
+            columns: ["execution_id"]
+            isOneToOne: false
+            referencedRelation: "task_executions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task1_id"]
+          },
+          {
+            foreignKeyName: "agent_runs_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task2_id"]
+          },
+          {
+            foreignKeyName: "agent_runs_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "orphan_blockers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "pending_escalations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stale_blocked"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stuck_tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      agent_tool_usage: {
+        Row: {
+          agent_name: string
+          created_at: string
+          duration_ms: number | null
+          id: string
+          tool: string
+          transport: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_name: string
+          created_at?: string
+          duration_ms?: number | null
+          id?: string
+          tool: string
+          transport: string
+          workspace_id: string
+        }
+        Update: {
+          agent_name?: string
+          created_at?: string
+          duration_ms?: number | null
+          id?: string
+          tool?: string
+          transport?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "agent_tool_usage_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       assignment_history: {
         Row: {
           assigned_at: string
@@ -218,6 +520,7 @@ export type Database = {
           task_id: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           assigned_at?: string
           assigned_by?: string | null
@@ -353,22 +656,68 @@ export type Database = {
           },
         ]
       }
+      attention_item_state: {
+        Row: {
+          created_at: string
+          id: string
+          item_kind: string
+          item_ref: string
+          processed_at: string | null
+          processed_by: string | null
+          snoozed_until: string | null
+          updated_at: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          item_kind: string
+          item_ref: string
+          processed_at?: string | null
+          processed_by?: string | null
+          snoozed_until?: string | null
+          updated_at?: string
+          workspace_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          item_kind?: string
+          item_ref?: string
+          processed_at?: string | null
+          processed_by?: string | null
+          snoozed_until?: string | null
+          updated_at?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "attention_item_state_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       bot_attach_pending: {
         Row: {
           chat_id: number
           created_at: string
           expires_at: string
-          file_meta: Json
+          file_meta: NonNullable<Json>
           id: string
           task_full_id: string | null
           telegram_user_id: number
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           chat_id: number
           created_at?: string
           expires_at?: string
-          file_meta?: Json
+          file_meta?: NonNullable<Json>
           id?: string
           task_full_id?: string | null
           telegram_user_id: number
@@ -378,7 +727,7 @@ export type Database = {
           chat_id?: number
           created_at?: string
           expires_at?: string
-          file_meta?: Json
+          file_meta?: NonNullable<Json>
           id?: string
           task_full_id?: string | null
           telegram_user_id?: number
@@ -405,6 +754,7 @@ export type Database = {
           telegram_user_id: number
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           card_message_id: number
           chat_id: number
@@ -495,6 +845,7 @@ export type Database = {
           title: string
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           chat_id: number
           created_at?: string
@@ -534,6 +885,7 @@ export type Database = {
           task_id: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           chat_id: number
           created_at?: string
@@ -611,11 +963,14 @@ export type Database = {
       }
       calendar_connections: {
         Row: {
+          caldav_calendar_href: string | null
+          caldav_calendar_name: string | null
+          caldav_discovery_at: string | null
+          caldav_password_b64: string | null
+          color_index: number
           connected_at: string
           id: string
           is_active: boolean
-          caldav_password_b64: string | null
-          color_index: number
           last_sync_at: string | null
           oauth_tokens_b64: string
           profile_id: string | null
@@ -623,12 +978,16 @@ export type Database = {
           provider_account_email: string
           token_expires_at: string | null
         }
+        ComputedFields: never
         Insert: {
+          caldav_calendar_href?: string | null
+          caldav_calendar_name?: string | null
+          caldav_discovery_at?: string | null
+          caldav_password_b64?: string | null
+          color_index?: number
           connected_at?: string
           id?: string
           is_active?: boolean
-          caldav_password_b64?: string | null
-          color_index?: number
           last_sync_at?: string | null
           oauth_tokens_b64: string
           profile_id?: string | null
@@ -637,11 +996,14 @@ export type Database = {
           token_expires_at?: string | null
         }
         Update: {
+          caldav_calendar_href?: string | null
+          caldav_calendar_name?: string | null
+          caldav_discovery_at?: string | null
+          caldav_password_b64?: string | null
+          color_index?: number
           connected_at?: string
           id?: string
           is_active?: boolean
-          caldav_password_b64?: string | null
-          color_index?: number
           last_sync_at?: string | null
           oauth_tokens_b64?: string
           profile_id?: string | null
@@ -659,68 +1021,148 @@ export type Database = {
           },
         ]
       }
+      calendar_event_invitations: {
+        Row: {
+          copy_event_id: string | null
+          created_at: string
+          id: string
+          invitee_profile_id: string
+          inviter_profile_id: string
+          responded_at: string | null
+          source_event_id: string
+          status: string
+          telegram_chat_id: number | null
+          telegram_message_id: number | null
+        }
+        ComputedFields: never
+        Insert: {
+          copy_event_id?: string | null
+          created_at?: string
+          id?: string
+          invitee_profile_id: string
+          inviter_profile_id: string
+          responded_at?: string | null
+          source_event_id: string
+          status?: string
+          telegram_chat_id?: number | null
+          telegram_message_id?: number | null
+        }
+        Update: {
+          copy_event_id?: string | null
+          created_at?: string
+          id?: string
+          invitee_profile_id?: string
+          inviter_profile_id?: string
+          responded_at?: string | null
+          source_event_id?: string
+          status?: string
+          telegram_chat_id?: number | null
+          telegram_message_id?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "calendar_event_invitations_copy_event_id_fkey"
+            columns: ["copy_event_id"]
+            isOneToOne: false
+            referencedRelation: "calendar_events"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "calendar_event_invitations_invitee_profile_id_fkey"
+            columns: ["invitee_profile_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "calendar_event_invitations_inviter_profile_id_fkey"
+            columns: ["inviter_profile_id"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "calendar_event_invitations_source_event_id_fkey"
+            columns: ["source_event_id"]
+            isOneToOne: false
+            referencedRelation: "calendar_events"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       calendar_events: {
         Row: {
+          connection_id: string | null
           created_at: string
           created_by: string | null
           description: string | null
           end_at: string
           id: string
           is_all_day: boolean
-          connection_id: string | null
+          participants: Json | null
           profile_id: string | null
           provider: string
           reminder_minutes_before: number | null
           remote_event_id: string
+          source_event_id: string | null
           source_synced_at: string | null
           start_at: string
+          telemost_link: string | null
           title: string
           updated_at: string
           updated_by: string | null
-          /** Ссылка на созвон в Яндекс Телемосте (миграция 145/147). */
-          telemost_link: string | null
-          /** Участники события jsonb (миграция 145/147). */
-          participants: unknown
         }
+        ComputedFields: never
         Insert: {
+          connection_id?: string | null
           created_at?: string
           created_by?: string | null
           description?: string | null
           end_at: string
           id?: string
           is_all_day?: boolean
-          connection_id?: string | null
+          participants?: Json | null
           profile_id?: string | null
           provider: string
           reminder_minutes_before?: number | null
           remote_event_id: string
+          source_event_id?: string | null
           source_synced_at?: string | null
           start_at: string
+          telemost_link?: string | null
           title: string
           updated_at?: string
           updated_by?: string | null
-          telemost_link?: string | null
-          participants?: unknown
         }
         Update: {
+          connection_id?: string | null
           created_at?: string
           created_by?: string | null
           description?: string | null
           end_at?: string
           id?: string
           is_all_day?: boolean
-          connection_id?: string | null
+          participants?: Json | null
           profile_id?: string | null
           provider?: string
           reminder_minutes_before?: number | null
           remote_event_id?: string
+          source_event_id?: string | null
           source_synced_at?: string | null
           start_at?: string
+          telemost_link?: string | null
           title?: string
           updated_at?: string
           updated_by?: string | null
         }
         Relationships: [
+          {
+            foreignKeyName: "calendar_events_connection_id_fkey"
+            columns: ["connection_id"]
+            isOneToOne: false
+            referencedRelation: "calendar_connections"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "calendar_events_created_by_fkey"
             columns: ["created_by"]
@@ -733,6 +1175,13 @@ export type Database = {
             columns: ["profile_id"]
             isOneToOne: false
             referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "calendar_events_source_event_id_fkey"
+            columns: ["source_event_id"]
+            isOneToOne: false
+            referencedRelation: "calendar_events"
             referencedColumns: ["id"]
           },
           {
@@ -751,6 +1200,7 @@ export type Database = {
           id: string
           task_event_id: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           error_message: string
@@ -772,20 +1222,21 @@ export type Database = {
           created_at: string
           error: string | null
           id: string
-          payload: Json
+          payload: NonNullable<Json>
           published_at: string | null
           status: string
           task_id: string
           wake_sent_at: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           agent_name: string
           attempt?: number
           created_at?: string
           error?: string | null
           id?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           published_at?: string | null
           status?: string
           task_id: string
@@ -798,7 +1249,7 @@ export type Database = {
           created_at?: string
           error?: string | null
           id?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           published_at?: string | null
           status?: string
           task_id?: string
@@ -873,6 +1324,7 @@ export type Database = {
           receipt: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           acked_at?: string | null
           created_at?: string
@@ -911,18 +1363,19 @@ export type Database = {
           created_at: string
           id: string
           locked_at: string | null
-          payload: Json
+          payload: NonNullable<Json>
           processed_at: string | null
           scheduled_at: string
           status: string
           type: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
           locked_at?: string | null
-          payload?: Json
+          payload?: NonNullable<Json>
           processed_at?: string | null
           scheduled_at?: string
           status?: string
@@ -933,7 +1386,7 @@ export type Database = {
           created_at?: string
           id?: string
           locked_at?: string | null
-          payload?: Json
+          payload?: NonNullable<Json>
           processed_at?: string | null
           scheduled_at?: string
           status?: string
@@ -962,6 +1415,7 @@ export type Database = {
           used_count: number
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           code: string
           created_at?: string
@@ -1018,7 +1472,7 @@ export type Database = {
       mcp_agent_keys: {
         Row: {
           agent_name: string
-          allowed_tools: Json
+          allowed_tools: NonNullable<Json>
           can_send_messages: boolean
           created_at: string
           created_by: string | null
@@ -1030,9 +1484,10 @@ export type Database = {
           revoked_at: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           agent_name: string
-          allowed_tools?: Json
+          allowed_tools?: NonNullable<Json>
           can_send_messages?: boolean
           created_at?: string
           created_by?: string | null
@@ -1046,7 +1501,7 @@ export type Database = {
         }
         Update: {
           agent_name?: string
-          allowed_tools?: Json
+          allowed_tools?: NonNullable<Json>
           can_send_messages?: boolean
           created_at?: string
           created_by?: string | null
@@ -1089,6 +1544,94 @@ export type Database = {
           },
         ]
       }
+      mcp_idempotency_keys: {
+        Row: {
+          agent_name: string
+          created_at: string
+          expires_at: string
+          id: string
+          idempotency_key: string
+          request_hash: string
+          response: Json | null
+          status: string
+          tool: string
+          updated_at: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          agent_name: string
+          created_at?: string
+          expires_at?: string
+          id?: string
+          idempotency_key: string
+          request_hash: string
+          response?: Json | null
+          status?: string
+          tool: string
+          updated_at?: string
+          workspace_id: string
+        }
+        Update: {
+          agent_name?: string
+          created_at?: string
+          expires_at?: string
+          id?: string
+          idempotency_key?: string
+          request_hash?: string
+          response?: Json | null
+          status?: string
+          tool?: string
+          updated_at?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "mcp_idempotency_keys_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ops_pg_net_health: {
+        Row: {
+          checked_at: string
+          content_bytes: number
+          failed_responses: number
+          headers_bytes: number
+          heap_bytes: number
+          id: number
+          queued_requests: number
+          response_rows: number
+          total_bytes: number
+        }
+        ComputedFields: never
+        Insert: {
+          checked_at?: string
+          content_bytes: number
+          failed_responses: number
+          headers_bytes: number
+          heap_bytes: number
+          id?: never
+          queued_requests: number
+          response_rows: number
+          total_bytes: number
+        }
+        Update: {
+          checked_at?: string
+          content_bytes?: number
+          failed_responses?: number
+          headers_bytes?: number
+          heap_bytes?: number
+          id?: never
+          queued_requests?: number
+          response_rows?: number
+          total_bytes?: number
+        }
+        Relationships: []
+      }
       profiles: {
         Row: {
           avatar_url: string | null
@@ -1096,14 +1639,19 @@ export type Database = {
           display_name: string
           id: string
           last_active_workspace_id: string | null
+          status: string | null
+          status_updated_at: string | null
           telegram_id: number
         }
+        ComputedFields: never
         Insert: {
           avatar_url?: string | null
           created_at?: string
           display_name?: string
           id: string
           last_active_workspace_id?: string | null
+          status?: string | null
+          status_updated_at?: string | null
           telegram_id: number
         }
         Update: {
@@ -1112,6 +1660,8 @@ export type Database = {
           display_name?: string
           id?: string
           last_active_workspace_id?: string | null
+          status?: string | null
+          status_updated_at?: string | null
           telegram_id?: number
         }
         Relationships: [
@@ -1136,6 +1686,7 @@ export type Database = {
           status: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           capacity?: number | null
           created_at?: string
@@ -1184,6 +1735,7 @@ export type Database = {
           uploaded_by: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           author_type: string
           created_at?: string
@@ -1319,6 +1871,7 @@ export type Database = {
           task_version: number | null
           to_column: string
         }
+        ComputedFields: never
         Insert: {
           from_column?: string | null
           id?: string
@@ -1429,6 +1982,7 @@ export type Database = {
           task_id: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           author_id?: string | null
           author_name: string
@@ -1597,6 +2151,91 @@ export type Database = {
           },
         ]
       }
+      task_deadline_notifications: {
+        Row: {
+          created_at: string
+          id: string
+          kind: string
+          notified_on: string
+          task_id: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          id?: string
+          kind: string
+          notified_on?: string
+          task_id: string
+          workspace_id: string
+        }
+        Update: {
+          created_at?: string
+          id?: string
+          kind?: string
+          notified_on?: string
+          task_id?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "task_deadline_notifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task1_id"]
+          },
+          {
+            foreignKeyName: "task_deadline_notifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task2_id"]
+          },
+          {
+            foreignKeyName: "task_deadline_notifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "orphan_blockers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_deadline_notifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "pending_escalations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_deadline_notifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stale_blocked"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_deadline_notifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stuck_tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_deadline_notifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_deadline_notifications_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       task_enrichments: {
         Row: {
           ai_hint: string | null
@@ -1610,13 +2249,13 @@ export type Database = {
           id: string
           last_attempt_at: string | null
           model_used: string | null
-          requested_at: string | null
           sp_estimation_type: string | null
           story_points: number | null
           suggested_tags: string[] | null
           task_id: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           ai_hint?: string | null
           anomaly?: Json | null
@@ -1629,7 +2268,6 @@ export type Database = {
           id?: string
           last_attempt_at?: string | null
           model_used?: string | null
-          requested_at?: string | null
           sp_estimation_type?: string | null
           story_points?: number | null
           suggested_tags?: string[] | null
@@ -1648,7 +2286,6 @@ export type Database = {
           id?: string
           last_attempt_at?: string | null
           model_used?: string | null
-          requested_at?: string | null
           sp_estimation_type?: string | null
           story_points?: number | null
           suggested_tags?: string[] | null
@@ -1720,16 +2357,17 @@ export type Database = {
           created_at: string
           event_type: string
           id: string
-          payload: Json
+          payload: NonNullable<Json>
           task_id: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           consolidated?: boolean
           created_at?: string
           event_type: string
           id?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           task_id?: string | null
           workspace_id: string
         }
@@ -1738,7 +2376,7 @@ export type Database = {
           created_at?: string
           event_type?: string
           id?: string
-          payload?: Json
+          payload?: NonNullable<Json>
           task_id?: string | null
           workspace_id?: string
         }
@@ -1811,7 +2449,7 @@ export type Database = {
           expires_at: string
           heartbeat_at: string | null
           id: string
-          metadata: Json
+          metadata: NonNullable<Json>
           runtime_id: string
           status: string
           summary: string | null
@@ -1819,6 +2457,7 @@ export type Database = {
           terminal_outcome: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           agent_name: string
           attempt?: number
@@ -1828,7 +2467,7 @@ export type Database = {
           expires_at: string
           heartbeat_at?: string | null
           id?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           runtime_id: string
           status?: string
           summary?: string | null
@@ -1845,7 +2484,7 @@ export type Database = {
           expires_at?: string
           heartbeat_at?: string | null
           id?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           runtime_id?: string
           status?: string
           summary?: string | null
@@ -1923,6 +2562,7 @@ export type Database = {
           weight: number
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string | null
@@ -2079,20 +2719,21 @@ export type Database = {
           body_text: string
           created_at: string
           id: string
-          links: Json
+          links: NonNullable<Json>
           status: string
           submitted_by: string
           target_column: string
           task_id: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           accepted_at?: string | null
           accepted_by?: string | null
           body_text?: string
           created_at?: string
           id?: string
-          links?: Json
+          links?: NonNullable<Json>
           status?: string
           submitted_by: string
           target_column: string
@@ -2105,7 +2746,7 @@ export type Database = {
           body_text?: string
           created_at?: string
           id?: string
-          links?: Json
+          links?: NonNullable<Json>
           status?: string
           submitted_by?: string
           target_column?: string
@@ -2237,7 +2878,7 @@ export type Database = {
           id: string
           is_blocked: boolean
           is_inbox: boolean
-          metadata: Json
+          metadata: NonNullable<Json>
           moved_to_column_at: string | null
           needs_human: boolean
           parent_task_id: string | null
@@ -2255,6 +2896,7 @@ export type Database = {
           version: number
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           active_claim_id?: string | null
           assigned_to?: string | null
@@ -2278,7 +2920,7 @@ export type Database = {
           id?: string
           is_blocked?: boolean
           is_inbox?: boolean
-          metadata?: Json
+          metadata?: NonNullable<Json>
           moved_to_column_at?: string | null
           needs_human?: boolean
           parent_task_id?: string | null
@@ -2319,7 +2961,7 @@ export type Database = {
           id?: string
           is_blocked?: boolean
           is_inbox?: boolean
-          metadata?: Json
+          metadata?: NonNullable<Json>
           moved_to_column_at?: string | null
           needs_human?: boolean
           parent_task_id?: string | null
@@ -2409,6 +3051,55 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "tasks_parent_task_id_fkey"
+            columns: ["parent_task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task1_id"]
+          },
+          {
+            foreignKeyName: "tasks_parent_task_id_fkey"
+            columns: ["parent_task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task2_id"]
+          },
+          {
+            foreignKeyName: "tasks_parent_task_id_fkey"
+            columns: ["parent_task_id"]
+            isOneToOne: false
+            referencedRelation: "orphan_blockers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tasks_parent_task_id_fkey"
+            columns: ["parent_task_id"]
+            isOneToOne: false
+            referencedRelation: "pending_escalations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tasks_parent_task_id_fkey"
+            columns: ["parent_task_id"]
+            isOneToOne: false
+            referencedRelation: "stale_blocked"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tasks_parent_task_id_fkey"
+            columns: ["parent_task_id"]
+            isOneToOne: false
+            referencedRelation: "stuck_tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tasks_parent_task_id_fkey"
+            columns: ["parent_task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "tasks_reviewer_id_fkey"
             columns: ["reviewer_id"]
             isOneToOne: false
@@ -2447,14 +3138,14 @@ export type Database = {
       }
       telegram_message_queue: {
         Row: {
-          attachments: Json
+          attachments: NonNullable<Json>
           created_at: string
           error_message: string | null
           failed_at: string | null
           id: string
           max_retries: number
           message: string
-          metadata: Json
+          metadata: NonNullable<Json>
           priority: string
           retry_count: number
           sent_at: string | null
@@ -2464,15 +3155,16 @@ export type Database = {
           updated_at: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
-          attachments?: Json
+          attachments?: NonNullable<Json>
           created_at?: string
           error_message?: string | null
           failed_at?: string | null
           id?: string
           max_retries?: number
           message: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           priority?: string
           retry_count?: number
           sent_at?: string | null
@@ -2483,14 +3175,14 @@ export type Database = {
           workspace_id: string
         }
         Update: {
-          attachments?: Json
+          attachments?: NonNullable<Json>
           created_at?: string
           error_message?: string | null
           failed_at?: string | null
           id?: string
           max_retries?: number
           message?: string
-          metadata?: Json
+          metadata?: NonNullable<Json>
           priority?: string
           retry_count?: number
           sent_at?: string | null
@@ -2522,6 +3214,7 @@ export type Database = {
           type: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           display_name: string
@@ -2565,6 +3258,7 @@ export type Database = {
           meta_headers: Json | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           chunk_index: number
           content: string
@@ -2616,6 +3310,7 @@ export type Database = {
           uploaded_by: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           checksum: string
           chunk_count?: number
@@ -2682,6 +3377,7 @@ export type Database = {
           url: string
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by?: string | null
@@ -2731,66 +3427,61 @@ export type Database = {
       }
       workspace_settings: {
         Row: {
-          agent_quotas: Json
+          agent_quotas: NonNullable<Json>
           ai_mutations_per_day: number | null
           board_ops_per_day: number | null
-          context_stale: boolean
           data_sharing_level: string
           deadline_signals: Json | null
-          doc_kb_config: Json
+          doc_kb_config: NonNullable<Json>
           enable_cognitive_budget: boolean
-          f04_config: Json
-          flow_config: Json
-          quota_config: Json
+          f04_config: NonNullable<Json>
+          flow_config: NonNullable<Json>
+          quota_config: NonNullable<Json>
           realtime_subscription_level: string
-          standup_config: Json
-          story_points_config: Json
+          standup_config: NonNullable<Json>
+          story_points_config: NonNullable<Json>
           updated_at: string
           velocity_window_days: number
           workspace_context: string | null
-          workspace_context_cache: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
-          agent_quotas?: Json
+          agent_quotas?: NonNullable<Json>
           ai_mutations_per_day?: number | null
           board_ops_per_day?: number | null
-          context_stale?: boolean
           data_sharing_level?: string
           deadline_signals?: Json | null
-          doc_kb_config?: Json
+          doc_kb_config?: NonNullable<Json>
           enable_cognitive_budget?: boolean
-          f04_config?: Json
-          flow_config?: Json
-          quota_config?: Json
+          f04_config?: NonNullable<Json>
+          flow_config?: NonNullable<Json>
+          quota_config?: NonNullable<Json>
           realtime_subscription_level?: string
-          standup_config?: Json
-          story_points_config?: Json
+          standup_config?: NonNullable<Json>
+          story_points_config?: NonNullable<Json>
           updated_at?: string
           velocity_window_days?: number
           workspace_context?: string | null
-          workspace_context_cache?: string | null
           workspace_id: string
         }
         Update: {
-          agent_quotas?: Json
+          agent_quotas?: NonNullable<Json>
           ai_mutations_per_day?: number | null
           board_ops_per_day?: number | null
-          context_stale?: boolean
           data_sharing_level?: string
           deadline_signals?: Json | null
-          doc_kb_config?: Json
+          doc_kb_config?: NonNullable<Json>
           enable_cognitive_budget?: boolean
-          f04_config?: Json
-          flow_config?: Json
-          quota_config?: Json
+          f04_config?: NonNullable<Json>
+          flow_config?: NonNullable<Json>
+          quota_config?: NonNullable<Json>
           realtime_subscription_level?: string
-          standup_config?: Json
-          story_points_config?: Json
+          standup_config?: NonNullable<Json>
+          story_points_config?: NonNullable<Json>
           updated_at?: string
           velocity_window_days?: number
           workspace_context?: string | null
-          workspace_context_cache?: string | null
           workspace_id?: string
         }
         Relationships: [
@@ -2808,6 +3499,7 @@ export type Database = {
           last_number: number
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           last_number?: number
           workspace_id: string
@@ -2833,17 +3525,18 @@ export type Database = {
           is_active: boolean
           linked_at: string
           linked_by: string | null
-          notification_settings: Json
+          notification_settings: NonNullable<Json>
           title: string | null
           workspace_id: string
         }
+        ComputedFields: never
         Insert: {
           chat_id: number
           id?: string
           is_active?: boolean
           linked_at?: string
           linked_by?: string | null
-          notification_settings?: Json
+          notification_settings?: NonNullable<Json>
           title?: string | null
           workspace_id: string
         }
@@ -2853,7 +3546,7 @@ export type Database = {
           is_active?: boolean
           linked_at?: string
           linked_by?: string | null
-          notification_settings?: Json
+          notification_settings?: NonNullable<Json>
           title?: string | null
           workspace_id?: string
         }
@@ -2884,6 +3577,7 @@ export type Database = {
           slug: string
           task_prefix: string | null
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -2919,6 +3613,7 @@ export type Database = {
           worker_id: string | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "workers_workspace_id_fkey"
@@ -2938,6 +3633,7 @@ export type Database = {
           wip_limit: number | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: []
       }
       duplicate_tasks: {
@@ -2949,6 +3645,7 @@ export type Database = {
           title2: string | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "tasks_workspace_id_fkey"
@@ -2970,6 +3667,7 @@ export type Database = {
           title: string | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "agent_events_task_id_fkey"
@@ -3040,6 +3738,7 @@ export type Database = {
           title: string | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "tasks_assigned_to_fkey"
@@ -3079,6 +3778,7 @@ export type Database = {
           total_load: number | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "workers_workspace_id_fkey"
@@ -3099,6 +3799,7 @@ export type Database = {
           title: string | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "tasks_workspace_id_fkey"
@@ -3116,6 +3817,7 @@ export type Database = {
           reviewer_name: string | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "tasks_reviewer_id_fkey"
@@ -3156,6 +3858,7 @@ export type Database = {
           title: string | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Insert: {
           assigned_to?: string | null
           column?: string | null
@@ -3214,6 +3917,7 @@ export type Database = {
           title: string | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "tasks_assigned_to_fkey"
@@ -3252,12 +3956,104 @@ export type Database = {
           ratio: number | null
           workspace_id: string | null
         }
+        ComputedFields: never
         Relationships: [
           {
             foreignKeyName: "tasks_workspace_id_fkey"
             columns: ["workspace_id"]
             isOneToOne: false
             referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      waiting_agent_tasks: {
+        Row: {
+          agent_name: string | null
+          assigned_to: string | null
+          connector_paused: boolean | null
+          task_id: string | null
+          title: string | null
+          waiting_since: string | null
+          workspace_id: string | null
+        }
+        ComputedFields: never
+        Relationships: [
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task1_id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task2_id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "orphan_blockers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "pending_escalations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stale_blocked"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stuck_tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tasks_assigned_to_fkey"
+            columns: ["assigned_to"]
+            isOneToOne: false
+            referencedRelation: "attention_risk_pulse"
+            referencedColumns: ["worker_id"]
+          },
+          {
+            foreignKeyName: "tasks_assigned_to_fkey"
+            columns: ["assigned_to"]
+            isOneToOne: false
+            referencedRelation: "overloaded_workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tasks_assigned_to_fkey"
+            columns: ["assigned_to"]
+            isOneToOne: false
+            referencedRelation: "workers"
             referencedColumns: ["id"]
           },
         ]
@@ -3273,19 +4069,76 @@ export type Database = {
         }
         Returns: boolean
       }
-      accept_invite_link: {
-        Args: { p_code: string }
-        Returns: {
-          invite_id: string
-          workspace_id: string
-        }[]
+      accept_invite_link:
+        | {
+            Args: { p_code: string }
+            Returns: {
+              invite_id: string
+              workspace_id: string
+            }[]
+          }
+        | {
+            Args: {
+              p_code: string
+              p_display_name: string
+              p_source_id: string
+            }
+            Returns: {
+              invite_id: string
+              workspace_id: string
+            }[]
+          }
+      agent_connector_active: {
+        Args: { p_agent_name: string; p_workspace_id: string }
+        Returns: boolean
+      }
+      agent_connector_delete_secret: {
+        Args: { p_connector_id: string }
+        Returns: undefined
+      }
+      agent_connector_get_secret: {
+        Args: { p_connector_id: string }
+        Returns: string
+      }
+      agent_connector_set_secret: {
+        Args: { p_connector_id: string; p_secret: string }
+        Returns: string
+      }
+      agent_find_tasks: {
+        Args: {
+          p_column?: string
+          p_cursor?: Json
+          p_include_subtasks?: boolean
+          p_limit?: number
+          p_query: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      agent_list_tasks_by_column: {
+        Args: {
+          p_agent_worker_id?: string
+          p_column: string
+          p_cursor?: Json
+          p_include_description?: boolean
+          p_limit?: number
+          p_sort_by_blocking_value?: boolean
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      agent_runs_due: { Args: { p_limit?: number }; Returns: Json }
+      agent_runtime_pending: { Args: { p_limit?: number }; Returns: Json }
+      assert_vector_index_health: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
       }
       check_and_decrement_quota: {
         Args: {
           p_agent_name: string
           p_cost?: number
-          p_workspace_id: string
           p_kind?: string
+          p_workspace_id: string
         }
         Returns: Json
       }
@@ -3326,6 +4179,24 @@ export type Database = {
           invite_id: string
         }[]
       }
+      create_task_block_relation: {
+        Args: {
+          p_created_by: string
+          p_from_task_id: string
+          p_to_task_id: string
+          p_workspace_id: string
+        }
+        Returns: string
+      }
+      deadline_notify_tick: { Args: { p_batch?: number }; Returns: number }
+      delete_task_block_relation: {
+        Args: {
+          p_relation_id: string
+          p_task_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       detect_circular_dependency: {
         Args: {
           p_from_task_id: string
@@ -3334,7 +4205,19 @@ export type Database = {
         }
         Returns: boolean
       }
-      ensure_edge_fn_url: { Args: never; Returns: undefined }
+      document_duplicate_report: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          checksum: string
+          duplicates: number
+          filenames: string[]
+          workspace_id: string
+        }[]
+      }
+      ensure_edge_fn_url: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
       find_duplicate_tasks: {
         Args: {
           p_task_id: string
@@ -3349,12 +4232,21 @@ export type Database = {
         }[]
       }
       find_task_by_full_id: { Args: { p_full_id: string }; Returns: string }
+      gc_agent_tool_usage: {
+        Args: {
+          p_batch?: number
+          p_max_total?: number
+          p_retention_days?: number
+        }
+        Returns: number
+      }
       gc_bot_review_fix_pending: { Args: { p_batch?: number }; Returns: number }
       gc_consolidation_errors: { Args: { p_batch?: number }; Returns: number }
       gc_enrichment_queue_failed: {
         Args: { p_batch?: number }
         Returns: number
       }
+      gc_extension_tables: { Args: Record<PropertyKey, never>; Returns: Json }
       gc_ops_history: { Args: { p_batch?: number }; Returns: number }
       gc_orphan_task_attachments: {
         Args: { p_batch?: number }
@@ -3362,9 +4254,31 @@ export type Database = {
       }
       gc_task_events: { Args: { p_batch?: number }; Returns: number }
       gc_telegram_message_queue: { Args: { p_batch?: number }; Returns: number }
-      get_bot_notify_cron_secret: { Args: never; Returns: string }
-      get_edge_fn_url: { Args: never; Returns: string }
-      get_my_workspace_ids: { Args: never; Returns: string[] }
+      get_agent_runtime_secret: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      get_attention_bundle: {
+        Args: { p_telegram_id: number; p_workspace_ids?: string[] }
+        Returns: Json
+      }
+      get_board_counts_bundle: {
+        Args: { p_telegram_id: number; p_workspace_ids?: string[] }
+        Returns: Json
+      }
+      get_bot_notify_cron_secret: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      get_calendar_reminder_cron_secret: {
+        Args: Record<PropertyKey, never>
+        Returns: string
+      }
+      get_edge_fn_url: { Args: Record<PropertyKey, never>; Returns: string }
+      get_my_workspace_ids: {
+        Args: Record<PropertyKey, never>
+        Returns: string[]
+      }
       get_task_card_data: { Args: { p_task_id: string }; Returns: Json }
       get_task_card_data_by_full_id: {
         Args: { p_full_id: string }
@@ -3389,10 +4303,6 @@ export type Database = {
           payload: Json
         }[]
       }
-      get_workspace_operational_context: {
-        Args: { p_workspace_id: string }
-        Returns: Json
-      }
       get_task_subgraph: {
         Args: { p_task_id: string; p_workspace_id: string }
         Returns: {
@@ -3403,6 +4313,23 @@ export type Database = {
           weight: number
         }[]
       }
+      get_workspace_core: {
+        Args: {
+          p_metrics_workspace_id?: string
+          p_telegram_id: number
+          p_workspace_ids?: string[]
+        }
+        Returns: Json
+      }
+      get_workspace_metrics: {
+        Args: { p_telegram_id: number; p_workspace_id: string }
+        Returns: Json
+      }
+      get_workspace_operational_context: {
+        Args: { p_workspace_id: string }
+        Returns: Json
+      }
+      guard_health_snapshot: { Args: Record<PropertyKey, never>; Returns: Json }
       is_workspace_admin: { Args: { p_workspace_id: string }; Returns: boolean }
       is_workspace_owner: { Args: { p_workspace_id: string }; Returns: boolean }
       match_agent_memory: {
@@ -3449,6 +4376,24 @@ export type Database = {
         }[]
       }
       next_task_number: { Args: { p_workspace_id: string }; Returns: number }
+      operator_handoff_to_human: {
+        Args: {
+          p_actor_worker_id: string
+          p_target_worker_id: string
+          p_task_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      operator_retry_escalation: {
+        Args: {
+          p_actor_worker_id: string
+          p_answer?: string
+          p_task_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       ops_ack: {
         Args: {
           p_execution_id: string
@@ -3503,8 +4448,28 @@ export type Database = {
         }
         Returns: Json
       }
-      purge_expired_bot_attach_pending: { Args: never; Returns: undefined }
-      purge_expired_bot_task_drafts: { Args: never; Returns: undefined }
+      process_duplicate_check: {
+        Args: { p_batch?: number; p_stale_after?: string }
+        Returns: {
+          alerted: number
+          no_match: number
+          processed: number
+          skipped_orphans: number
+          skipped_stale: number
+        }[]
+      }
+      purge_expired_bot_attach_pending: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      purge_expired_bot_task_drafts: {
+        Args: Record<PropertyKey, never>
+        Returns: undefined
+      }
+      record_pg_net_health: {
+        Args: Record<PropertyKey, never>
+        Returns: number
+      }
       review_action: {
         Args: {
           p_action: string
@@ -3514,6 +4479,36 @@ export type Database = {
           p_version: number
         }
         Returns: Json
+      }
+      search_tasks_lexical: {
+        Args: { p_limit?: number; p_query: string; p_workspace_ids: string[] }
+        Returns: {
+          channel: string
+          column_name: string
+          id: string
+          priority: string
+          score: number
+          task_number: number
+          title: string
+          workspace_id: string
+        }[]
+      }
+      search_tasks_semantic: {
+        Args: {
+          p_match_count?: number
+          p_min_similarity?: number
+          p_workspace_ids: string[]
+          query_embedding: string
+        }
+        Returns: {
+          column_name: string
+          id: string
+          priority: string
+          similarity: number
+          task_number: number
+          title: string
+          workspace_id: string
+        }[]
       }
       send_alert_immediate: {
         Args: {
@@ -3537,10 +4532,26 @@ export type Database = {
         }
         Returns: Json
       }
+      sync_task_blocked_state: {
+        Args: { p_task_id: string; p_workspace_id: string }
+        Returns: boolean
+      }
       task_full_id: { Args: { p_task_id: string }; Returns: string }
       transfer_workspace_ownership: {
         Args: { p_to_worker_id: string; p_workspace_id: string }
         Returns: undefined
+      }
+      vector_index_health: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          index_method: string
+          index_name: string
+          lists_param: number
+          row_count: number
+          rows_per_list: number
+          table_name: string
+          verdict: string
+        }[]
       }
     }
     Enums: {
