@@ -193,6 +193,28 @@ BEGIN
       v_schema, v_name, v_args
     );
   END IF;
+
+  -- 4) Детектор остаточного риска: если после обработки функция всё ещё
+  --    достижима для anon, значит у неё есть явный грант anon (гард снимает
+  --    только PUBLIC) либо её создала роль с другим default ACL
+  --    (у supabase_admin в default ACL public есть anon=X, а изменить
+  --    default ACL чужой роли postgres не может). Это не повод ронять DDL,
+  --    но повод записать случай в audit и поднять WARNING.
+  --
+  --    Проверяем ТОЛЬКО anon: наличие EXECUTE у authenticated бывает
+  --    намеренным (task_full_id, send_alert_immediate, get_task_feed), и
+  --    такой случай — не дефект, а авторское решение.
+  IF has_function_privilege('anon', v_oid, 'EXECUTE') THEN
+    BEGIN
+      INSERT INTO onitask_private.guard_audit(ts, ident, command_tag, error)
+      VALUES (now(), p_ident, p_tag,
+              'residual: function is still executable by anon '
+              '(explicit grant to anon, or created by a role other than postgres)');
+    EXCEPTION WHEN others THEN
+      NULL;
+    END;
+    RAISE WARNING 'guard: residual risk for %: still executable by anon', p_ident;
+  END IF;
 EXCEPTION WHEN others THEN
   -- Fail-open по праву, но не по факту: ошибка записывается в audit и
   -- выдаётся как WARNING, а не теряется в NOTICE. REVOKE идёт первым,
@@ -259,7 +281,12 @@ DECLARE
   v_oid  oid;
   v_acl  aclitem[];
   v_cfg  text;
+  v_audit_before int;
 BEGIN
+  -- Снимок числа записей аудита ДО проверок: записи, накопленные в
+  -- прошлых применениях миграции, не должны валить повторный прогон.
+  SELECT count(*) INTO v_audit_before FROM onitask_private.guard_audit;
+
   -- (a) event trigger установлен и включён.
   SELECT count(*) INTO v_evt
   FROM pg_event_trigger
@@ -331,8 +358,8 @@ BEGIN
     RAISE EXCEPTION 'migration 180: CREATE OR REPLACE left PUBLIC EXECUTE on the probe function (acl=%)', v_acl::text;
   END IF;
 
-  -- (e) гард не должен оставить следов сбоя.
-  IF EXISTS (SELECT 1 FROM onitask_private.guard_audit) THEN
+  -- (e) гард не должен оставить следов сбоя в рамках ЭТОЙ транзакции.
+  IF (SELECT count(*) FROM onitask_private.guard_audit) > v_audit_before THEN
     RAISE EXCEPTION 'migration 180: guard recorded failures during migration (see onitask_private.guard_audit)';
   END IF;
 
