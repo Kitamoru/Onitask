@@ -49,6 +49,16 @@
 мёртвые экспорты убраны). Отчёт: `docs/audit/boot-recovery-review-2026-12-19.md` (ревью v1) и
 `docs/audit/boot-recovery-fixes-2026-12-19.md` (доработка).
 
+**Выкатка и проверка на Production (ФАКТ, 20.12.2026).** Коммиты `6ac8d09` → `63c85d9` → `d69b3f9` →
+`a0bd900` слиты fast-forward в `main`; Vercel: `onitask-2qcylb7uv`, затем `onitask-ju3m1oenm` (Ready).
+Прод отдаёт: `/api/build` = sha HEAD; inline-скрипт в HTML на месте (`_r`, `_rb`, `MAX=3`, `RESET_AFTER=15000`,
+`__onitask_reload_state`); HTML с `cache-control: no-store, must-revalidate`; `/icons/*.svg` —
+`public, max-age=31536000, immutable` (no-store на статику больше не попадает).
+**Решающий эксперимент:** после следующего деплоя edge отдал СВЕЖИЙ документ (вшитая сборка = `/api/build`,
+`age: 0`) ⇒ цепочка «деплой → релоад с `_r` → свежий документ → новые чанки» проходит насквозь. Query-строку
+edge при этом игнорирует (одинаковый etag для `/`, `/?_r=…`, `/?other=1`) — но запись edge обновляется на деплое,
+поэтому свежий документ доезжает и по антикэш-адресу.
+
 **Проверено на собранном HTML (ФАКТ, локальный `next build` + `next start`).** `/` и `/flowboard` →
 `no-store, must-revalidate`; `/icons/desk.svg` и `/flowboard-assets/*.svg` → `public, max-age=0`;
 inline-скрипт в `<head>` присутствует (второе вхождение текста — в RSC-payload, не исполняется).
