@@ -4655,3 +4655,29 @@ EXECUTE у PUBLIC (grantee=0) и у явно выданного `anon` (grantee 
 все от `postgres`; `pg_cron` работает. Периодическая проверка
 `public_exec=0` / `anon_reach=0` с записью в `onitask_private.guard_audit`
 реализуема — счётчики читаются корректно (проверено: 0 = чисто).
+
+**Раунд 6 (2026-12-19) — ревью раунда 3 (PASS_WITH_FIXES), закрыты R3-M1 и
+R3-M2.** Ревьюер подтвердил эмпирически fail-closed для шагов GRANT/ALTER.
+Осталось 3 MINOR:
+- **R3-M1 закрыт:** внешний EXCEPTION-обработчик гарда убран — непредвиденная
+  ошибка вне раздельных скоупов валит DDL (fail-closed). Шаги 1-4 каждый в
+  своём `BEGIN ... EXCEPTION ... END`. Коммит `07bdf59`.
+- **R3-M2 закрыт:** добавлена read-only `public.guard_health_snapshot()`
+  (STABLE, SECURITY DEFINER, `SET search_path = ''`) — отдаёт JSON с
+  метриками (`public_exec`, `anon_reach`, `auth_reach`,
+  `mutable_search_path`, `guard_audit_rows`, `guard_active`, последние 10
+  записей аудита). Доступна только `service_role` (гард закрывает её сам),
+  `anon`/`authenticated` — нет. Это внешний путь чтения аудита:
+  `onitask_private` PostgREST не экспонирует.
+- **R3-M3 вынесен** за миграцию как операционное решение владельца (периодическая
+  проверка через pg_cron). Реализуемость подтверждена: 27 активных cron-задач
+  от `postgres`, `pg_cron` работает, счётчики читаются корректно (0 = чисто).
+
+**Состояние миграции 180 на `07bdf59`:** 4 функции гарда + снимок в `public`.
+Закрыты оба пути получения PUBLIC-EXECUTE (CREATE и последующий GRANT).
+Проверено на боевой БД в откатываемых транзакциях: новая функция закрыта
+(anon=false, pub=false, svc=true, search_path задан), аргумент DEFAULT
+разбирается, явный search_path автора не перетирается, `CREATE OR REPLACE`
+сохраняет намеренный GRANT authenticated, обход через GRANT TO PUBLIC/anon
+перекрыт, снимок корректен и доступен только service_role, идемпотентность
+подтверждена, откат чистый, baseline без изменений.
