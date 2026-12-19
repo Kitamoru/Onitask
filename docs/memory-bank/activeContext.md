@@ -4633,3 +4633,25 @@ NULL во всех 365; `task_comments.parent_id/ref_task_id/edited_at/deleted_a
 риска, запись попадёт в `onitask_private.guard_audit` (теперь читается
 `service_role`). Рекомендация: правило «функции в `public` создаёт только
 `postgres`» + периодическая проверка `public_exec=0` / `anon_reach=0`.
+
+**Раунд 5 (2026-12-19) — закрыт обход гарда через отдельный GRANT.**
+Обнаружено владельцем при проверке: гард срабатывал только на
+`CREATE FUNCTION` / `CREATE OR REPLACE FUNCTION`, поэтому явный
+`GRANT EXECUTE ON FUNCTION ... TO PUBLIC`, выполненный ПОСЛЕ CREATE,
+проходил мимо — функция оставалась с PUBLIC-EXECUTE, аудит пуст. ФАКТ:
+у события GRANT в `pg_event_trigger_ddl_commands()` нет ни OID цели, ни
+схемы, ни object_identity (только `command_tag='GRANT'` и
+`object_type='FUNCTION'`), поэтому по событию определить адресата нельзя.
+Исправление: добавлена функция `onitask_private.guard_revoke_public_execute()` —
+после любого GRANT на FUNCTION сканирует все функции `public` и снимает
+EXECUTE у PUBLIC (grantee=0) и у явно выданного `anon` (grantee = OID роли —
+различимо от PUBLIC). Явный грант `authenticated` не трогается (намеренный:
+`task_full_id`, `send_alert_immediate`, `get_task_feed`). В контрольный блок
+добавлена проверка (f) на оба гранта. Коммит `ce09df9`. Проверено на боевой
+БД: `bypass_pub=false`, `bypass_anon=false`, намеренный `authenticated`
+сохранён, аудит пуст, идемпотентность и чистота отката подтверждены.
+
+**Периодическая проверка (ДОП., реализуема):** в БД 27 активных cron-задач,
+все от `postgres`; `pg_cron` работает. Периодическая проверка
+`public_exec=0` / `anon_reach=0` с записью в `onitask_private.guard_audit`
+реализуема — счётчики читаются корректно (проверено: 0 = чисто).
