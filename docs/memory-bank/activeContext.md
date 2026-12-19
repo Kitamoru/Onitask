@@ -35,6 +35,20 @@ service_role` поверх этого PUBLIC-грант не убирает. Н�
 ошибок; 5 RPC живы (3/0/3/5/1); 8 вьюх читаемы; anon → 42501; before/after по 16
 метрикам DIFF_COUNT=0; идемпотентна. Метрики: SD-PUBLIC 6→0, вьюхи без invoker 8→0,
 утечки привилегий 15→0, MAINTAIN 32→0, INSERT-политики workspaces 3→2.
+**Выкатка (ФАКТ, 2026-12-19):** миграции 177 и 178 применены к Production БД,
+записаны в `supabase_migrations.schema_migrations` (20261219160000 / 20261219170000).
+Метрики после: SD-PUBLIC 6→0, вьюхи без invoker 8→0, утечки привилегий 15→0,
+MAINTAIN 32→0, INSERT-политики workspaces 3→2. Проверка через PostgREST:
+anon → 401 по всем 5 RPC и пустые вьюхи; service_role → 200 по всем 5 RPC и всем
+8 вьюхам; живое приложение `/flowboard` → 200.
+
+**Регресс 177 → миграция 178:** `security_invoker=true` требует, чтобы ВЫЗЫВАЮЩИЙ
+имел привилегии на базовые таблицы. `bottleneck_columns` читает `tracker.columns`, а
+у `service_role` не было SELECT на неё (единственный такой объект в public/tracker) —
+PostgREST отдавал 403. Фикс: `GRANT SELECT ON tracker.columns TO service_role`
+(anon и authenticated намеренно не получают — иначе вернулась бы видимость
+`tracker.columns` через вьюху, работавшую от имени владельца).
+
 ## Доска Onitask: падение «Application error» и пустая доска закрыты (2026-12-15) ✅
 
 **Симптом у владельца:** после маршрута «Стол → Флоуборд» доска Onitask
