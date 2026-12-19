@@ -38,8 +38,7 @@ export function TelegramChatsCard({
 
       {chats.length === 0 ? (
         <p className="text-[13px] text-text-faint">
-          Чат привязывается командой /chat в групповом чате — её выдаёт
-          администратор доски.
+          Чат привязывается командой /chat в групповом чате.
         </p>
       ) : (
         <ul className="flex flex-col gap-2">

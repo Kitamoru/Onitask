@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef, useState } from "react";
 import { Card } from "@/components/ui/desk-ui/Card";
 import { TextInput } from "@/components/ui/desk-ui/TextInput";
 import { ToggleSwitch } from "@/components/ui/desk-ui/ToggleSwitch";
@@ -32,6 +33,25 @@ export function StoryPointCostCard({
   doneTasks?: StoryPointDoneTask[];
   disabled?: boolean;
 }) {
+  // Высота раскрытого содержимого ИЗМЕРЯЕТСЯ, а не задаётся константой:
+  // раньше стояло max-h-[900px], а содержимое (5 шкал × поле + выбор эталона +
+  // пояснение) выше — нижняя часть карточки обрезалась.
+  // ResizeObserver нужен, чтобы пересчитывать высоту при переносе текста
+  // (изменение ширины окна): устаревшая maxHeight снова обрезала бы низ.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [maxHeight, setMaxHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const update = () => setMaxHeight(el.scrollHeight + 24);
+    update();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   return (
     <Card>
       <div className="mb-2 flex items-center justify-between">
@@ -47,8 +67,12 @@ export function StoryPointCostCard({
         Story Points — относительная оценка сложности по шкале 1, 2, 3, 5, 8. Укажите для каждого значения ориентир времени и одну завершённую задачу-эталон, чтобы агент учитывал калибровку команды.
       </p>
 
-      <div className={`overflow-hidden transition-all duration-300 ease-in-out ${enabled ? "max-h-[900px] opacity-100" : "max-h-0 opacity-0"}`} aria-hidden={!enabled}>
-        <div className="flex flex-col gap-4">
+      <div
+        className={`overflow-hidden transition-all duration-300 ease-in-out ${enabled ? "opacity-100" : "max-h-0 opacity-0"}`}
+        style={{ maxHeight: enabled ? (maxHeight ?? undefined) : 0 }}
+        aria-hidden={!enabled}
+      >
+        <div ref={bodyRef} className="flex flex-col gap-4">
           {DEFAULT_STORY_POINT_VALUES.map((sp) => {
             const value = hoursBySp[String(sp)] ?? DEFAULT_STORY_POINT_RANGES[String(sp)];
             const rangeError = storyPointTimeRangeError(value);
