@@ -71,6 +71,8 @@ HTML или service worker) — иначе деплой удаляет её те
 (`ErrorScreen` повторял перезагрузку раз в минуту — это и было «несколько загрузок подряд»).
 
 **Фикс (коммит `6da3e4d`, в `main`, Vercel Production `onitask-nbh2orjcu` Ready).**
+> Историческая версия — не помогла; актуальное состояние кода см. раздел выше (коммиты `6ac8d09`, `63c85d9`).
+> Ниже — что было в этой версии, чтобы не путать при чтении истории.
 * `src/lib/reloadPolicy.ts` — правила перезагрузки чистыми функциями: `buildFreshUrl` (параметр-антикэш ⇒ новый
   ключ кэша), `stripFreshParam`, `isChunkLoadError`, `shouldReloadForChunkError` (окно защиты от петли);
 * `src/lib/hardReload.ts` — `hardReload()` через `location.replace` с параметром-антикэшем + `cleanFreshParam()`
@@ -78,6 +80,9 @@ HTML или service worker) — иначе деплой удаляет её те
 * `ErrorScreen` и `BuildWatcher` переведены на `hardReload()`.
 * Тест `tests/lib/reloadPolicy.test.ts` (12) — исполняет код; мутацией проверено, что без параметра-антикэша
   падают 2 теста. Прогон: 134 файла / 1432 теста, tsc 0.
+> **В актуальной версии:** `cleanFreshParam()` и `stripFreshParam()` больше нет (чистку делает inline-скрипт),
+> `BuildWatcher` удалён (его задачу закрывает inline-скрипт), а `hardReload()` — ручная перезагрузка
+> (лимит попыток не применяет) рядом с `requestReload()` (автоматика с бюджетом).
 
 **Урок на будущее.** Каждый деплой в Vercel ломает открытые WebView до перезагрузки — это не баг, а механизм
 Next.js; лечится именно перезагрузкой с обходом кэша документа (обычный reload() в WebView недостаточен).

@@ -18,9 +18,9 @@
 //
 // БЮДЖЕТ (после ревью 2026-12-19) — ровно те же правила, что в
 // src/lib/reloadPolicy.ts, откуда берутся все константы:
-//  • счётчик попыток живёт в URL (`_r=<ts>.<n>`) И в sessionStorage;
-//    URL переживает перезагрузку без хранилища ⇒ петля невозможна даже при
-//    недоступном sessionStorage;
+//  • счётчик попыток живёт в URL (`_r=<ts>.<n>`), в sessionStorage и в
+//    состоянии окна; URL переживает перезагрузку без хранилища ⇒ петля
+//    невозможна даже при недоступном sessionStorage;
 //  • внутри одного документа перезагрузка инициируется один раз;
 //  • между документами — не больше RELOAD_MAX_ATTEMPTS;
 //  • гард по сборке: если уже перезагружались ради текущей серверной сборки,
@@ -35,8 +35,10 @@
 
 import {
   BUILD_PARAM,
+  CHUNK_ERROR_PATTERN,
   FRESH_PARAM,
   RELOAD_AT_KEY,
+  RELOAD_BOOT_FLAG,
   RELOAD_COUNT_KEY,
   RELOAD_FOR_BUILD_KEY,
   RELOAD_MAX_ATTEMPTS,
@@ -51,19 +53,27 @@ const BUILD_CHECK_INTERVAL_MS = 60_000;
  * Текст inline-скрипта.
  *
  * Параметры подставляются в тело скрипта — он должен быть самодостаточным.
+ * Значения вставляются через JSON.stringify, чтобы кавычки и обратные
+ * слэши в сборке не сломали тело скрипта.
  */
 export function buildReloadBootstrapScript(buildSha: string): string {
   return `(function () {
-  var FRESH = "${FRESH_PARAM}";
-  var BUILD_PARAM = "${BUILD_PARAM}";
-  var KEY_AT = "${RELOAD_AT_KEY}";
-  var KEY_N = "${RELOAD_COUNT_KEY}";
-  var KEY_BUILD = "${RELOAD_FOR_BUILD_KEY}";
-  var STATE_KEY = "${RELOAD_STATE_KEY}";
+  // Скрипт должен быть идемпотентным: если он окажется в документе дважды,
+  // получится две независимые системы перезагрузки (тот же класс дефекта,
+  // что был в P0-1).
+  if (window[${JSON.stringify(RELOAD_BOOT_FLAG)}]) return;
+  window[${JSON.stringify(RELOAD_BOOT_FLAG)}] = true;
+
+  var FRESH = ${JSON.stringify(FRESH_PARAM)};
+  var BUILD_PARAM = ${JSON.stringify(BUILD_PARAM)};
+  var KEY_AT = ${JSON.stringify(RELOAD_AT_KEY)};
+  var KEY_N = ${JSON.stringify(RELOAD_COUNT_KEY)};
+  var KEY_BUILD = ${JSON.stringify(RELOAD_FOR_BUILD_KEY)};
+  var STATE_KEY = ${JSON.stringify(RELOAD_STATE_KEY)};
   var MAX = ${RELOAD_MAX_ATTEMPTS};
   var RESET_AFTER = ${RELOAD_RESET_AFTER_MS};
-  var BUILD = "${buildSha}";
-  var CHUNK_RE = /ChunkLoadError|Loading chunk [\\w-]+ failed|Failed to fetch dynamically imported module|error loading dynamically imported module/i;
+  var BUILD = ${JSON.stringify(buildSha)};
+  var CHUNK_RE = new RegExp(${JSON.stringify(CHUNK_ERROR_PATTERN)}, "i");
 
   function store() {
     try { return window.sessionStorage; } catch (e) { return null; }
@@ -95,9 +105,10 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   function state() {
     var s = window[STATE_KEY];
     if (!s || typeof s !== "object") {
-      s = { initiated: false, serverBuild: null };
+      s = { initiated: false, serverBuild: null, attempts: 0 };
       try { window[STATE_KEY] = s; } catch (e) {}
     }
+    if (typeof s.attempts !== "number") s.attempts = 0;
     return s;
   }
   function href() {
@@ -106,23 +117,23 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   function param(name) {
     try { return new URL(href()).searchParams.get(name); } catch (e) { return null; }
   }
-  // Счётчик из URL: "_r=<ts>.<n>". Если части с номером попытки нет
-  // (формат прежней версии) — попытка была, параметр ведь не сам по себе
-  // появляется.
+  // Счётчик из URL: "_r=<ts>.<n>". Разбор ровно такой же, как в
+  // parseFreshCounter (reloadPolicy.ts): нечитаемое значение ⇒ попыток 0,
+  // старый формат без номера попытки ⇒ попытка 1.
   function freshCounter() {
     var raw = param(FRESH);
     if (!raw) return { at: 0, attempts: 0 };
     var parts = raw.split(".");
     var at = parseInt(parts[0], 10);
+    if (isNaN(at)) return { at: 0, attempts: 0 };
     var n = parts.length > 1 ? parseInt(parts[1], 10) : 1;
-    if (isNaN(at)) at = 0;
-    if (isNaN(n)) n = 0;
+    if (isNaN(n)) return { at: 0, attempts: 0 };
     return { at: at, attempts: n };
   }
   function counter() {
     var f = freshCounter();
     return {
-      attempts: Math.max(readNum(KEY_N), f.attempts),
+      attempts: Math.max(readNum(KEY_N), f.attempts, state().attempts),
       lastAt: Math.max(readNum(KEY_AT), f.at)
     };
   }
@@ -140,6 +151,15 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     if (g && server && g === server && g !== embedded) return false;
     return true;
   }
+  // Переход по URL. location.reload() НЕ меняет адрес ⇒ счётчик попыток
+  // в следующий документ не поедет, а без хранилища бюджет потерялся бы
+  // и перезагрузка могла бы зациклиться. Поэтому такой переход запрещён:
+  // лучше экран ошибки с ручной кнопкой, чем петля.
+  function navigate(url) {
+    try { window.location.replace(url); return true; } catch (e) {}
+    try { window.location.assign(url); return true; } catch (e) {}
+    return false;
+  }
   function reload(forBuild) {
     var c = counter();
     var g = guard();
@@ -153,24 +173,13 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     if (newGuard) u.searchParams.set(BUILD_PARAM, newGuard);
     else u.searchParams.delete(BUILD_PARAM);
     state().initiated = true;
-    var ok = false;
-    try {
-      window.location.replace(u.toString());
-      ok = true;
-    } catch (e) {
-      try {
-        window.location.href = u.toString();
-        ok = true;
-      } catch (e2) {
-        try { window.location.reload(); ok = true; } catch (e3) { ok = false; }
-      }
-    }
-    // Переход не состоялся — гард и счётчик не трогаем: иначе неудачная
-    // попытка заблокировала бы восстановление навсегда.
-    if (!ok) {
+    if (!navigate(u.toString())) {
+      // Переход не состоялся — гард и счётчик не трогаем: иначе неудачная
+      // попытка заблокировала бы восстановление навсегда.
       state().initiated = false;
       return false;
     }
+    state().attempts = next.attempts;
     write(KEY_AT, String(next.lastAt));
     write(KEY_N, String(next.attempts));
     if (newGuard) write(KEY_BUILD, newGuard);
@@ -222,6 +231,10 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   // единственным носителем счётчика, и без него бюджет петли исчез бы.
   (function persistAndClean() {
     var c = counter();
+    // Запоминаем счётчик в состоянии окна: SPA-переход уводит параметр
+    // _r из адресной строки, а хранилище может быть недоступно — без этого
+    // бюджет инцидента обнулился бы (D-8 ревью v2).
+    state().attempts = c.attempts;
     var ok = write(KEY_AT, String(c.lastAt));
     if (!write(KEY_N, String(c.attempts))) ok = false;
     var g = guard();
@@ -240,6 +253,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   // иначе следующий деплой уже не смог бы перезагрузиться сам.
   setTimeout(function () {
     if (state().initiated) return;
+    state().attempts = 0;
     write(KEY_AT, "0");
     write(KEY_N, "0");
     try {

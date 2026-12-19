@@ -20,6 +20,7 @@ import {
   BUILD_PARAM,
   FRESH_PARAM,
   RELOAD_AT_KEY,
+  RELOAD_BOOT_FLAG,
   RELOAD_COUNT_KEY,
   RELOAD_FOR_BUILD_KEY,
   RELOAD_MAX_ATTEMPTS,
@@ -192,6 +193,8 @@ interface SandboxOptions {
   storageBroken?: boolean;
   href?: string;
   navigateFails?: boolean;
+  /** location.reload() работает, даже когда переход по URL невозможен. */
+  reloadAllowed?: boolean;
   initiated?: boolean;
   knownServerBuild?: string | null;
 }
@@ -200,11 +203,16 @@ interface Sandbox {
   store: Map<string, string>;
   calls: { replaced: string[]; assigned: string[]; reloaded: number };
   loadDocument(): void;
+  /** Повторный запуск скрипта в том же документе (без сброса флагов). */
+  rerunScript(): void;
   fire(type: string, event: unknown): void;
   fireResetTimer(): void;
   fireBuildCheck(): void;
   href(): string;
   navigations(): number;
+  listenerCount(type: string): number;
+  setHref(value: string): void;
+  setServerBuild(value: string | null): void;
 }
 
 /**
@@ -226,8 +234,13 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
       calls.replaced.push(url);
       currentHref = url;
     },
-    reload: () => {
+    assign: (url: string) => {
       if (opts.navigateFails) throw new Error('blocked');
+      calls.assigned.push(url);
+      currentHref = url;
+    },
+    reload: () => {
+      if (opts.navigateFails && !opts.reloadAllowed) throw new Error('blocked');
       calls.reloaded += 1;
     },
   };
@@ -267,20 +280,27 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
     addEventListener: () => {},
   };
 
+  let serverBuild = opts.serverBuild ?? null;
   const fetchMock = async () => ({
     ok: true,
-    json: async () => ({ build: opts.serverBuild ?? null }),
+    json: async () => ({ build: serverBuild }),
   });
 
-  function loadDocument(): void {
-    win[RELOAD_STATE_KEY] = {
-      initiated: opts.initiated ?? false,
-      serverBuild: opts.knownServerBuild ?? null,
-    };
+  function runScript(): void {
     const script = buildReloadBootstrapScript(opts.buildSha ?? EMBEDDED);
     // eslint-disable-next-line no-new-func
     const fn = new Function('window', 'document', 'fetch', 'setInterval', 'setTimeout', 'URL', script);
     fn(win, doc, fetchMock, (cb: () => void) => intervals.push(cb), (cb: () => void) => timeouts.push(cb), URL);
+  }
+
+  function loadDocument(): void {
+    // Новый документ: состояние окна и флаг запуска скрипта обнуляются.
+    delete win[RELOAD_BOOT_FLAG];
+    win[RELOAD_STATE_KEY] = {
+      initiated: opts.initiated ?? false,
+      serverBuild: opts.knownServerBuild ?? null,
+    };
+    runScript();
   }
 
   function fire(type: string, event: unknown): void {
@@ -291,6 +311,7 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
     store,
     calls,
     loadDocument,
+    rerunScript: runScript,
     fire,
     fireResetTimer: () => {
       for (const cb of timeouts) cb();
@@ -300,6 +321,13 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
     },
     href: () => currentHref,
     navigations: () => calls.replaced.length + calls.assigned.length + calls.reloaded,
+    listenerCount: (type: string) => (listeners[type] ?? []).length,
+    setHref: (value: string) => {
+      currentHref = value;
+    },
+    setServerBuild: (value: string | null) => {
+      serverBuild = value;
+    },
   };
 }
 
@@ -439,7 +467,7 @@ describe('inline-скрипт восстановления (реально ис�
     expect(sandbox.calls.replaced.length).toBe(1);
   });
 
-  it('гард по сборке не блокирует ветку «ошибка чанка»', () => {
+  it('гард по сборке блокирует и ветку «ошибка чанка» (P1-2 закрыт)', () => {
     const sandbox = createSandbox({
       serverBuild: 'bbb222',
       knownServerBuild: 'bbb222',
@@ -508,6 +536,8 @@ interface ReactEnv {
   navigations(): number;
   /** Имитация следующего документа: состояние окна обнуляется, адрес — нет. */
   newDocument(): void;
+  /** Имитация SPA-перехода: адрес меняется, состояние окна — нет. */
+  setHref(value: string): void;
 }
 
 const originalWindow = (globalThis as { window?: unknown }).window;
@@ -531,8 +561,13 @@ function createReactEnv(opts: SandboxOptions = {}): ReactEnv {
       calls.replaced.push(url);
       currentHref = url;
     },
-    reload: () => {
+    assign: (url: string) => {
       if (opts.navigateFails) throw new Error('blocked');
+      calls.assigned.push(url);
+      currentHref = url;
+    },
+    reload: () => {
+      if (opts.navigateFails && !opts.reloadAllowed) throw new Error('blocked');
       calls.reloaded += 1;
     },
   };
@@ -580,7 +615,11 @@ function createReactEnv(opts: SandboxOptions = {}): ReactEnv {
       win[RELOAD_STATE_KEY] = {
         initiated: false,
         serverBuild: opts.knownServerBuild ?? null,
+        attempts: 0,
       };
+    },
+    setHref: (value: string) => {
+      currentHref = value;
     },
   };
 }
@@ -740,6 +779,11 @@ describe('паритет inline-скрипта и React-пути', () => {
       opts: { serverBuild: EMBEDDED, initiated: true },
       embedded: EMBEDDED,
     },
+    {
+      name: 'испорченный параметр _r в адресе',
+      opts: { serverBuild: EMBEDDED, href: 'https://onitask.vercel.app/boards?_r=abc' },
+      embedded: EMBEDDED,
+    },
   ];
 
   for (const scenario of scenarios) {
@@ -768,4 +812,135 @@ describe('паритет inline-скрипта и React-пути', () => {
       );
     });
   }
+});
+
+describe('доработки по ревью v2 (D-1, D-5, D-7, D-8)', () => {
+  it('D-1: автоматика НЕ использует location.reload() — счётчик не уехал бы в URL', () => {
+    // location.replace и location.assign бросают, location.reload работает.
+    // reload() не меняет адрес ⇒ счётчик попыток в следующий документ не
+    // поедет ⇒ без хранилища бюджет потерялся бы и вышла бы петля.
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
+      navigateFails: true,
+      reloadAllowed: true,
+    });
+    sandbox.loadDocument();
+
+    sandbox.fire('error', chunkScriptError());
+
+    expect(sandbox.calls.reloaded).toBe(0);
+    expect(sandbox.navigations()).toBe(0);
+    expect(sandbox.store.get(RELOAD_COUNT_KEY)).toBe('0');
+  });
+
+  it('D-1: React-путь — тоже не перезагружает автоматически (тот же запрет)', async () => {
+    const env = createReactEnv({ navigateFails: true, reloadAllowed: true });
+    const { requestReload } = await loadHardReload(EMBEDDED);
+
+    expect(requestReload(1000)).toBe(false);
+    expect(env.calls.reloaded).toBe(0);
+  });
+
+  it('D-1: ручная кнопка перезагружает даже когда переход по URL невозможен', async () => {
+    const env = createReactEnv({ navigateFails: true, reloadAllowed: true });
+    const { hardReload } = await loadHardReload(EMBEDDED);
+
+    expect(hardReload(1000)).toBe(true);
+    expect(env.calls.reloaded).toBe(1);
+  });
+
+  it('D-5: второй запуск скрипта в том же документе ничего не добавляет', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+    sandbox.rerunScript();
+
+    expect(sandbox.listenerCount('error')).toBe(1);
+    expect(sandbox.listenerCount('unhandledrejection')).toBe(1);
+  });
+
+  it('D-7: периодическая проверка сборки ловит новый деплой', async () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sandbox.navigations()).toBe(0);
+
+    sandbox.setServerBuild('bbb222');
+    sandbox.fireBuildCheck();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(sandbox.navigations()).toBe(1);
+    expect(new URL(sandbox.href()).searchParams.get(BUILD_PARAM)).toBe('bbb222');
+  });
+
+  it('D-7: при активном гарде периодическая проверка не перезагружает', async () => {
+    const sandbox = createSandbox({
+      serverBuild: 'bbb222',
+      knownServerBuild: 'bbb222',
+      storage: { [RELOAD_FOR_BUILD_KEY]: 'bbb222' },
+    });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+
+    sandbox.fireBuildCheck();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(sandbox.navigations()).toBe(0);
+  });
+
+  it('D-8: SPA-переход без хранилища не обнуляет бюджет', () => {
+    // Документ загрузился со счётчиком в адресе (инцидент уже идёт), но
+    // sessionStorage недоступен. Внутренняя ссылка меняет адрес и уводит _r
+    // из адресной строки — без хранилища счётчик тогда обнулился бы, и лимит
+    // «3 попытки» перестал бы быть пределом. Состояние окна его переживает.
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
+      storageBroken: true,
+      href: 'https://onitask.vercel.app/boards?_r=1000.1',
+    });
+    sandbox.loadDocument();
+
+    sandbox.setHref('https://onitask.vercel.app/boards');
+    sandbox.fire('error', chunkScriptError());
+
+    expect(sandbox.navigations()).toBe(1);
+    expect(new URL(sandbox.href()).searchParams.get(FRESH_PARAM)).toContain('.2');
+  });
+
+  it('D-8: то же для React-пути', async () => {
+    const env = createReactEnv({
+      storageBroken: true,
+      href: 'https://onitask.vercel.app/boards?_r=1000.1',
+    });
+    const { requestReload } = await loadHardReload(EMBEDDED);
+    // Счётчик из адреса успел запомнить inline-скрипт при загрузке документа.
+    (globalThis as unknown as { window?: Record<string, unknown> }).window![RELOAD_STATE_KEY] = {
+      initiated: false,
+      serverBuild: null,
+      attempts: 1,
+    };
+    // SPA-переход уводит _r из адресной строки.
+    env.setHref('https://onitask.vercel.app/boards');
+
+    expect(requestReload(2000)).toBe(true);
+
+    expect(new URL(env.href()).searchParams.get(FRESH_PARAM)).toBe('2000.2');
+  });
+
+  it('D-8: React-путь запоминает прочитанный счётчик в состоянии окна', async () => {
+    // Носитель бюджета — состояние окна: переживает SPA-переход, который
+    // уводит _r из адресной строки. Счётчик запоминается даже тогда, когда
+    // перезагрузка запрещена: иначе после SPA-перехода бюджет обнулился бы.
+    const env = createReactEnv({
+      storageBroken: true,
+      href: 'https://onitask.vercel.app/boards?_r=1000.3',
+    });
+    const { requestReload } = await loadHardReload(EMBEDDED);
+
+    expect(requestReload(4000)).toBe(false);
+
+    const state = (globalThis as unknown as { window: Record<string, unknown> }).window[
+      RELOAD_STATE_KEY
+    ] as { attempts: number };
+    expect(state.attempts).toBe(3);
+  });
 });

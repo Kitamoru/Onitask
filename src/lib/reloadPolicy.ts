@@ -76,6 +76,25 @@ export const RELOAD_RESET_AFTER_MS = 15_000;
  */
 export const RELOAD_STATE_KEY = '__onitask_reload_state';
 
+/**
+ * Флаг «inline-скрипт уже выполнялся в этом документе».
+ *
+ * Скрипт самодостаточен и вставлен в документ напрямую. Если он попадёт в
+ * документ дважды, получится две независимые системы перезагрузки — тот же
+ * класс дефекта, что был в P0-1 (две системы вместо одной). Флаг делает
+ * запуск идемпотентным.
+ */
+export const RELOAD_BOOT_FLAG = '__onitask_reload_bootstrap';
+
+/**
+ * Шаблон распознавания ошибки загрузки чанка.
+ *
+ * Живёт здесь, а не дублируется текстом: inline-скрипт подставляет его в
+ * себя через RegExp, поэтому копии не могут разойтись (D-4 ревью v2).
+ */
+export const CHUNK_ERROR_PATTERN =
+  'ChunkLoadError|Loading chunk [\\w-]+ failed|Failed to fetch dynamically imported module|error loading dynamically imported module';
+
 /** Минимальный интерфейс sessionStorage, нужный правилам. */
 export interface ReloadStorage {
   getItem(key: string): string | null;
@@ -104,6 +123,15 @@ export interface ReloadWindowState {
   initiated: boolean;
   /** Последняя известная серверная сборка (null — ещё не знаем). */
   serverBuild: string | null;
+  /**
+   * Попытки, сделанные в этом документе.
+   *
+   * Нужны для SPA-переходов: внутренняя ссылка меняет адрес и обычно уводит
+   * `_r` из адресной строки, а если sessionStorage недоступен, счётчик был бы
+   * потерян — бюджет инцидента обнулился бы и «3 попытки» перестали бы быть
+   * пределом (D-8 ревью v2). Состояние окна переживает такие переходы.
+   */
+  attempts: number;
 }
 
 /**
@@ -298,10 +326,14 @@ export function stripReloadParams(href: string): string {
  */
 export function getReloadWindowState(win: unknown): ReloadWindowState {
   const w = win as Record<string, unknown> | null | undefined;
-  if (!w) return { initiated: false, serverBuild: null };
+  if (!w) return { initiated: false, serverBuild: null, attempts: 0 };
   const existing = w[RELOAD_STATE_KEY] as ReloadWindowState | undefined;
-  if (existing && typeof existing === 'object') return existing;
-  const state: ReloadWindowState = { initiated: false, serverBuild: null };
+  if (existing && typeof existing === 'object') {
+    // Состояние могло быть создано прошлой версией скрипта — дополняем его.
+    if (typeof existing.attempts !== 'number') existing.attempts = 0;
+    return existing;
+  }
+  const state: ReloadWindowState = { initiated: false, serverBuild: null, attempts: 0 };
   try {
     w[RELOAD_STATE_KEY] = state;
   } catch {
@@ -319,7 +351,5 @@ export function getReloadWindowState(win: unknown): ReloadWindowState {
 export function isChunkLoadError(error: { name?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
   const text = `${error.name ?? ''} ${error.message ?? ''}`;
-  return /ChunkLoadError|Loading chunk [\w-]+ failed|Failed to fetch dynamically imported module|error loading dynamically imported module/i.test(
-    text,
-  );
+  return new RegExp(CHUNK_ERROR_PATTERN, 'i').test(text);
 }

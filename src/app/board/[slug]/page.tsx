@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
+import { hardReload } from '@/lib/hardReload';
 import { BoardViewEdit } from '@/components/board';
 import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
 import type { ExternalLink } from '@/components/desk-create/ExternalLinksCard';
@@ -268,7 +269,7 @@ export default function BoardDetailPage() {
             {authError || error}
           </p>
           <button
-            onClick={() => window.location.reload()}
+            onClick={() => hardReload()}
             style={{
               fontFamily: "var(--font-family-base, system-ui, sans-serif)",
               fontSize: '14px',

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { getPreferredView } from '@/lib/viewPreference';
 import { markPerf } from '@/lib/perf/timings';
+import { hardReload } from '@/lib/hardReload';
 import { needsBoardCreation } from '@/lib/onboarding';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
 
@@ -143,7 +144,7 @@ export default function HomePage() {
           </p>
           {!isNotInTWA && (
             <button
-              onClick={() => window.location.reload()}
+              onClick={() => hardReload()}
               style={{
                 fontFamily: "var(--font-family-base, system-ui, sans-serif)",
                 fontSize: '14px',

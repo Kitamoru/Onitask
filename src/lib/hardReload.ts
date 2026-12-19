@@ -54,11 +54,20 @@ function paramValue(name: string): string | null {
 /**
  * Переход по URL.
  *
- * false — переход не состоялся (все способы бросили). Это важно: гард по
- * сборке ставится только после состоявшейся перезагрузки, иначе неудачная
- * попытка блокировала бы восстановление навсегда.
+ * Порядок: `location.replace` → `location.assign` → (только для ручной
+ * перезагрузки) `location.reload`.
+ *
+ * `location.reload()` НЕ меняет адрес, поэтому счётчик попыток (`_r`) в
+ * следующий документ не поедет, а если sessionStorage недоступен — бюджет
+ * потеряется и перезагрузка сможет зациклиться. Поэтому в автоматическом
+ * режиме такой переход запрещён: лучше экран ошибки с ручной кнопкой, чем
+ * петля. Ручная кнопка — исключение: там перезагрузку инициировал человек.
+ *
+ * false — переход не состоялся. Это важно: гард по сборке ставится только
+ * после состоявшейся перезагрузки, иначе неудачная попытка блокировала бы
+ * восстановление навсегда.
  */
-function navigate(url: string): boolean {
+function navigate(url: string, allowSameUrlReload: boolean): boolean {
   try {
     window.location.replace(url);
     return true;
@@ -66,11 +75,12 @@ function navigate(url: string): boolean {
     /* пробуем следующий способ */
   }
   try {
-    window.location.href = url;
+    window.location.assign(url);
     return true;
   } catch {
     /* пробуем следующий способ */
   }
+  if (!allowSameUrlReload) return false;
   try {
     window.location.reload();
     return true;
@@ -88,18 +98,28 @@ interface ReloadPlan {
 }
 
 /**
- * Собрать текущее состояние бюджета: счётчик (URL + хранилище), гард по
- * сборке (хранилище + URL) и состояние окна (общее с inline-скриптом).
+ * Собрать текущее состояние бюджета: счётчик (URL + хранилище + состояние
+ * окна), гард по сборке (хранилище + URL) и состояние окна (общее с
+ * inline-скриптом).
  */
 function planReload(): ReloadPlan {
   const storage = safeStorage();
   const stored = readStoredCounter(storage);
   const fresh = parseFreshCounter(paramValue(FRESH_PARAM));
-  const counter = mergeCounters(stored, {
-    attempts: fresh?.attempts ?? 0,
-    lastAt: fresh?.at ?? 0,
-  });
   const state = getReloadWindowState(typeof window === 'undefined' ? null : window);
+  const counter = mergeCounters(
+    mergeCounters(stored, {
+      attempts: fresh?.attempts ?? 0,
+      lastAt: fresh?.at ?? 0,
+    }),
+    // Попытки этого документа: переживают SPA-переход, который уводит `_r`
+    // из адресной строки (при недоступном хранилище счётчик иначе пропал бы).
+    { attempts: state.attempts, lastAt: 0 },
+  );
+  // Запоминаем счётчик в состоянии окна: SPA-переход уводит `_r` из
+  // адресной строки, а хранилище может быть недоступно — без этого бюджет
+  // инцидента обнулился бы (D-8 ревью v2).
+  state.attempts = counter.attempts;
   return {
     storage,
     counter,
@@ -132,13 +152,14 @@ function performReload(now: number, opts: { force: boolean; forBuild?: string | 
 
   const state = getReloadWindowState(window);
   state.initiated = true;
-  if (!navigate(url)) {
+  if (!navigate(url, opts.force)) {
     state.initiated = false;
     return false;
   }
   // Счётчик и гард пишем ПОСЛЕ состоявшейся перезагрузки: гард, поставленный
   // до попытки, заблокировал бы восстановление навсегда. Если хранилище
   // недоступно, счётчик всё равно уедет в URL следующего документа.
+  state.attempts = next.attempts;
   writeStoredCounter(plan.storage, next);
   writeStoredBuild(plan.storage, newGuard);
   return true;
@@ -148,8 +169,8 @@ function performReload(now: number, opts: { force: boolean; forBuild?: string | 
  * Автоматическая перезагрузка с общим бюджетом.
  *
  * Все механизмы (inline-скрипт в HTML, ErrorScreen) проходят через неё и
- * делят один бюджет: счётчик в URL + sessionStorage и флаг «в этом
- * документе уже перезагружались». Без общего бюджета каждый механизм
+ * делят один бюджет: счётчик в URL + sessionStorage + состоянии окна и флаг
+ * «в этом документе уже перезагружались». Без общего бюджета каждый механизм
  * считал бы попытки отдельно, и одна поломка давала бы серию перезагрузок
  * подряд — это и выглядело как «приложение грузится несколько раз подряд».
  *
