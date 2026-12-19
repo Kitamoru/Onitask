@@ -23,12 +23,16 @@ const { state, fakeClient } = vi.hoisted(() => {
     historyRows: [] as Row[],
     historyError: null as { message: string } | null,
     eqCalls: [] as Array<{ table: string; column: string; value: unknown }>,
+    selectCalls: [] as Array<{ table: string; columns: string }>,
   };
 
   const fakeClient = {
     from: (table: string) => {
       const self: Record<string, unknown> = {};
-      self.select = () => self;
+      self.select = (columns: string) => {
+        state.selectCalls.push({ table, columns });
+        return self;
+      };
       self.eq = (column: string, value: unknown) => {
         state.eqCalls.push({ table, column, value });
         return self;
@@ -41,11 +45,29 @@ const { state, fakeClient } = vi.hoisted(() => {
       self.then = (
         onFulfilled: (value: unknown) => unknown,
         onRejected?: (reason: unknown) => unknown,
-      ) =>
-        Promise.resolve({
-          data: table === 'task_column_history' ? state.historyRows : [],
-          error: table === 'task_column_history' ? state.historyError : null,
+      ) => {
+        // Если читатель выбрал удалённый столбец metadata, PostgREST в проде
+        // ответил бы 42703 — моделируем ровно это, чтобы тест ловил регресс
+        // поведением, а не текстом исходника.
+        const historySelect = state.selectCalls
+          .filter((c) => c.table === 'task_column_history')
+          .pop();
+        const selectsRemovedColumn = historySelect?.columns.includes('metadata') ?? false;
+        return Promise.resolve({
+          data:
+            table === 'task_column_history'
+              ? selectsRemovedColumn
+                ? []
+                : state.historyRows
+              : [],
+          error:
+            table === 'task_column_history'
+              ? selectsRemovedColumn
+                ? { message: '42703 column task_column_history.metadata does not exist' }
+                : state.historyError
+              : null,
         }).then(onFulfilled, onRejected);
+      };
       return self;
     },
   };
@@ -70,6 +92,7 @@ beforeEach(() => {
   ];
   state.historyError = null;
   state.eqCalls = [];
+  state.selectCalls = [];
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'http://localhost:54321';
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-role-test';
 });
@@ -79,6 +102,18 @@ describe('getTaskColumnHistory — чтение истории перемеще�
     const rows = await getTaskColumnHistory(WS, TASK);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ from_column: 'backlog', to_column: 'done' });
+  });
+
+  it('не выбирает удалённый столбец metadata (иначе 42703 и пустая история)', async () => {
+    const rows = await getTaskColumnHistory(WS, TASK);
+
+    // Фейк отдаёт 42703, если в выборке есть metadata, — тогда история была бы
+    // пустой. Непустой результат ⇒ удалённый столбец не выбирается.
+    expect(rows).toHaveLength(1);
+    const historySelect = state.selectCalls.find(
+      (c) => c.table === 'task_column_history',
+    );
+    expect(historySelect?.columns ?? '').not.toContain('metadata');
   });
 
   it('не фильтрует по несуществующему workspace_id в task_column_history', async () => {

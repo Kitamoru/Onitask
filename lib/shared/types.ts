@@ -382,7 +382,6 @@ export interface GetTaskContextResult {
     to_column: string;
     moved_by: string | null;
     moved_at: string;
-    metadata: Record<string, unknown> | null;
   }>;
   agent_events: Array<{
     tool: string;

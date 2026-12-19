@@ -384,8 +384,7 @@ job» устарело: enrichment больше не запускается на
       from_column: string | null,
       to_column:   string,
       moved_by:    string | null,
-      moved_at:    string,
-      metadata:    object | null
+      moved_at:    string
     }
   ],
   agent_events: [

@@ -162,10 +162,27 @@ $dups$;
 -- этой таблицы.
 -- ----------------------------------------------------------------------------
 DO $idx$
+DECLARE
+  v_unique boolean;
 BEGIN
   IF to_regclass('public.task_column_history') IS NULL THEN
     RAISE NOTICE '182: public.task_column_history отсутствует — индекс не создаётся';
     RETURN;
+  END IF;
+
+  -- Если индекс с таким именем уже есть, но он НЕ уникальный — это не тот
+  -- индекс, на который мы рассчитываем: инвариант (task_id, task_version)
+  -- остался бы незафиксированным, а миграция прошла бы с виду успешно.
+  SELECT i.indisunique INTO v_unique
+    FROM pg_class c
+    JOIN pg_index i ON i.indexrelid = c.oid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public'
+     AND c.relname = 'idx_task_column_history_task_version';
+
+  IF v_unique IS FALSE THEN
+    RAISE EXCEPTION
+      '182: индекс idx_task_column_history_task_version существует и не уникальный — пересоздать вручную';
   END IF;
 
   EXECUTE 'CREATE UNIQUE INDEX IF NOT EXISTS idx_task_column_history_task_version
@@ -182,7 +199,7 @@ DO $check$
 DECLARE
   v_table regclass;
   v_exists boolean;
-  v_index boolean;
+  v_unique boolean;
   v_rows bigint;
 BEGIN
   v_table := to_regclass('public.task_column_history');
@@ -204,15 +221,18 @@ BEGIN
     RAISE EXCEPTION '182: task_column_history.metadata всё ещё существует после DROP';
   END IF;
 
-  SELECT EXISTS (
-    SELECT 1 FROM pg_indexes
-    WHERE schemaname = 'public'
-      AND tablename = 'task_column_history'
-      AND indexname = 'idx_task_column_history_task_version'
-  ) INTO v_index;
+  -- Проверяем не имя, а признак уникальности: индекс с тем же именем, но
+  -- без UNIQUE, инвариант бы не зафиксировал.
+  SELECT i.indisunique INTO v_unique
+    FROM pg_class c
+    JOIN pg_index i ON i.indexrelid = c.oid
+    JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public'
+     AND c.relname = 'idx_task_column_history_task_version';
 
-  IF NOT v_index THEN
-    RAISE EXCEPTION '182: индекс idx_task_column_history_task_version не создан';
+  IF v_unique IS NOT TRUE THEN
+    RAISE EXCEPTION
+      '182: индекс idx_task_column_history_task_version не создан или не уникальный';
   END IF;
 
   EXECUTE 'SELECT count(*) FROM public.task_column_history' INTO v_rows;

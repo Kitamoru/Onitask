@@ -15,13 +15,21 @@ type Filter = [string, unknown];
 type Recorded = {
   payload: unknown;
   filters: Filter[];
+  selected?: string;
 };
 
-function fakeClient(error: { message: string } | null = null) {
+function fakeClient(
+  error: { message: string } | null = null,
+  rows: Array<{ id: string }> = [{ id: 'history-1' }],
+) {
   const recorded: Recorded[] = [];
   const chain = {
     update(payload: unknown) {
       recorded.push({ payload, filters: [] });
+      return chain;
+    },
+    select(columns: string) {
+      if (recorded.length > 0) recorded[recorded.length - 1].selected = columns;
       return chain;
     },
     eq(column: string, value: unknown) {
@@ -36,7 +44,7 @@ function fakeClient(error: { message: string } | null = null) {
       resolve: (value: unknown) => unknown,
       reject?: (reason: unknown) => unknown,
     ) {
-      return Promise.resolve({ data: [], error }).then(resolve, reject);
+      return Promise.resolve({ data: rows, error }).then(resolve, reject);
     },
   };
 
@@ -93,6 +101,22 @@ describe('stampTaskMoveActor', () => {
     ).toBe(false);
 
     expect(recorded).toHaveLength(0);
+  });
+
+  it('нет строки под эту версию — не молчим: предупреждение в лог, успех не возвращаем', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { client } = fakeClient(null, []);
+
+    const ok = await stampTaskMoveActor(client, {
+      taskId: 'task-1',
+      taskVersion: 7,
+      actorWorkerId: 'worker-9',
+      source: 'test',
+    });
+
+    expect(ok).toBe(false);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('ошибка БД не ломает перемещение — тихо логируем и идём дальше', async () => {

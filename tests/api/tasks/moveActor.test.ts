@@ -56,8 +56,12 @@ function buildSupabase(taskRow: Record<string, unknown>) {
       const chain: Record<string, unknown> = {};
       const self = () => chain;
       chain.select = (columns?: string) => {
-        call.op = 'select';
-        call.payload = columns;
+        // UPDATE-запрос тоже заканчивается .select(...) (RETURNING) — операция
+        // остаётся 'update', payload не перетирается списком колонок.
+        if (call.op !== 'update') {
+          call.op = 'select';
+          call.payload = columns;
+        }
         return self();
       };
       chain.update = (payload: unknown) => {
@@ -93,7 +97,12 @@ function buildSupabase(taskRow: Record<string, unknown>) {
         error: null,
       });
       chain.then = (resolve: (value: unknown) => unknown) =>
-        resolve({ data: [], error: null });
+        resolve({
+          // UPDATE в task_column_history возвращает обновлённые строки
+          // (RETURNING) — в проде строка одна.
+          data: table === 'task_column_history' ? [{ id: 'history-1' }] : [],
+          error: null,
+        });
       return chain;
     },
     channel: () => ({ send: async () => undefined }),

@@ -743,14 +743,13 @@ export async function getTaskColumnHistory(
     to_column: string;
     moved_by: string | null;
     moved_at: string;
-    metadata: Record<string, unknown> | null;
   }>
 > {
   try {
     const supabase = getSupabaseClient();
 
     // У task_column_history НЕТ столбца workspace_id (состав: id, task_id,
-    // from_column, to_column, moved_by, task_version, metadata, moved_at).
+    // from_column, to_column, moved_by, task_version, moved_at).
     // Фильтр по нему давал 42703 — PostgREST отвечал ошибкой, она глоталась
     // catch'ем, и агент ВСЕГДА получал пустую историю перемещений.
     //
@@ -766,9 +765,13 @@ export async function getTaskColumnHistory(
 
     if (taskError || !task) return [];
 
+    // ВАЖНО: столбец metadata удалён миграцией 182. Если оставить его в
+    // выборке, PostgREST ответит 42703, ошибка уйдёт в ветку "error → []" —
+    // и агент снова получит ПУСТУЮ историю перемещений (ровно тот класс
+    // отказа, который этот модуль уже чинил).
     const { data, error } = await supabase
       .from('task_column_history')
-      .select('from_column, to_column, moved_by, moved_at, metadata')
+      .select('from_column, to_column, moved_by, moved_at')
       .eq('task_id', taskId)
       .order('moved_at', { ascending: false });
     if (error) return [];
@@ -777,7 +780,6 @@ export async function getTaskColumnHistory(
       to_column: string;
       moved_by: string | null;
       moved_at: string;
-      metadata: Record<string, unknown> | null;
     }>;
   } catch {
     return [];

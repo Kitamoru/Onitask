@@ -56,17 +56,29 @@ export async function stampTaskMoveActor(
   }
 
   try {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('task_column_history')
       .update({ moved_by: actorWorkerId })
       .eq('task_id', taskId)
       .eq('task_version', taskVersion)
-      .is('moved_by', null);
+      .is('moved_by', null)
+      .select('id');
 
     if (error) {
       console.warn(
         `[move-actor] не удалось проставить актора перемещения (${source ?? 'unknown'}):`,
         error.message,
+      );
+      return false;
+    }
+
+    if (!data || data.length === 0) {
+      // Строки под эту версию нет (перемещение не создало записи истории —
+      // колонка не менялась, или версия не та). Перемещение состоялось, но
+      // осталось без актора: это не ошибка выкатки, но и не успех — молчать
+      // об этом нельзя, иначе «Система» в ленте будет неотличима от сбоя.
+      console.warn(
+        `[move-actor] строка истории не найдена (${source ?? 'unknown'}): task=${taskId} version=${taskVersion}`,
       );
       return false;
     }
