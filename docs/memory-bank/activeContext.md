@@ -1,3 +1,48 @@
+## Остаточный риск безопасности после 177+178 (2026-12-19) — P0 закрыт, долг найден
+
+**Отчёт:** `docs/audit/residual-security-risk-2026-12-19.md`
+
+**Уточнение к исходному аудиту (ФАКТ, снято с боевой БД):** «P0: 5 RPC с EXECUTE
+у PUBLIC» — не полная картина. Миграция 177 закрыла 6 SD-функций, но в `public`
+**39 функций** до сих пор с PUBLIC-EXECUTE (из 112), **45** достижимы ролью `anon`
+(6 из них — с явным `anon=X` в ACL, без PUBLIC: все `gc_*`). Из 39 — 26 триггерных
+(через RPC не вызываются), 13 обычных, **ни одной SECURITY DEFINER**.
+
+**Почему не P0 (ФАКТ + ВЫВОД):** все 39 — `SECURITY INVOKER`, единственный
+обход RLS (`SECURITY DEFINER`) закрыт (`sd_anon_exec=0`, `sd_auth_exec=0`).
+Пробы anon через PostgREST: 19 callable функций — 12 возвращают пусто (RLS),
+4 дают 401/405, **единственная фактическая утечка — `vector_index_health()`**
+(имена индексов, таблиц, `row_count`).
+
+**Advisor после 177+178 (ФАКТ):** security — 49 замечаний: 37x WARN
+`function_search_path_mutable` (все — INVOKER, без `SET search_path` вообще;
+все SD-функции `public` уже имеют search_path, 63/63) + 12x INFO
+`rls_enabled_no_policy` (служебные таблицы контура исполнителя — RLS включён,
+для anon пусто ⇒ **корректная конфигурация, не дефект**). Performance — 34:
+31x `unused_index` + 3x `unindexed_foreign_keys`.
+
+**Подтверждено, что `ALTER DEFAULT PRIVILEGES` для функций бесполезен (ФАКТ,
+rollback-тест):** после `REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated`
+новая функция всё равно получает `acl = {=X/postgres, postgres=X/postgres,
+service_role=X/postgres}`, `anon = true` — PUBLIC-EXECUTE встроен в
+`acldefault('f', owner)` и подмешивается при CREATE FUNCTION. Рабочие меры —
+явный `REVOKE ... FROM PUBLIC` в миграции либо event-trigger.
+
+**Проверено по коду, что отзыв EXECUTE у anon/authenticated безопасен (ФАКТ):**
+в браузерном коде (`src/`, `src/components`, `src/contexts`) нет ни одного `.rpc(`;
+все вызовы — серверные роуты, бот и edge functions на service_role
+(`lib/supabase.ts:29-49`, `src/lib/bot/commands.ts:26`). Браузерный клиент
+(`src/lib/supabase/client.ts:12`) — только Realtime.
+
+**Регресс-гард (прототип, не применён):** event trigger на `ddl_command_end`
+закрывает PUBLIC-EXECUTE у новых функций в `public`; **явный `GRANT ... TO
+authenticated` после CREATE побеждает guard** (порядок важен). Подробности и
+полные списки — в отчёте.
+
+**Варианты дальше:** A) миграция 179 — search_path для 37 advisor-WARN + отзыв
+PUBLIC/anon/authenticated у 39 (grant service_role); B) регресс-гард поверх A;
+C) P2-индексы; D) пустые таблицы/столбцы (отложено); E) разбор молчания
+контура исполнителя с 05.12. A+B закрывают весь трек безопасности.
 ## Аудит БД: пустые таблицы/столбцы + P0+P1 безопасность (2026-12-19) ✅
 
 **Запрос владельца:** разобраться, почему много пустых таблиц и столбцов, и
