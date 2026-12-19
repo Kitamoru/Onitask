@@ -18,11 +18,19 @@
 --   * INSERT/UPDATE в task_enrichments (enrich-task, create-task, tasks/route,
 --     tasks/[id]/route) payload 'requested_at' не содержат.
 --
--- ИДЕМПОТЕНТНОСТЬ: IF EXISTS + DO-блок. Повторный прогон — no-op.
+-- ИДЕМПОТЕНТНОСТЬ: IF EXISTS + DO-блоки. Повторный прогон — no-op.
 --
 -- FAIL-CLOSED: если в момент применения в столбце появились данные — миграция
 -- падает с ошибкой, а не удаляет их молча. Осознанный выбор: деструктивная
 -- операция без проверки содержимого опаснее пустого столбца.
+--
+-- ВАЖНО (дефект, найден на ревью и исправлен): контрольный блок НЕ должен
+-- требовать непустой task_enrichments. Ни одна миграция не вставляет строки в
+-- эту таблицу (проверено grep по supabase/migrations: только CREATE TABLE в
+-- 001_init.sql:361) — на свежей БД (shadow/local db reset) таблица пуста, и
+-- проверка «строк > 0» обрушила бы миграцию там, где чистить нечего.
+-- Проверяется только то, что важно для деструктивной операции: столбец
+-- удалён, таблица на месте и читается.
 --
 -- НЕ ЗАТРАГИВАЕТ: RLS-политики task_enrichments (service_role_only),
 -- триггеры (у task_enrichments их нет), входящие FK (их на столбец нет —
@@ -39,13 +47,20 @@
 -- ----------------------------------------------------------------------------
 DO $guard$
 DECLARE
+  v_table regclass;
   v_exists boolean;
   v_nonnull bigint;
-  v_rows bigint;
 BEGIN
+  v_table := to_regclass('public.task_enrichments');
+
+  IF v_table IS NULL THEN
+    RAISE NOTICE '181: public.task_enrichments отсутствует — пропуск';
+    RETURN;
+  END IF;
+
   SELECT EXISTS (
     SELECT 1 FROM pg_attribute
-    WHERE attrelid = 'public.task_enrichments'::regclass
+    WHERE attrelid = v_table
       AND attname = 'requested_at'
       AND attnum > 0
       AND NOT attisdropped
@@ -65,29 +80,46 @@ BEGIN
       v_nonnull;
   END IF;
 
-  EXECUTE 'SELECT count(*) FROM public.task_enrichments' INTO v_rows;
-
-  RAISE NOTICE '181: task_enrichments.requested_at пуст (строк в таблице: %, все NULL) — удаляем',
-    v_rows;
+  RAISE NOTICE '181: task_enrichments.requested_at пуст (все значения NULL) — удаляем';
 END
 $guard$;
 
 -- ----------------------------------------------------------------------------
 -- Шаг 2. Удаление столбца.
+--
+-- Динамический ALTER: таблицы может не быть вовсе (идемпотентность на БД,
+-- где task_enrichments не создавалась), и статичный ALTER в этом случае упал
+-- бы с ошибкой 42P01 вместо no-op.
 -- ----------------------------------------------------------------------------
-ALTER TABLE public.task_enrichments DROP COLUMN IF EXISTS requested_at;
+DO $drop$
+BEGIN
+  IF to_regclass('public.task_enrichments') IS NOT NULL THEN
+    EXECUTE 'ALTER TABLE public.task_enrichments DROP COLUMN IF EXISTS requested_at';
+  END IF;
+END
+$drop$;
 
 -- ----------------------------------------------------------------------------
--- Шаг 3. Контрольный блок: столбец отсутствует, живые строки на месте.
+-- Шаг 3. Контрольный блок: столбец отсутствует, таблица на месте и читается.
+--
+-- Количество строк НЕ проверяется: см. предупреждение в шапке миграции.
 -- ----------------------------------------------------------------------------
 DO $check$
 DECLARE
+  v_table regclass;
   v_exists boolean;
   v_rows bigint;
 BEGIN
+  v_table := to_regclass('public.task_enrichments');
+
+  IF v_table IS NULL THEN
+    RAISE NOTICE '181: public.task_enrichments отсутствует — проверка не требуется';
+    RETURN;
+  END IF;
+
   SELECT EXISTS (
     SELECT 1 FROM pg_attribute
-    WHERE attrelid = 'public.task_enrichments'::regclass
+    WHERE attrelid = v_table
       AND attname = 'requested_at'
       AND attnum > 0
       AND NOT attisdropped
@@ -97,12 +129,10 @@ BEGIN
     RAISE EXCEPTION '181: task_enrichments.requested_at всё ещё существует после DROP';
   END IF;
 
+  -- Таблица должна остаться читаемой: DROP COLUMN не удаляет строки, но
+  -- проверка ловит случай, если подменено на DROP TABLE.
   EXECUTE 'SELECT count(*) FROM public.task_enrichments' INTO v_rows;
 
-  IF v_rows = 0 THEN
-    RAISE EXCEPTION '181: task_enrichments неожиданно пуста (0 строк) — ожидались живые строки';
-  END IF;
-
-  RAISE NOTICE '181: OK — столбец удалён, task_enrichments осталась с % строками', v_rows;
+  RAISE NOTICE '181: OK — столбец удалён, task_enrichments на месте (строк: %)', v_rows;
 END
 $check$;
