@@ -1,3 +1,29 @@
+## Задача «пустые таблицы и столбцы» — квалификация завершена, миграция 181 на ревью (2026-12-19)
+
+**Квалификация (ФАКТ, снято с Production БД):** 13 пустых таблиц и **16** пустых столбцов
+(не 17 — в прежней сводке была неточность, перепроверено сканом).
+
+- **Ни одна из 13 пустых таблиц не мертва.** У каждой есть живой писатель или потребитель
+  в runtime-коде либо в БД. Пустые таблицы держат ~8,4 МБ индексов — это работающие
+  векторные индексы под RAG (`agent_memory`, `workspace_doc_chunks`), а не мусор.
+  Критерий «0 строк» для удаления неприменим.
+- **Доказанно мёртвый столбец один:** `public.task_enrichments.requested_at`
+  (0 зависимостей в `pg_depend`, 0 упоминаний в `pg_proc`/вьюхах/политиках,
+  0 в runtime-коде; в `task_enrichments` 81 строка, все с NULL).
+- Три строки требуют решения владельца, а не чистки: `consolidation_errors`
+  (writer — неразвёрнутая edge fn `consolidate`), `workspace_telegram_chats`
+  (нет INSERT в коде — из-за этого `send_message_to_chat` всегда отвечает `forbidden`,
+  и потому `telegram_message_queue` пуста при 143 898 index-scan),
+  `task_column_history.metadata` (читается в `mcpAuth.ts:752`, но не пишется).
+
+**Миграция 181** (`supabase/migrations/181_drop_unused_requested_at.sql`, коммит `6575987`):
+удаляет только `task_enrichments.requested_at`, с fail-closed проверкой (если данные
+появились — падает) и идемпотентностью. Прогнана на проде с `ROLLBACK` — следов не
+осталось. Полный payload выкатки (тело + запись в журнал `20261219200000` + `NOTIFY pgrst`)
+прогнан с `ROLLBACK` — 201, ошибок нет. **К Production БД НЕ применена** — ждёт решения
+владельца после ревью бэкендер-агентом.
+
+**Отчёт:** `docs/audit/empty-tables-columns-2026-12-19.md`.
 ## Миграция 180 ПРИМЕНЕНА к Production БД (2026-12-19) ✅
 
 **Миграция:** `supabase/migrations/180_regression_guard_public_function_execute.sql` —
