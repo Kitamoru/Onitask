@@ -129,6 +129,11 @@ CREATE TABLE IF NOT EXISTS onitask_private.guard_audit (
 
 REVOKE ALL ON TABLE onitask_private.guard_audit FROM PUBLIC, anon, authenticated;
 
+-- Мониторинг должен видеть журнал сбоев гарда: service_role читает таблицу
+-- аудита, остальные роли — нет. Схему onitask_private service_role и так
+-- использует (USAGE есть), поэтому достаточно прав на саму таблицу.
+GRANT SELECT ON TABLE onitask_private.guard_audit TO service_role;
+
 -- Слой 1: новая функция в public больше не достаётся браузерным ролям.
 ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon, authenticated;
 
@@ -138,6 +143,23 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM anon,
 -- Вынесена отдельной функцией, чтобы обработчик ошибок не требовал
 -- CONTINUE внутри блока с EXCEPTION (PL/pgSQL это запрещает).
 -- -----------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION onitask_private.guard_log_failure(p_ident text, p_tag text, p_error text)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $log$
+BEGIN
+  INSERT INTO onitask_private.guard_audit(ts, ident, command_tag, error)
+  VALUES (now(), p_ident, p_tag, p_error);
+EXCEPTION WHEN others THEN
+  -- Не даём сбой логирования замаскировать исходную ошибку.
+  NULL;
+END
+$log$;
+
+REVOKE EXECUTE ON FUNCTION onitask_private.guard_log_failure(text, text, text) FROM PUBLIC, anon, authenticated;
 
 CREATE OR REPLACE FUNCTION onitask_private.guard_apply_one(p_oid oid, p_ident text, p_tag text)
 RETURNS void
@@ -172,27 +194,55 @@ BEGIN
   -- умолчанию), а такой текст не принимается в REVOKE/GRANT.
   v_args := pg_get_function_identity_arguments(v_oid);
 
+  -- Каждый шаг — в собственном блоке с EXCEPTION. В PL/pgSQL весь блок
+  -- с обработчиком ошибок откатывается целиком при любом исключении
+  -- внутри, поэтому общий обработчик откатил бы уже выполненный REVOKE
+  -- вместе с упавшим GRANT — и fail-open вернулся бы (см. ревью,
+  -- MAJOR раунда 2). Раздельные скоупы дают нужное свойство: сбой
+  -- шага 2 или 3 не отменяет закрытие PUBLIC-EXECUTE из шага 1.
+
   -- 1) Главное: закрываем PUBLIC-EXECUTE (корень P0). Грант PUBLIC
   --    не снимается через default ACL, поэтому только явный REVOKE.
-  EXECUTE format(
-    'REVOKE EXECUTE ON FUNCTION %I.%I(%s) FROM PUBLIC',
-    v_schema, v_name, v_args
-  );
-
-  -- 2) service_role — все серверные вызовы приложения идут через него.
-  EXECUTE format(
-    'GRANT EXECUTE ON FUNCTION %I.%I(%s) TO service_role',
-    v_schema, v_name, v_args
-  );
-
-  -- 3) Явный search_path автора не трогаем.
-  SELECT proconfig INTO v_cfg FROM pg_proc WHERE oid = v_oid;
-  IF v_cfg IS NULL OR NOT (v_cfg::text LIKE '%search_path%') THEN
+  BEGIN
     EXECUTE format(
-      'ALTER FUNCTION %I.%I(%s) SET search_path TO ''public'', ''extensions'', ''pg_temp''',
+      'REVOKE EXECUTE ON FUNCTION %I.%I(%s) FROM PUBLIC',
       v_schema, v_name, v_args
     );
-  END IF;
+  EXCEPTION WHEN others THEN
+    v_err := SQLERRM;
+    PERFORM onitask_private.guard_log_failure(p_ident, p_tag,
+      'REVOKE EXECUTE FROM PUBLIC failed: ' || v_err);
+    RAISE WARNING 'guard: REVOKE PUBLIC failed for %: %', p_ident, v_err;
+  END;
+
+  -- 2) service_role — все серверные вызовы приложения идут через него.
+  BEGIN
+    EXECUTE format(
+      'GRANT EXECUTE ON FUNCTION %I.%I(%s) TO service_role',
+      v_schema, v_name, v_args
+    );
+  EXCEPTION WHEN others THEN
+    v_err := SQLERRM;
+    PERFORM onitask_private.guard_log_failure(p_ident, p_tag,
+      'GRANT EXECUTE TO service_role failed: ' || v_err);
+    RAISE WARNING 'guard: GRANT to service_role failed for %: %', p_ident, v_err;
+  END;
+
+  -- 3) Явный search_path автора не трогаем.
+  BEGIN
+    SELECT proconfig INTO v_cfg FROM pg_proc WHERE oid = v_oid;
+    IF v_cfg IS NULL OR NOT (v_cfg::text LIKE '%search_path%') THEN
+      EXECUTE format(
+        'ALTER FUNCTION %I.%I(%s) SET search_path TO ''public'', ''extensions'', ''pg_temp''',
+        v_schema, v_name, v_args
+      );
+    END IF;
+  EXCEPTION WHEN others THEN
+    v_err := SQLERRM;
+    PERFORM onitask_private.guard_log_failure(p_ident, p_tag,
+      'ALTER FUNCTION ... SET search_path failed: ' || v_err);
+    RAISE WARNING 'guard: setting search_path failed for %: %', p_ident, v_err;
+  END;
 
   -- 4) Детектор остаточного риска: если после обработки функция всё ещё
   --    достижима для anon, значит у неё есть явный грант anon (гард снимает
@@ -205,27 +255,17 @@ BEGIN
   --    намеренным (task_full_id, send_alert_immediate, get_task_feed), и
   --    такой случай — не дефект, а авторское решение.
   IF has_function_privilege('anon', v_oid, 'EXECUTE') THEN
-    BEGIN
-      INSERT INTO onitask_private.guard_audit(ts, ident, command_tag, error)
-      VALUES (now(), p_ident, p_tag,
-              'residual: function is still executable by anon '
-              '(explicit grant to anon, or created by a role other than postgres)');
-    EXCEPTION WHEN others THEN
-      NULL;
-    END;
+    PERFORM onitask_private.guard_log_failure(p_ident, p_tag,
+      'residual: function is still executable by anon '
+      '(likely created by a role other than postgres)');
     RAISE WARNING 'guard: residual risk for %: still executable by anon', p_ident;
   END IF;
 EXCEPTION WHEN others THEN
-  -- Fail-open по праву, но не по факту: ошибка записывается в audit и
-  -- выдаётся как WARNING, а не теряется в NOTICE. REVOKE идёт первым,
-  -- поэтому сбой последующих шагов не отменяет закрытие PUBLIC.
+  -- Ошибки вне раздельных скоупов (например, чтение каталога). REVOKE
+  -- в шаге 1 изолирован, поэтому падение здесь не отменяет уже
+  -- выполненное закрытие PUBLIC-EXECUTE.
   v_err := SQLERRM;
-  BEGIN
-    INSERT INTO onitask_private.guard_audit(ts, ident, command_tag, error)
-    VALUES (now(), p_ident, p_tag, v_err);
-  EXCEPTION WHEN others THEN
-    NULL;
-  END;
+  PERFORM onitask_private.guard_log_failure(p_ident, p_tag, v_err);
   RAISE WARNING 'guard: failed for %: %', p_ident, v_err;
 END
 $apply$;
@@ -297,21 +337,29 @@ BEGIN
     RAISE EXCEPTION 'migration 180: event trigger guard_public_function_execute is not active';
   END IF;
 
-  -- (b) функции гарда недоступны извне.
-  SELECT p.oid, p.proacl INTO v_oid, v_acl
-  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = 'onitask_private'
-    AND p.proname = 'guard_public_function_execute';
-  IF v_oid IS NULL THEN
-    RAISE EXCEPTION 'migration 180: guard function not found';
-  END IF;
-  IF EXISTS (SELECT 1 FROM aclexplode(COALESCE(v_acl, acldefault('f', (SELECT p.proowner FROM pg_proc p WHERE p.oid = v_oid)))) a
-              WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') THEN
-    RAISE EXCEPTION 'migration 180: guard function must not be executable by PUBLIC (acl=%)', v_acl::text;
-  END IF;
-  IF has_function_privilege('anon', v_oid, 'EXECUTE')
-     OR has_function_privilege('authenticated', v_oid, 'EXECUTE') THEN
-    RAISE EXCEPTION 'migration 180: guard function must not be executable by anon/authenticated';
+  -- (b) функции гарда недоступны извне. Проверяем все три:
+  --     guard_public_function_execute (обработчик события),
+  --     guard_apply_one (применение правил), guard_log_failure (аудит).
+  FOR v_oid IN
+    SELECT p.oid
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'onitask_private'
+      AND p.proname IN ('guard_public_function_execute', 'guard_apply_one', 'guard_log_failure')
+  LOOP
+    SELECT p.proacl INTO v_acl FROM pg_proc p WHERE p.oid = v_oid;
+    IF EXISTS (SELECT 1 FROM aclexplode(COALESCE(v_acl, acldefault('f', (SELECT p.proowner FROM pg_proc p WHERE p.oid = v_oid)))) a
+                WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') THEN
+      RAISE EXCEPTION 'migration 180: guard function must not be executable by PUBLIC (oid=%, acl=%)', v_oid, v_acl::text;
+    END IF;
+    IF has_function_privilege('anon', v_oid, 'EXECUTE')
+       OR has_function_privilege('authenticated', v_oid, 'EXECUTE') THEN
+      RAISE EXCEPTION 'migration 180: guard function must not be executable by anon/authenticated (oid=%)', v_oid;
+    END IF;
+  END LOOP;
+  IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+      WHERE n.nspname = 'onitask_private'
+        AND p.proname IN ('guard_public_function_execute', 'guard_apply_one', 'guard_log_failure')) <> 3 THEN
+    RAISE EXCEPTION 'migration 180: not all guard functions are present';
   END IF;
 
   -- (c) живой тест: новая функция в public должна закрыться.

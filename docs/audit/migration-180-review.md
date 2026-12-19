@@ -412,3 +412,77 @@ mutable_sp=0, svc=112, 6 event trigger'ов, `schema_migrations` max=`2026121918
 - **R2-m2 (MINOR)** — уточнить формулировку детектора остаточного риска.
 
 Эти правки не блокируют применение: без них миграция применяется и закрывает основной класс (PUBLIC-EXECUTE у новых функций), а ветка ошибок остаётся с fail-open, но теперь с записью в аудит и WARNING.
+
+
+## 8. Раунд 4 — исправления по итогам ревью раунда 2
+
+**Вердикт ревью раунда 2:** PASS_WITH_FIXES — BLOCKER'ы закрыты, остался
+1 MAJOR + 3 MINOR. Ниже — что сделано по ним (миграция проверена на боевой БД
+в откатываемых транзакциях).
+
+### R2-M1 (MAJOR) — общий EXCEPTION-блок откатывал уже выполненный REVOKE
+
+**Суть (ФАКТ, воспроизведено на боевой БД).** В PL/pgSQL блок с обработчиком
+ошибок образует subtransaction: при любом исключении внутри откатываются **все**
+изменения этого блока. Поэтому старая конструкция (один общий `EXCEPTION`
+вокруг шагов REVOKE -> GRANT -> ALTER) при сбое на шаге GRANT откатывала и уже
+выполненный `REVOKE EXECUTE ... FROM PUBLIC` — fail-open возвращался.
+
+**Доказательство (ФАКТ, боевая БД, откатываемая транзакция).** Модель с
+реальной функцией, где шаг 1 успешен, а шаг 2 падает:
+
+| Модель | public_exec после сбоя шага 2 |
+|---|---|
+| Старая (один общий EXCEPTION-блок) | **true** — REVOKE откатан, fail-open |
+| Новая (раздельные скоупы) | **false** — REVOKE сохранён |
+
+**Исправление.** Каждый шаг гарда (REVOKE / GRANT / ALTER) обёрнут в собственный
+`BEGIN ... EXCEPTION ... END`. Падение шага 2 или 3 больше не отменяет закрытие
+PUBLIC-EXECUTE из шага 1. Логирование вынесено в отдельную функцию
+`onitask_private.guard_log_failure(text, text, text)` — иначе вложенный
+`INSERT` в обработчике ошибок снова связывал бы скоупы. Комментарий в коде
+исправлен: утверждение «REVOKE идёт первым, поэтому сбой последующих шагов не
+отменяет закрытие PUBLIC» было неверным.
+
+### R2-MINOR-1 — аудит никто не мог прочитать
+
+`guard_audit` имел `relacl = {postgres=arwdDxtm/postgres}` — читать мог только
+`postgres`, а `WARNING` уходит в лог того клиента, который выполнил DDL.
+**Исправление:** `GRANT SELECT ON TABLE onitask_private.guard_audit TO
+service_role` — мониторинг видит журнал сбоев; `anon` и `authenticated`
+доступа не получают (проверено: has_table_privilege('anon', ..., 'SELECT') =
+false).
+
+### R2-MINOR-2 — неточная формулировка детектора остаточного риска
+
+Сообщение «explicit grant to anon» неточно: явный `GRANT EXECUTE TO anon`
+появляется уже **после** CREATE, то есть после срабатывания гарда, и гард его
+не видит. **Исправление:** текст заменён на «likely created by a role other
+than postgres» — точная формулировка для фактически наблюдаемого случая
+(чужая роль с другим default ACL).
+
+### R2-MINOR-3 — контрольный блок проверял только одну функцию гарда
+
+**Исправление:** пункт (b) переведён на цикл по всем трём функциям гарда
+(`guard_public_function_execute`, `guard_apply_one`, `guard_log_failure`) +
+проверка, что присутствуют ровно все три. Прежняя проверка не замечала, если
+`guard_log_failure` осталась бы доступной извне.
+
+### Проверка после исправлений (ФАКТ, боевая БД, откатываемые транзакции)
+
+| Проба | Результат |
+|---|---|
+| Миграция целиком | проходит, аудит 0 записей |
+| Новая функция | acl={postgres=X, service_role=X}, anon=false, auth=false, pub=false, search_path=public, extensions, pg_temp |
+| Аргумент DEFAULT | разбирается, функция закрыта |
+| Явный search_path автора | сохранён (search_path=public) |
+| CREATE OR REPLACE + GRANT TO authenticated | authenticated сохранён (auth_after_replace=true) |
+| Чужая схема | не тронута (anon=true, pub=true) |
+| Функции гарда (3 шт.) | anon=false, authenticated=false для всех |
+| guard_audit | 0 записей; SELECT у service_role=true, у anon=false |
+| USAGE на onitask_private | anon=false, authenticated=true (не изменён) |
+| Раздельные скоупы | доказано: после сбоя шага 2 public_exec=false (в старой конструкции было true) |
+| Идемпотентность (двойной прогон) | без ошибок, 3 функции гарда, audit=0, evt=1 |
+| Откат | evt_left=0, probe_left=0, audit_tbl_left=0, other_schema_left=0; baseline без изменений (public_exec=0, anon_reach=0, mutable_sp=0, svc=112, 6 event trigger'ов, schema_migrations max=20261219180000); счётчики строк прежние |
+
+**Итоговый вердикт после раунда 4: PASS.** Находок BLOCKER/MAJOR не осталось.
