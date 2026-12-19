@@ -4370,3 +4370,62 @@ sha `7b404ea5c3201960bab02d90d23073c4262c62e5`, `gitSource.ref=main`, env 49 п�
 
 **Отдельная задача (не в этом фиксе):** виртуализация списка в шторке колонки —
 46 карточек «В очереди» рисуются без виртуализации. На скелетон она не влияет.
+
+---
+
+## Аудит БД: безопасность + пустые таблицы/колонки (2026-12-19)
+
+**Отчёт:** `docs/audit/db-security-audit-2026-12-19.md`.
+
+**Адвизор Supabase недоступен через Management API** (`/database/advisors`, `/advisors`, `/lint` — 404)
+⇒ замечания воспроизведены вручную теми же правилами на живой БД (Management API,
+только чтение + транзакции с ROLLBACK) и подтверждены анонимным клиентом через
+PostgREST (`anon`-ключ из `/api-keys`, в файлы не писался).
+
+**P0 — аноним читает чужие воркспейсы.** 5 функций `SECURITY DEFINER` + `EXECUTE` у
+`PUBLIC`/`anon`: `agent_find_tasks`, `agent_list_tasks_by_column`,
+`search_tasks_lexical`, `search_tasks_semantic`, `check_and_decrement_quota`.
+Прод-подтверждение: `POST /rest/v1/rpc/agent_find_tasks` без сессии вернул задачи
+workspace «White night» (WHNT-1) и «Администрация» (CIRK-3) — с `title`, `full_id`,
+`assigned_to`. **Корень:** в Postgres `EXECUTE` по умолчанию выдан `PUBLIC`, а
+миграции только `GRANT … TO service_role` и ни разу не `REVOKE … FROM PUBLIC`;
+плюс `160`/`161`/`162` пересоздают функции через `DROP`+`CREATE` (грант терялся).
+Плюс `search_path='public'` без `pg_temp` ⇒ временная схема ищется первой, а `TEMP`
+выдан `PUBLIC` ⇒ риск подмены объектов (эксплуатацию не проверял). Эталон в проекте:
+`get_workspace_core`/`get_board_counts_bundle`/`is_workspace_admin` — `search_path=''`.
+
+**P0 — 8 вьюх без `security_invoker=true`** (`attention_risk_pulse`, `bottleneck_columns`,
+`orphan_blockers`, `overloaded_workers`, `review_backlog`, `stale_blocked`,
+`stuck_tasks`, `waiting_agent_tasks`) — владелец `postgres`, RLS обходится.
+Аноним получил `bottleneck_columns` (task_count 46) и `stuck_tasks` (название задачи).
+Поиск `security_invoker`/`ALTER VIEW` по репозиторию — 0 совпадений ⇒ 4 «правильные»
+вьюхи поправлены руками через Dashboard; новая миграция с `CREATE OR REPLACE VIEW`
+сбросит флаг.
+
+**P1 — `anon` может `TRUNCATE`** `agent_tool_usage`, `attention_item_state`,
+`calendar_event_invitations`, `mcp_idempotency_keys` (RLS не покрывает TRUNCATE;
+дефолтные гранты Supabase дали полный набор привилегий на 42 таблицы).
+**P1 — `workspaces`: 3 permissive INSERT-политики**; anon-вставка проходит RLS и падает
+лишь на триггере `init_task_counter` (чужой `workspace_task_counters`) — то есть
+блокировка держится на побочном эффекте.
+
+**Пустые таблицы (13 из 43):** 7 — очереди с TTL/GC; 5 — фичи в коде, но не включались
+(`workspace_documents`, `workspace_doc_chunks`, `workspace_links`,
+`workspace_telegram_chats`, `agent_memory` — 5,4 МБ на пустой); `agent_events` и
+`dispatch_outbox` — журналы, вычищенные GC/разбором. От `agent_events` считаются
+суточная квота и минутный лимит `create_task` (`lib/shared/mcpAuth.ts:394`).
+
+**«Пустые» колонки (25)** — не мусор, а недописанные фичи: `tasks.deadline_urgency`,
+`active_claim_id`, `dedup_key`, `handoff_to`, `handoff_notes` читаются кодом, но не
+заполняются ни разу (все 274 строки NULL); `task_column_history.moved_by/metadata` —
+NULL во всех 365; `task_comments.parent_id/ref_task_id/edited_at/deleted_at` — NULL во
+всех 140; `workspace_settings.board_ops_per_day` — NULL у всех 5.
+
+**Индексы:** 215 в `public`, 39 не использованы ни разу (2,0 МБ из 13,6 МБ), крупные —
+`idx_tasks_embedding` (1,2 МБ) и `idx_tasks_fts` (200 КБ) — под векторный и FTS-поиск,
+не трогать. 3 FK без индекса (`calendar_event_invitations.copy_event_id`,
+`calendar_event_invitations.inviter_profile_id`, `calendar_events.connection_id`).
+
+**Побочно:** контур исполнителя (`agent_runs`, `agent_executions`, `dispatch_receipts`,
+`task_events`) молчит с 05.12, тогда как MCP/RST-вызовы (`agent_tool_usage`) шли до
+13.12.
