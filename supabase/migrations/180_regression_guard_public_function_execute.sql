@@ -47,8 +47,32 @@
 --          'public', 'extensions', 'pg_temp' (pg_temp последним: он
 --          ищется неявно первым, если не указать явно; 'extensions' нужен
 --          для оператора <=> у vector и для pg_trgm similarity);
---        * anon/authenticated гард НЕ трогает. Причина: явные гранты
---          автором должны переживать CREATE OR REPLACE.
+--        * явный грант authenticated НЕ трогает: он бывает намеренным
+--          (public.task_full_id, public.send_alert_immediate,
+--          public.get_task_feed) и должен переживать CREATE OR REPLACE;
+--        * явный грант anon снимается — это тот же P0-класс, что и
+--          PUBLIC-EXECUTE (функция, вызываемая из браузера без входа).
+--          Снятие выполняет grant-scan (см. ниже), а не основной путь:
+--          основной путь закрывает anon слоем 1 (default ACL).
+--
+--   Слой 2a. Обход через отдельный GRANT. Основной путь (слой 2)
+--     срабатывает только на CREATE FUNCTION / CREATE OR REPLACE FUNCTION.
+--     Явный GRANT EXECUTE ... TO PUBLIC, выполненный ПОСЛЕ CREATE, в него
+--     не попадает — ФАКТ: у события GRANT в pg_event_trigger_ddl_commands()
+--     нет ни OID цели, ни её схемы, ни object_identity (только
+--     command_tag='GRANT' и object_type='FUNCTION'), поэтому определить
+--     адресата по событию невозможно. Поэтому после ЛЮБОГО GRANT на FUNCTION
+--     гард сканирует все функции public и снимает EXECUTE у PUBLIC
+--     (grantee=0 в aclexplode) и у явно выданного anon (grantee = OID роли
+--     anon — различимо от PUBLIC, ФАКТ). Явный грант authenticated при этом
+--     сохраняется.
+--
+--     Следствие (осознанное): ограничить ветку GRANT схемой public нельзя
+--     (у события нет схемы цели), поэтому GRANT на функцию в любой схеме
+--     запускает полный скан public. Стоимость: O(N) на грант, где N —
+--     число функций public; массовый DDL (сотни функций) даёт O(N^2).
+--     На текущем состоянии N = 112, массовый DDL в этом проекте не
+--     практикуется.
 --
 --   Слой 3. Контрольный DO-блок в конце миграции: если гард не
 --     сработал — миграция откатывается целиком (RAISE EXCEPTION).
@@ -95,6 +119,13 @@
 --   через NOTICE — тихий fail-open, из-за которого функция оставалась
 --   с PUBLIC-EXECUTE, то есть ровно тот класс дефекта, ради которого
 --   гард и написан.
+--
+-- НАБЛЮДАЕМОСТЬ:
+--   public.guard_health_snapshot() отдаёт JSON со снимком состояния.
+--   Базовые значения после выкатки (ФАКТ): public_exec=0, anon_reach=0,
+--   auth_reach=3 (три намеренные функции выше), mutable_search_path=0,
+--   guard_audit_rows=0, guard_active=true. Порог "auth_reach=0" дал бы
+--   ложную тревогу — норма для этого счётчика = 3.
 --
 -- ОСТАТОЧНЫЙ РИСК:
 --   default ACL роли supabase_admin в public выдаёт EXECUTE anon и
@@ -522,7 +553,8 @@ BEGIN
     SELECT p.oid
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'onitask_private'
-      AND p.proname IN ('guard_public_function_execute', 'guard_apply_one', 'guard_log_failure')
+      AND p.proname IN ('guard_public_function_execute', 'guard_apply_one',
+                        'guard_log_failure', 'guard_revoke_public_execute')
   LOOP
     SELECT p.proacl INTO v_acl FROM pg_proc p WHERE p.oid = v_oid;
     IF EXISTS (SELECT 1 FROM aclexplode(COALESCE(v_acl, acldefault('f', (SELECT p.proowner FROM pg_proc p WHERE p.oid = v_oid)))) a
@@ -536,7 +568,8 @@ BEGIN
   END LOOP;
   IF (SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
       WHERE n.nspname = 'onitask_private'
-        AND p.proname IN ('guard_public_function_execute', 'guard_apply_one', 'guard_log_failure')) <> 3 THEN
+        AND p.proname IN ('guard_public_function_execute', 'guard_apply_one',
+                          'guard_log_failure', 'guard_revoke_public_execute')) <> 4 THEN
     RAISE EXCEPTION 'migration 180: not all guard functions are present';
   END IF;
 
@@ -584,10 +617,22 @@ BEGIN
     RAISE EXCEPTION 'migration 180: CREATE OR REPLACE left PUBLIC EXECUTE on the probe function (acl=%)', v_acl::text;
   END IF;
 
-  -- (g) функция-снимок доступна только service_role.
-  IF has_function_privilege('anon', (SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'guard_health_snapshot'), 'EXECUTE')
-     OR has_function_privilege('authenticated', (SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'guard_health_snapshot'), 'EXECUTE') THEN
+  -- (g) функция-снимок существует и доступна только service_role.
+  --     OID выносим в переменную: иначе проверка прошла бы вакуумно,
+  --     если бы снимка не было (has_function_privilege от NULL вернул бы
+  --     NULL, и IF не сработал бы).
+  SELECT p.oid INTO v_oid
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND p.proname = 'guard_health_snapshot';
+  IF v_oid IS NULL THEN
+    RAISE EXCEPTION 'migration 180: guard_health_snapshot was not created';
+  END IF;
+  IF has_function_privilege('anon', v_oid, 'EXECUTE')
+     OR has_function_privilege('authenticated', v_oid, 'EXECUTE') THEN
     RAISE EXCEPTION 'migration 180: guard_health_snapshot must not be executable by anon/authenticated';
+  END IF;
+  IF NOT has_function_privilege('service_role', v_oid, 'EXECUTE') THEN
+    RAISE EXCEPTION 'migration 180: guard_health_snapshot must be executable by service_role';
   END IF;
 
   -- (f) обход через отдельный GRANT ... TO PUBLIC перекрыт.
