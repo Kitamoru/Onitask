@@ -9,6 +9,7 @@ import {
   checkAndDecrementQuota,
   logAgentEvent,
 } from '../../shared/mcpAuth';
+import { stampTaskMoveActor } from '../../shared/taskMoveActor';
 import {
   loadAgentTaskParent,
   requireAgentWorkerId,
@@ -192,7 +193,7 @@ export async function moveTask(
     .eq('workspace_id', workspaceId)
     .eq('id', params.task_id)
     .eq('version', params.version) // optimistic lock
-    .select('id');
+    .select('id, version');
 
   if (updateError) {
     console.error('Move task update error:', updateError);
@@ -201,6 +202,15 @@ export async function moveTask(
   if (!updatedRows || updatedRows.length === 0) {
     throw versionConflict();
   }
+
+  // Актор перемещения (HIST-ACTOR): версия из RETURNING — версия ПОСЛЕ
+  // перемещения (bump_task_version инкрементит её до триггера истории).
+  await stampTaskMoveActor(supabase, {
+    taskId: params.task_id,
+    taskVersion: (updatedRows[0]?.version as number | undefined) ?? null,
+    actorWorkerId: agentWorkerId,
+    source: 'move_task',
+  });
 
   // Fresh version (DB trigger may bump atomically) + актуальная задача.
   // Раньше читалась только версия, и результат перемещения приходилось

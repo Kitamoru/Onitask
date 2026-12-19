@@ -1,3 +1,42 @@
+## Актор перемещения (task_column_history.moved_by) починен, мёртвый metadata удалён (2026-12-19) ✅
+
+**Проблема (ФАКТ, Production).** `task_column_history`: 365 строк, `moved_by IS NOT NULL` — **0**,
+`metadata IS NOT NULL` — **0**. Писатель ровно один — триггер `record_task_column_move()`, он пишет
+только `(task_id, from_column, to_column, task_version)`. Последствия: лента активности
+(`get_task_feed`) подписывает **все** перемещения как «Система», а метрика `worker_switch_metrics`
+(`attention_risk_pulse`) считает `WHERE moved_by IS NOT NULL` ⇒ всегда 0 (в `attention_risk_score`
+это ×10). Обещание контракта (`001_init.sql:298`, `onitask_mcp_contract_.md:606` — «moved_by
+заполняется Route Handler отдельным UPDATE после INSERT») не было реализовано нигде.
+
+**Почему не триггером.** Все серверные клиенты ходят с service_role (`lib/supabase.ts:29`,
+`lib/shared/mcpAuth.ts:69`) — в БД нет ни JWT актора, ни сессии. Вариант с session-GUC отклонён:
+при пуле соединений актор может утечь из запроса в запрос (другая доска/пользователь) — для аудита
+неприемлемо.
+
+**Сделано (в репозитории, выкатка — за владельцем).**
+1. `supabase/migrations/182_task_column_history_actor.sql` — удаляет мёртвый `metadata` (fail-closed:
+   только если нет ненулевых значений) и вешает UNIQUE-индекс
+   `idx_task_column_history_task_version (task_id, task_version)`. Инвариант: `bump_task_version`
+   инкрементит версию (ровно +1) ДО триггера истории ⇒ в истории лежит версия ПОСЛЕ перемещения, и
+   по `(task_id, task_version)` перемещение находится однозначно. Дублей на данных нет (0).
+2. `lib/shared/taskMoveActor.ts` — хелпер: UPDATE `task_column_history SET moved_by` с фильтрами
+   `(task_id, task_version)` + `moved_by IS NULL`. Ошибка простановки **не ломает перемещение**
+   (warn в лог; строка без актора читается как «Система»).
+3. Вызовы во всех путях смены колонки (9 вызовов / 8 файлов): PATCH задачи, submit, review,
+   Telegram-вебхук (2), `move_task`, `handoff_task`, `undo`, `ops_lease`, `ops_terminal`.
+4. UI: селект «Не выбрана» в «Ориентирах времени для Story Points» в режиме просмотра приглушён
+   (`disabled:cursor-not-allowed disabled:opacity-40`) — раньше был disabled, но белый и выглядел
+   активным.
+
+**Тесты.** `tests/lib/taskMoveActor.test.ts` (3), `tests/api/tasks/moveActor.test.ts` (2),
+`tests/components/deskCardsLayout.test.ts` (+2) — все выполняют код. Мутационная проверка: отключение
+простановки в PATCH, замена `moved_by` на null и удаление `disabled:opacity-40` роняют
+соответствующие тесты. Полный прогон: 133 файла / 1418 тестов passed, `npx tsc --noEmit` — 0.
+
+**Остаточные риски (осознанно).** Каскадные перемещения в БД остаются «Система»; гонка между
+UPDATE задачи и UPDATE истории сохранена (Master §6.3, Medium); старые 365 строк без актора.
+Отчёт: `docs/audit/task-column-history-actor-2026-12-19.md`.
+
 ## Два UI-бага в настройках доски исправлены (2026-12-19) ✅
 
 **1. «Ориентиры времени для Story Points» — низ карточки обрезался.** Причина: стояла константа

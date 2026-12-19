@@ -20,6 +20,7 @@ import {
   getActiveWorkerInWorkspace,
 } from '../../../../../../lib/api-auth';
 import { enrichTaskRow } from '../../../../../../lib/taskEnrichment';
+import { stampTaskMoveActor } from '../../../../../../lib/shared/taskMoveActor';
 import type { Database } from '../../../../../../types/supabase';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
@@ -143,6 +144,16 @@ export async function POST(
     const mapped = mapReviewError((rpc.error ?? '').trim());
     return NextResponse.json({ error: mapped.error }, { status: mapped.status });
   }
+
+  // Актор перемещения (HIST-ACTOR): review_action держит строку задачи на
+  // FOR UPDATE, а bump_task_version инкрементит версию ровно на 1 — версия
+  // после решения = переданная в p_version + 1.
+  await stampTaskMoveActor(supabase, {
+    taskId,
+    taskVersion: (expectedVersion ?? (taskRow.version as number)) + 1,
+    actorWorkerId: actor.id,
+    source: 'POST /api/tasks/[id]/review',
+  });
 
   // Свежая строка задачи после решения (version/column обновлены триггерами RPC).
   const { data: updated, error: refetchError } = await supabase

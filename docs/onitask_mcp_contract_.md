@@ -260,7 +260,8 @@ job» устарело: enrichment больше не запускается на
   agent_name:    string,
   task_id:       string,
   target_column: "backlog" | "in_progress" | "review" | "done",
-  reason?:       string,   // → task_column_history.metadata и agent_events.metadata
+  reason?:       string,   // → agent_events.metadata (в task_column_history.metadata больше
+                           //   не пишется: столбец удалён миграцией 182)
   claim?:        boolean   // атомарный захват: assigned_to = agent_worker_id
                            // 409 already_claimed если уже назначена другому
 }
@@ -603,7 +604,9 @@ while (true):
 - **Optimistic Locking** + `version` (INV‑09).
 - **Memento** (`state_before` в `agent_events`) для каждой мутации.
 - **Автосоздание worker** (INV‑04) через `trg_auto_create_agent_worker`.
-- **task_column_history.moved_by** в Route Handler в одной транзакции.
+- **task_column_history.moved_by** — проставляет инициатор перемещения (Route Handler / агентский
+  доменный слой) отдельным UPDATE по ключу `(task_id, task_version)`; ошибка простановки не ломает
+  перемещение (в ленте активности строка без актора читается как «Система»).
 - **Realtime** broadcast после успешной мутации.
 - **Atomic Quota** (A‑3) для всех мутирующих инструментов.
 - **Relational Context Layer** (A‑12, v0.6.0): `blocked_by` в `create_task` создаёт ребро

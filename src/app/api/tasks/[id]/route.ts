@@ -37,6 +37,7 @@ import {
 } from '@/lib/subtasks';
 import { isReviewBypassBlocked, REVIEW_BYPASS_BLOCKED } from '@/lib/reviewDecision';
 import { enrichTaskRow } from '../../../../../lib/taskEnrichment';
+import { stampTaskMoveActor } from '../../../../../lib/shared/taskMoveActor';
 import type { Database } from '../../../../../types/supabase';
 import {
   isAllowedStoryPoint,
@@ -310,6 +311,19 @@ export async function PATCH(
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+
+    // Актор перемещения (HIST-ACTOR): колонка изменилась — проставляем
+    // moved_by в строке истории. Ключ строки — (task_id, task_version);
+    // версия взята из вернувшейся строки: это версия ПОСЛЕ перемещения
+    // (bump_task_version инкрементит её до срабатывания триггера истории).
+    if ('column' in cleanUpdate) {
+      await stampTaskMoveActor(supabase, {
+        taskId,
+        taskVersion: data?.version ?? null,
+        actorWorkerId: actor?.id ?? null,
+        source: 'PATCH /api/tasks/[id]',
+      });
     }
 
     if (evaluation.storyPoints.enabled && body.story_points !== undefined) {

@@ -71,6 +71,17 @@ function buildSupabase(taskRow: TaskPick) {
           }),
         };
       }
+      if (table === 'task_column_history') {
+        // Простановка актора перемещения (HIST-ACTOR): отдельная запись в
+        // историю. updateSpy ниже следит только за правкой задачи, поэтому
+        // этот вызов в него не попадает.
+        const stampChain: Record<string, unknown> = {};
+        stampChain.eq = () => stampChain;
+        stampChain.is = () => stampChain;
+        stampChain.then = (resolve: (v: unknown) => unknown) =>
+          resolve({ data: [], error: null });
+        return { update: () => stampChain };
+      }
       return {
         select: () => ({
           eq: () => ({ maybeSingle: async () => ({ data: taskRow, error: null }) }),

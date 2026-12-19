@@ -58,7 +58,7 @@ const makeTask = (over: Partial<TaskPick> = {}): TaskPick => ({
 });
 
 function buildSupabase(taskRow: TaskPick) {
-  const makeChain = (): Record<string, unknown> => {
+  const makeChain = (table: string): Record<string, unknown> => {
     const chain: Record<string, unknown> = {};
     const passthrough = [
       'select', 'insert', 'upsert', 'delete', 'eq', 'neq', 'in',
@@ -66,7 +66,10 @@ function buildSupabase(taskRow: TaskPick) {
     ];
     for (const m of passthrough) chain[m] = () => chain;
     chain.update = (payload: Record<string, unknown>) => {
-      capturedUpdate = payload;
+      // PATCH задачи — единственная запись, которую этот тест проверяет.
+      // Простановка актора перемещения (HIST-ACTOR) пишет в
+      // task_column_history и сюда не относится.
+      if (table === 'tasks') capturedUpdate = payload;
       return chain;
     };
     chain.single = () => Promise.resolve({ data: taskRow, error: null });
@@ -76,7 +79,7 @@ function buildSupabase(taskRow: TaskPick) {
   };
 
   return {
-    from: () => makeChain(),
+    from: (table: string) => makeChain(table),
     storage: { from: () => ({ remove: vi.fn(() => Promise.resolve()) }) },
     channel: () => ({ send: vi.fn(() => Promise.resolve()) }),
   } as unknown as ReturnType<typeof createServerClient>;

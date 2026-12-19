@@ -8,6 +8,7 @@ import {
   checkAndDecrementQuota,
   logAgentEvent,
 } from '../../shared/mcpAuth';
+import { stampTaskMoveActor } from '../../shared/taskMoveActor';
 import {
   loadAgentTaskParent,
   requireAgentWorkerId,
@@ -112,15 +113,29 @@ export async function handoffTask(
     updateData.is_inbox = false;
   }
 
-  const { error: updateError } = await supabase
+  const { data: updatedRows, error: updateError } = await supabase
     .from('tasks')
     .update(updateData)
     .eq('workspace_id', workspaceId)
-    .eq('id', params.task_id);
+    .eq('id', params.task_id)
+    .select('version');
 
   if (updateError) {
     console.error('Handoff task update error:', updateError);
     throw internalError('Failed to hand off task.');
+  }
+
+  // Актор перемещения (HIST-ACTOR): колонка менялась только при
+  // move_to_column — тогда версия из RETURNING и есть версия ПОСЛЕ
+  // перемещения. Без move_to_column строки истории нет, и простановка
+  // была бы no-op.
+  if (params.move_to_column) {
+    await stampTaskMoveActor(supabase, {
+      taskId: params.task_id,
+      taskVersion: (updatedRows?.[0]?.version as number | undefined) ?? null,
+      actorWorkerId: agentWorkerId,
+      source: 'handoff_task',
+    });
   }
 
   // Fresh version

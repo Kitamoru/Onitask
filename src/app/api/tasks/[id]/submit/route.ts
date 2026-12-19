@@ -12,6 +12,7 @@ import {
   isWorkspaceMember,
 } from '../../../../../../lib/api-auth';
 import { enrichTaskRow } from '../../../../../../lib/taskEnrichment';
+import { stampTaskMoveActor } from '../../../../../../lib/shared/taskMoveActor';
 import type { Database } from '../../../../../../types/supabase';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
@@ -174,7 +175,31 @@ export async function POST(
       // Broadcast is best-effort
     }
 
-    const rpc = (rpcData ?? {}) as { submission_id?: string; reused?: boolean };
+    const rpc = (rpcData ?? {}) as {
+      submission_id?: string;
+      reused?: boolean;
+      new_version?: number;
+    };
+
+    // Актор перемещения (HIST-ACTOR): worker человека-профиля — та же
+    // выборка, что внутри submit_task (source_id = профиль, type = human,
+    // is_active). Версия new_version — версия задачи ПОСЛЕ перемещения.
+    const { data: submitter } = await supabase
+      .from('workers')
+      .select('id')
+      .eq('workspace_id', taskRow.workspace_id)
+      .eq('source_id', profileId)
+      .eq('type', 'human')
+      .eq('is_active', true)
+      .limit(1)
+      .maybeSingle();
+    await stampTaskMoveActor(supabase, {
+      taskId,
+      taskVersion: rpc.new_version ?? null,
+      actorWorkerId: (submitter?.id as string | null) ?? null,
+      source: 'POST /api/tasks/[id]/submit',
+    });
+
     return NextResponse.json({
       task: await enrichTaskRow(updated as TasksRow),
       submission_id: rpc.submission_id ?? null,

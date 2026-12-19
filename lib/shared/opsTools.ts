@@ -14,6 +14,7 @@ import {
   type OpsRequestContext,
 } from './opsTransport';
 import { getSupabaseClient, resolveAgentWorkerId } from './mcpAuth';
+import { stampTaskMoveActor } from './taskMoveActor';
 import {
   validateAttachments,
   uploadAttachmentToStorage,
@@ -38,12 +39,26 @@ export async function opsLeaseCore(
 
   await opsQuota(ctx.workspaceId, ctx.agentName);
 
-  return callOpsRpc('ops_lease', {
+  const result = await callOpsRpc('ops_lease', {
     p_workspace_id: ctx.workspaceId,
     p_agent_name: ctx.agentName,
     p_runtime_id: runtimeId,
     p_limit: 1,
   });
+
+  // Актор перемещения (HIST-ACTOR): ops_lease переводит задачу в
+  // in_progress — job.task_version это версия ПОСЛЕ перемещения.
+  const job = (result?.job ?? {}) as { task_id?: string; task_version?: number };
+  if (job.task_id && typeof job.task_version === 'number') {
+    await stampTaskMoveActor(getSupabaseClient(), {
+      taskId: job.task_id,
+      taskVersion: job.task_version,
+      actorWorkerId: await resolveAgentWorkerId(ctx.agentName, ctx.workspaceId),
+      source: 'ops_lease',
+    });
+  }
+
+  return result;
 }
 
 // ============================================================================
@@ -135,7 +150,7 @@ async function persistTerminalAttachments(
 }
 
 export async function opsTerminalCore(
-  _ctx: OpsRequestContext,
+  ctx: OpsRequestContext,
   executionId: string,
   body: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
@@ -178,7 +193,7 @@ export async function opsTerminalCore(
 
   // FILE-01: attachments агента → Storage + task_attachments + манифест в metadata
   const attachmentManifest = await persistTerminalAttachments(
-    _ctx,
+    ctx,
     execution,
     body
   );
@@ -187,7 +202,7 @@ export async function opsTerminalCore(
     finalMetadata.attachments = attachmentManifest;
   }
 
-  return callOpsRpc('ops_terminal', {
+  const result = await callOpsRpc('ops_terminal', {
     p_execution_id: execution,
     p_runtime_id: runtimeId,
     p_task_id: taskId,
@@ -197,6 +212,22 @@ export async function opsTerminalCore(
     p_metadata: finalMetadata,
     p_next_owner: nextOwner,
   });
+
+  // Актор перемещения (HIST-ACTOR): колонку меняет только outcome='review'
+  // (escalate/handoff колонку не трогают — тогда строки истории нет и
+  // простановка станет no-op). Версия после перемещения = переданная в
+  // p_task_version + 1: RPC проверяет CAS по этой версии, а
+  // bump_task_version инкрементит ровно на 1.
+  if (body.outcome === 'review') {
+    await stampTaskMoveActor(getSupabaseClient(), {
+      taskId,
+      taskVersion: (body.task_version as number) + 1,
+      actorWorkerId: await resolveAgentWorkerId(ctx.agentName, ctx.workspaceId),
+      source: 'ops_terminal',
+    });
+  }
+
+  return result;
 }
 
 // ============================================================================

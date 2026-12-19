@@ -26,6 +26,7 @@ import {
   taskCommentsUrl,
   TaskCardData,
 } from '../../../../../lib/bot';
+import { stampTaskMoveActor } from '../../../../../lib/shared/taskMoveActor';
 import { handleStartCommand } from '../../../../../src/lib/bot/onboarding';
 import { handleCommand } from '../../../../../src/lib/bot/commands';
 import { deleteEvent, handlePendingEvent, confirmEventDeletion } from '../../../../../src/lib/bot/eventHandler';
@@ -1623,6 +1624,16 @@ async function handleReviewAction(
     return;
   }
 
+  // Актор перемещения (HIST-ACTOR): review_action держит строку на FOR UPDATE,
+  // bump_task_version инкрементит версию ровно на 1 — версия после решения =
+  // task.version + 1.
+  await stampTaskMoveActor(supabase, {
+    taskId,
+    taskVersion: (task.version as number) + 1,
+    actorWorkerId: worker.id,
+    source: 'bot webhook: review_action',
+  });
+
   // Аудит ('bot_command' есть в CHECK constraint agent_events.tool)
   await supabase.from('agent_events').insert({
     workspace_id: task.workspace_id,
@@ -1767,6 +1778,15 @@ async function tryConsumeReviewFixReason(
     await finishWithCard(msg);
     return true;
   }
+
+  // Актор перемещения (HIST-ACTOR): версия после решения = taskRow.version + 1
+  // (FOR UPDATE в RPC + инкремент bump_task_version ровно на 1).
+  await stampTaskMoveActor(supabase, {
+    taskId: row.task_id,
+    taskVersion: (taskRow.version as number) + 1,
+    actorWorkerId: worker.id,
+    source: 'bot webhook: review_action(fix+reason)',
+  });
 
   // Аудит с причиной (видна в get_task_context агента через agent_events)
   await supabase.from('agent_events').insert({

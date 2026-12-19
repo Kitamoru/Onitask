@@ -496,7 +496,6 @@ CREATE TABLE task_column_history (
   to_column    text NOT NULL,
   moved_by     uuid REFERENCES workers(id),
   task_version int,
-  metadata     jsonb,
   moved_at     timestamptz DEFAULT NOW()
 );
 
@@ -504,6 +503,8 @@ CREATE INDEX idx_task_column_history_task_id ON task_column_history (task_id);
 CREATE INDEX idx_task_column_history_moved_at ON task_column_history (moved_at);
 CREATE INDEX idx_task_column_history_rework
   ON task_column_history (task_id, moved_at, from_column, to_column);
+CREATE UNIQUE INDEX idx_task_column_history_task_version
+  ON task_column_history (task_id, task_version) WHERE task_version IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION record_task_column_move()
 RETURNS TRIGGER AS $$
@@ -522,9 +523,16 @@ BEFORE UPDATE ON tasks
 FOR EACH ROW EXECUTE FUNCTION record_task_column_move();
 ```
 
-> `moved_by` заполняется Route Handler в `task_column_history` отдельным UPDATE после INSERT.
-> Known narrow-window race condition (Medium, принятый осознанно). При race condition `moved_by`
-> может быть NULL — аналитика слегка занижена, бизнес-логика не затронута.
+> `moved_by` заполняет **инициатор перемещения** (Route Handler или агентский доменный слой)
+> отдельным UPDATE после INSERT — по ключу `(task_id, task_version)`. Версия в строке истории —
+> это версия задачи **после** перемещения: `bump_task_version` инкрементит её (ровно +1) до
+> срабатывания триггера истории. UNIQUE-индекс на `(task_id, task_version)` фиксирует инвариант
+> «одна запись истории на одну версию», поэтому UPDATE актора задевает ровно одну строку.
+> Ошибка простановки не ломает перемещение: строка без `moved_by` читается как «Система».
+> Known narrow-window race condition (Medium, принятый осознанно) сохранён: при гонке `moved_by`
+> может остаться NULL — аналитика слегка занижена, бизнес-логика не затронута.
+>
+> Столбец `metadata` в таблице не используется (писателей и читателей нет) и удалён миграцией 182.
 
 ### 6.4 Настройки воркспейса
 

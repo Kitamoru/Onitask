@@ -60,10 +60,21 @@ function buildSupabase(taskRow: unknown, rpcResult: unknown) {
   const maybeSingle = () => Promise.resolve({ data: taskRow, error: null });
   const single = () =>
     Promise.resolve({ data: { ...(taskRow as object), column: 'done' }, error: null });
-  const eq = () => ({ maybeSingle, single });
-  const select = () => ({ eq });
+  // Одна цепочка на все таблицы: роуты сдачи и ревью дополнительно читают
+  // workers (поиск актора перемещения, HIST-ACTOR) и пишут в
+  // task_column_history — цепочка должна терпеть eq/is/limit/update.
+  const chain: Record<string, unknown> = {};
+  chain.select = () => chain;
+  chain.eq = () => chain;
+  chain.is = () => chain;
+  chain.limit = () => chain;
+  chain.update = () => chain;
+  chain.maybeSingle = maybeSingle;
+  chain.single = single;
+  chain.then = (resolve: (v: unknown) => unknown) =>
+    resolve({ data: [], error: null });
   return {
-    from: () => ({ select }),
+    from: () => chain,
     rpc: vi.fn(() => Promise.resolve(rpcResult)),
     channel: () => ({ send: vi.fn(() => Promise.resolve()) }),
   } as unknown as ReturnType<typeof createServerClient>;

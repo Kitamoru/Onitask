@@ -144,7 +144,7 @@ function TaskReferencePicker({
         onChange(task ? { task_id: task.id, full_id: task.full_id, title: task.title } : null);
       }}
       disabled={disabled || !enabled}
-      className="h-10 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 text-sm text-text"
+      className="h-10 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-3 text-sm text-text disabled:cursor-not-allowed disabled:opacity-40"
       aria-label={`Эталон для ${sp} SP`}
     >
       <option value="">Не выбрана</option>

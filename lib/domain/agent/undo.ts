@@ -19,7 +19,12 @@
 //    бакете), а аудит пишется с task_id = null — иначе FK ON DELETE CASCADE
 //    унёс бы событие вместе с задачей.
 
-import { getSupabaseClient, logAgentEvent } from '../../shared/mcpAuth';
+import {
+  getSupabaseClient,
+  logAgentEvent,
+  resolveAgentWorkerId,
+} from '../../shared/mcpAuth';
+import { stampTaskMoveActor } from '../../shared/taskMoveActor';
 import { requireAgentWorkerId } from '../../shared/agentTaskAccess';
 import {
   DomainError,
@@ -232,7 +237,7 @@ export async function undo(
       .eq('workspace_id', workspaceId)
       .eq('id', taskId)
       .eq('version', currentVersion)
-      .select('id');
+      .select('id, version');
 
     if (updateError) {
       console.error('Undo update error:', updateError);
@@ -242,6 +247,18 @@ export async function undo(
       throw versionConflict();
     }
     restored = true;
+
+    // Актор перемещения (HIST-ACTOR): восстановление колонки — перемещение.
+    // Worker агента берём НЕ через requireAgentWorkerId: отсутствие worker-а
+    // не должно ломать отмену — строка истории просто останется без актора.
+    if ('column' in patch) {
+      await stampTaskMoveActor(supabase, {
+        taskId,
+        taskVersion: (updatedRows[0]?.version as number | undefined) ?? null,
+        actorWorkerId: await resolveAgentWorkerId(agentName, workspaceId),
+        source: 'undo',
+      });
+    }
   }
 
   await markUndone();

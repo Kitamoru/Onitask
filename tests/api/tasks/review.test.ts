@@ -41,8 +41,15 @@ function buildSupabase(
   const single = () => Promise.resolve({ data: updatedRow, error: null });
   const eq = () => ({ maybeSingle, single });
   const select = () => ({ eq });
+  // Простановка актора перемещения (HIST-ACTOR): UPDATE в task_column_history.
+  const stampChain: Record<string, unknown> = {};
+  stampChain.eq = () => stampChain;
+  stampChain.is = () => stampChain;
+  stampChain.then = (resolve: (v: unknown) => unknown) =>
+    resolve({ data: [], error: null });
+  const update = () => stampChain;
   return {
-    from: () => ({ select }),
+    from: () => ({ select, update }),
     rpc: vi.fn(() => Promise.resolve(rpcResult)),
   } as unknown as ReturnType<typeof createServerClient>;
 }

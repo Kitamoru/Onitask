@@ -1864,7 +1864,6 @@ export type Database = {
         Row: {
           from_column: string | null
           id: string
-          metadata: Json | null
           moved_at: string
           moved_by: string | null
           task_id: string
@@ -1875,7 +1874,6 @@ export type Database = {
         Insert: {
           from_column?: string | null
           id?: string
-          metadata?: Json | null
           moved_at?: string
           moved_by?: string | null
           task_id: string
@@ -1885,7 +1883,6 @@ export type Database = {
         Update: {
           from_column?: string | null
           id?: string
-          metadata?: Json | null
           moved_at?: string
           moved_by?: string | null
           task_id?: string
