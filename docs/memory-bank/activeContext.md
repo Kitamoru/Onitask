@@ -1,3 +1,40 @@
+## Аудит БД: пустые таблицы/столбцы + P0+P1 безопасность (2026-12-19) ✅
+
+**Запрос владельца:** разобраться, почему много пустых таблиц и столбцов, и
+замечания Supabase Advisor по безопасности. Решение владельца: чинить только
+**P0+P1 безопасность**, пустые таблицы/столбцы — отдельной задачей позже.
+
+**Отчёты:** `docs/audit/db-security-audit-2026-12-19.md` (аудит),
+`docs/audit/migration-177-review.md` (ревью миграции).
+
+**Аудит (ФАКТ, снято с боевой БД):** 43 таблицы `public`, 13 пустых; 25
+«пустых» столбцов — не мусор, а недописанные фичи (`tasks.handoff_to`,
+`tasks.dedup_key`, `tasks.active_claim_id` и др. читаются кодом, но всегда NULL).
+
+**P0/P1, закрываемые миграцией 177:**
+- 6 SECURITY DEFINER функций с EXECUTE у PUBLIC (5 RPC + триггерная
+  `trg_cancel_calendar_reminder`) — аноним читал задачи чужих воркспейсов;
+- 8 вьюх без `security_invoker=true` — выполнялись от имени postgres и обходили RLS;
+- TRUNCATE/TRIGGER/REFERENCES/MAINTAIN у anon/authenticated на 15 объектах;
+- 3 permissive INSERT-политики `workspaces` (anon-вставка падала только на триггере).
+
+**Корень P0:** миграции 158–162/168/169 пересоздавали функции через DROP + CREATE —
+`CREATE FUNCTION` выдаёт EXECUTE роли PUBLIC по умолчанию, а `GRANT ... TO
+service_role` поверх этого PUBLIC-грант не убирает. Ни разу не было `REVOKE ... FROM PUBLIC`.
+
+**Ревью миграции (бэкенд-агент + оркестратор) нашло 2 дефекта, оба исправлены:**
+- `MAINTAIN` не отзывался: DO-блок отбирал объекты по TRUNCATE/TRIGGER/REFERENCES,
+  а у 4 таблиц эти привилегии уже были сняты выше ⇒ MAINTAIN оставался на 32 таблицах;
+- `ALTER DEFAULT PRIVILEGES ... REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC` **не работает** —
+  PUBLIC-EXECUTE встроен в `acldefault('f', owner)` и подмешивается при CREATE
+  FUNCTION; проверено на боевой БД (новая функция всё равно получает `=X/postgres`).
+  Рабочая мера для новых функций — только явный `REVOKE EXECUTE ON FUNCTION ... FROM PUBLIC`
+  в той же миграции (CI-проверка — отдельная задача).
+
+**Проверки миграции (все в откатываемых транзакциях, БД не менялась):** dry-run без
+ошибок; 5 RPC живы (3/0/3/5/1); 8 вьюх читаемы; anon → 42501; before/after по 16
+метрикам DIFF_COUNT=0; идемпотентна. Метрики: SD-PUBLIC 6→0, вьюхи без invoker 8→0,
+утечки привилегий 15→0, MAINTAIN 32→0, INSERT-политики workspaces 3→2.
 ## Доска Onitask: падение «Application error» и пустая доска закрыты (2026-12-15) ✅
 
 **Симптом у владельца:** после маршрута «Стол → Флоуборд» доска Onitask
