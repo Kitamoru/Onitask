@@ -25,13 +25,28 @@
 // ВНИМАНИЕ: колонка называется `chat_id` (bigint). `telegram_chat_id` есть
 // только в telegram_message_queue.
 
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Database } from '../../../types/supabase';
 
-const supabase = createClient<Database>(
-  process.env.NEXT_PUBLIC_SUPABASE_URL!,
-  process.env.NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY!
-);
+// Клиент создаётся ЛЕНИВО, при первом обращении.
+//
+// Почему не на уровне модуля: при next build Next.js выполняет «Collecting
+// page data» — импортирует все route-модули в обычном Node-процессе. Модуль,
+// создающий клиента на верхнем уровне, падает на сборке с «supabaseKey is
+// required», если переменная окружения не попала в окружение сборки.
+// Имя переменной тоже важно: у соседних модулей бота SUPABASE_SERVICE_ROLE_KEY
+// (без NEXT_PUBLIC_) — такого в Vercel нет.
+let client: SupabaseClient<Database> | null = null;
+
+function db(): SupabaseClient<Database> {
+  if (!client) {
+    client = createClient<Database>(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.SUPABASE_SERVICE_ROLE_KEY!
+    );
+  }
+  return client;
+}
 
 /** Роли, которые могут привязывать и отвязывать чаты (совпадает с RLS). */
 export const CHAT_ADMIN_ROLES = ['owner', 'admin'] as const;
@@ -57,7 +72,7 @@ export type WorkspaceChat = {
 export async function getUserAdminWorkspaces(
   profileId: string
 ): Promise<AdminWorkspace[]> {
-  const { data, error } = await supabase
+  const { data, error } = await db()
     .from('workers')
     .select('workspace_id, workspaces(slug, name)')
     .eq('source_id', profileId)
@@ -81,7 +96,7 @@ export async function isWorkspaceAdmin(
   profileId: string,
   workspaceId: string
 ): Promise<boolean> {
-  const { data, error } = await supabase
+  const { data, error } = await db()
     .from('workers')
     .select('id')
     .eq('source_id', profileId)
@@ -109,7 +124,7 @@ export async function linkChatToWorkspace(params: {
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const { workspaceId, chatId, chatTitle, linkedByProfileId } = params;
 
-  const { error } = await supabase.from('workspace_telegram_chats').upsert(
+  const { error } = await db().from('workspace_telegram_chats').upsert(
     {
       workspace_id: workspaceId,
       chat_id: chatId,
@@ -134,7 +149,7 @@ export async function unlinkChatFromWorkspace(params: {
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const { workspaceId, chatId } = params;
 
-  const { error } = await supabase
+  const { error } = await db()
     .from('workspace_telegram_chats')
     .delete()
     .eq('workspace_id', workspaceId)
@@ -151,7 +166,7 @@ export async function unlinkChatFromWorkspace(params: {
 export async function listWorkspaceChats(
   workspaceId: string
 ): Promise<WorkspaceChat[]> {
-  const { data, error } = await supabase
+  const { data, error } = await db()
     .from('workspace_telegram_chats')
     .select('chat_id, title, is_active, linked_at')
     .eq('workspace_id', workspaceId)
@@ -166,7 +181,7 @@ export async function listWorkspaceChats(
 
 /** Название доски — для подтверждения привязки. */
 export async function getWorkspaceTitle(workspaceId: string): Promise<string> {
-  const { data, error } = await supabase
+  const { data, error } = await db()
     .from('workspaces')
     .select('name, slug')
     .eq('id', workspaceId)
