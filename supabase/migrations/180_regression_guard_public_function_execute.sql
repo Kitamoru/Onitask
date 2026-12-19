@@ -29,6 +29,16 @@
 --   Слой 2. Event trigger на ddl_command_end. Для каждой новой или
 --     пересозданной функции в public (CREATE FUNCTION, CREATE OR
 --     REPLACE FUNCTION):
+--
+--     Каждый шаг гарда (REVOKE / GRANT / ALTER / проверка остаточного риска)
+--     выполняется в СВОЕМ блоке с EXCEPTION. Это принципиально: в PL/pgSQL
+--     блок с обработчиком ошибок откатывается целиком при любом
+--     исключении внутри, поэтому общий обработчик откатил бы уже
+--     выполненный REVOKE EXECUTE ... FROM PUBLIC вместе с упавшим GRANT —
+--     и fail-open вернулся бы. Внешнего обработчика ошибок у гарда нет
+--     намеренно: непредвиденная ошибка вне раздельных скоупов валит
+--     DDL-транзакцию (fail-closed) — это безопаснее, чем оставить
+--     функцию с PUBLIC-EXECUTE.
 --        * REVOKE EXECUTE ... FROM PUBLIC — единственная мера против
 --          '=X' (слой 1 его не снимает);
 --        * GRANT EXECUTE ... TO service_role — все серверные вызовы
@@ -332,19 +342,21 @@ BEGIN
   --    Проверяем ТОЛЬКО anon: наличие EXECUTE у authenticated бывает
   --    намеренным (task_full_id, send_alert_immediate, get_task_feed), и
   --    такой случай — не дефект, а авторское решение.
-  IF has_function_privilege('anon', v_oid, 'EXECUTE') THEN
+  -- Шаг 4 изолирован, как шаги 1-3: ошибка здесь не должна
+  -- отменять уже выполненное закрытие PUBLIC-EXECUTE.
+  BEGIN
+    IF has_function_privilege('anon', v_oid, 'EXECUTE') THEN
+      PERFORM onitask_private.guard_log_failure(p_ident, p_tag,
+        'residual: function is still executable by anon '
+        '(likely created by a role other than postgres)');
+      RAISE WARNING 'guard: residual risk for %: still executable by anon', p_ident;
+    END IF;
+  EXCEPTION WHEN others THEN
+    v_err := SQLERRM;
     PERFORM onitask_private.guard_log_failure(p_ident, p_tag,
-      'residual: function is still executable by anon '
-      '(likely created by a role other than postgres)');
-    RAISE WARNING 'guard: residual risk for %: still executable by anon', p_ident;
-  END IF;
-EXCEPTION WHEN others THEN
-  -- Ошибки вне раздельных скоупов (например, чтение каталога). REVOKE
-  -- в шаге 1 изолирован, поэтому падение здесь не отменяет уже
-  -- выполненное закрытие PUBLIC-EXECUTE.
-  v_err := SQLERRM;
-  PERFORM onitask_private.guard_log_failure(p_ident, p_tag, v_err);
-  RAISE WARNING 'guard: failed for %: %', p_ident, v_err;
+      'residual check failed: ' || v_err);
+    RAISE WARNING 'guard: residual check failed for %: %', p_ident, v_err;
+  END;
 END
 $apply$;
 
@@ -391,6 +403,86 @@ DROP EVENT TRIGGER IF EXISTS guard_public_function_execute;
 CREATE EVENT TRIGGER guard_public_function_execute
   ON ddl_command_end
   EXECUTE FUNCTION onitask_private.guard_public_function_execute();
+
+-- -----------------------------------------------------------------------------
+-- Часть 2a. Внешний путь чтения состояния гарда.
+--
+-- Таблица onitask_private.guard_audit живёт в приватной схеме, которую
+-- PostgREST не экспонирует, поэтому из приложения её не прочитать.
+-- Функция-снимок в public даёт наблюдаемость: её читает service_role
+-- через PostgREST (обычный серверный вызов), а гард закрывает её от
+-- PUBLIC/anon/authenticated сам — как и любую новую функцию в public.
+--
+-- Функция SECURITY DEFINER (владелец postgres), потому что читать
+-- таблицу аудита и каталог pg_proc должна она, а не вызывающий.
+-- search_path = '' — внутри только pg_catalog.
+--
+-- Создаётся ПОСЛЕ установки event trigger: гард обязан обработать её
+-- на общих основаниях, а не получать исключительные права.
+-- -----------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION public.guard_health_snapshot()
+RETURNS json
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $snap$
+DECLARE
+  v_public_exec int;
+  v_anon_reach   int;
+  v_auth_reach   int;
+  v_mutable_sp   int;
+  v_audit_rows   int;
+BEGIN
+  SELECT count(*) INTO v_public_exec
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public'
+    AND EXISTS (
+      SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+      WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+    );
+
+  SELECT count(*) INTO v_anon_reach
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND has_function_privilege('anon', p.oid, 'EXECUTE');
+
+  SELECT count(*) INTO v_auth_reach
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND has_function_privilege('authenticated', p.oid, 'EXECUTE');
+
+  SELECT count(*) INTO v_mutable_sp
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public'
+    AND COALESCE(array_to_string(p.proconfig, ','), '') NOT LIKE '%search_path%';
+
+  SELECT count(*) INTO v_audit_rows FROM onitask_private.guard_audit;
+
+  RETURN json_build_object(
+    'ts', now(),
+    'public_exec', v_public_exec,
+    'anon_reach', v_anon_reach,
+    'auth_reach', v_auth_reach,
+    'mutable_search_path', v_mutable_sp,
+    'guard_audit_rows', v_audit_rows,
+    'guard_active', (
+      SELECT count(*) > 0 FROM pg_event_trigger
+      WHERE evtname = 'guard_public_function_execute' AND evtenabled <> 'D'
+    ),
+    'recent_guard_failures', (
+      SELECT COALESCE(json_agg(json_build_object(
+        'ts', ts, 'ident', ident, 'error', error) ORDER BY ts DESC), '[]'::json)
+      FROM (SELECT ts, ident, error FROM onitask_private.guard_audit
+            ORDER BY ts DESC LIMIT 10) s
+    )
+  );
+END
+$snap$;
+
+-- Страховка: явный отзыв, даже если гард по какой-то причине не
+-- сработал бы на этой функции. GRANT service_role делает гард.
+REVOKE EXECUTE ON FUNCTION public.guard_health_snapshot() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.guard_health_snapshot() TO service_role;
 
 -- -----------------------------------------------------------------------------
 -- Часть 3. Контрольный блок: гард обязан работать, иначе миграция
@@ -490,6 +582,12 @@ BEGIN
   IF EXISTS (SELECT 1 FROM aclexplode(COALESCE(v_acl, acldefault('f', (SELECT p.proowner FROM pg_proc p WHERE p.oid = v_oid)))) a
               WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') THEN
     RAISE EXCEPTION 'migration 180: CREATE OR REPLACE left PUBLIC EXECUTE on the probe function (acl=%)', v_acl::text;
+  END IF;
+
+  -- (g) функция-снимок доступна только service_role.
+  IF has_function_privilege('anon', (SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'guard_health_snapshot'), 'EXECUTE')
+     OR has_function_privilege('authenticated', (SELECT p.oid FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = 'public' AND p.proname = 'guard_health_snapshot'), 'EXECUTE') THEN
+    RAISE EXCEPTION 'migration 180: guard_health_snapshot must not be executable by anon/authenticated';
   END IF;
 
   -- (f) обход через отдельный GRANT ... TO PUBLIC перекрыт.
