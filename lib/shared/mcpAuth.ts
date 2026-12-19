@@ -748,10 +748,27 @@ export async function getTaskColumnHistory(
 > {
   try {
     const supabase = getSupabaseClient();
+
+    // У task_column_history НЕТ столбца workspace_id (состав: id, task_id,
+    // from_column, to_column, moved_by, task_version, metadata, moved_at).
+    // Фильтр по нему давал 42703 — PostgREST отвечал ошибкой, она глоталась
+    // catch'ем, и агент ВСЕГДА получал пустую историю перемещений.
+    //
+    // Изоляция по доске делается через tasks: сначала убеждаемся, что задача
+    // принадлежит workspace, и только потом читаем её историю. Просто убрать
+    // фильтр нельзя — тогда агент увидел бы историю чужой задачи.
+    const { data: task, error: taskError } = await supabase
+      .from('tasks')
+      .select('id')
+      .eq('id', taskId)
+      .eq('workspace_id', workspaceId)
+      .maybeSingle();
+
+    if (taskError || !task) return [];
+
     const { data, error } = await supabase
       .from('task_column_history')
       .select('from_column, to_column, moved_by, moved_at, metadata')
-      .eq('workspace_id', workspaceId)
       .eq('task_id', taskId)
       .order('moved_at', { ascending: false });
     if (error) return [];
