@@ -161,6 +161,84 @@ $log$;
 
 REVOKE EXECUTE ON FUNCTION onitask_private.guard_log_failure(text, text, text) FROM PUBLIC, anon, authenticated;
 
+CREATE OR REPLACE FUNCTION onitask_private.guard_revoke_public_execute()
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $scan$
+DECLARE
+  r      record;
+  v_cnt  integer := 0;
+  v_err  text;
+BEGIN
+  -- Ищем функции public, у которых появился EXECUTE для PUBLIC или для anon.
+  -- Основной путь (CREATE FUNCTION) закрывает гард точечно; этот сканер
+  -- закрывает обход через отдельный GRANT — событие GRANT не даёт OID цели
+  -- (ФАКТ: classid/objid/object_identity у GRANT = null), поэтому после
+  -- любого GRANT на FUNCTION проверяем весь public.
+  --
+  -- PUBLIC отличаем по grantee = 0, anon — по grantee = OID роли anon
+  -- (ФАКТ: в aclexplode публичный грант даёт grantee=0, а грант роли —
+  -- её OID). Явный грант authenticated НЕ трогаем: он бывает намеренным
+  -- (task_full_id, send_alert_immediate, get_task_feed).
+  FOR r IN
+    SELECT p.oid,
+           n.nspname AS schema,
+           p.proname AS name,
+           pg_get_function_identity_arguments(p.oid) AS args,
+           EXISTS (
+             SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+             WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+           ) AS has_public,
+           EXISTS (
+             SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+             WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'anon')
+               AND a.privilege_type = 'EXECUTE'
+           ) AS has_anon
+    FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public'
+      AND (
+        EXISTS (
+          SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+          WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+        )
+        OR EXISTS (
+          SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+          WHERE a.grantee = (SELECT oid FROM pg_roles WHERE rolname = 'anon')
+            AND a.privilege_type = 'EXECUTE'
+        )
+      )
+  LOOP
+    BEGIN
+      IF r.has_public THEN
+        EXECUTE format(
+          'REVOKE EXECUTE ON FUNCTION %I.%I(%s) FROM PUBLIC',
+          r.schema, r.name, r.args
+        );
+      END IF;
+      IF r.has_anon THEN
+        EXECUTE format(
+          'REVOKE EXECUTE ON FUNCTION %I.%I(%s) FROM anon',
+          r.schema, r.name, r.args
+        );
+      END IF;
+      v_cnt := v_cnt + 1;
+    EXCEPTION WHEN others THEN
+      v_err := SQLERRM;
+      PERFORM onitask_private.guard_log_failure(
+        r.schema || '.' || r.name || '(' || r.args || ')',
+        'GRANT',
+        'revoke PUBLIC/anon (grant-scan) failed: ' || v_err
+      );
+    END;
+  END LOOP;
+  RETURN v_cnt;
+END
+$scan$;
+
+REVOKE EXECUTE ON FUNCTION onitask_private.guard_revoke_public_execute() FROM PUBLIC, anon, authenticated;
+
 CREATE OR REPLACE FUNCTION onitask_private.guard_apply_one(p_oid oid, p_ident text, p_tag text)
 RETURNS void
 LANGUAGE plpgsql
@@ -280,14 +358,22 @@ DECLARE
   r record;
 BEGIN
   FOR r IN
-    SELECT d.object_identity AS ident, d.command_tag AS tag, d.objid AS oid
+    SELECT d.object_identity AS ident, d.command_tag AS tag, d.objid AS oid,
+           d.object_type AS objtype
     FROM pg_event_trigger_ddl_commands() d
-    WHERE d.command_tag IN ('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')
-      AND d.classid = 'pg_proc'::regclass
-      AND d.schema_name = 'public'
-      AND NOT d.in_extension
+    WHERE (d.command_tag IN ('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION')
+           AND d.classid = 'pg_proc'::regclass
+           AND d.schema_name = 'public'
+           AND NOT d.in_extension)
+       OR (d.command_tag = 'GRANT' AND d.object_type = 'FUNCTION')
   LOOP
-    PERFORM onitask_private.guard_apply_one(r.oid, r.ident, r.tag);
+    IF r.tag = 'GRANT' THEN
+      -- Обход через отдельный GRANT: у события GRANT нет OID цели,
+      -- поэтому снимаем PUBLIC-EXECUTE со всех функций public.
+      PERFORM onitask_private.guard_revoke_public_execute();
+    ELSE
+      PERFORM onitask_private.guard_apply_one(r.oid, r.ident, r.tag);
+    END IF;
   END LOOP;
   RETURN;
 END
@@ -405,6 +491,26 @@ BEGIN
               WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') THEN
     RAISE EXCEPTION 'migration 180: CREATE OR REPLACE left PUBLIC EXECUTE on the probe function (acl=%)', v_acl::text;
   END IF;
+
+  -- (f) обход через отдельный GRANT ... TO PUBLIC перекрыт.
+  --     Событие GRANT не даёт OID цели, поэтому гард после любого GRANT
+  --     на FUNCTION сканирует public и снимает PUBLIC-EXECUTE.
+  CREATE FUNCTION public.migration_180_grant_probe()
+    RETURNS integer LANGUAGE sql AS $probe$ SELECT 1 $probe$;
+  GRANT EXECUTE ON FUNCTION public.migration_180_grant_probe() TO PUBLIC;
+  GRANT EXECUTE ON FUNCTION public.migration_180_grant_probe() TO anon;
+
+  SELECT p.oid, p.proacl INTO v_oid, v_acl
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND p.proname = 'migration_180_grant_probe';
+  IF EXISTS (SELECT 1 FROM aclexplode(COALESCE(v_acl, acldefault('f', (SELECT p.proowner FROM pg_proc p WHERE p.oid = v_oid)))) a
+              WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') THEN
+    RAISE EXCEPTION 'migration 180: guard did not revoke PUBLIC EXECUTE granted explicitly (acl=%)', v_acl::text;
+  END IF;
+  IF has_function_privilege('anon', v_oid, 'EXECUTE') THEN
+    RAISE EXCEPTION 'migration 180: guard did not revoke explicit anon EXECUTE (acl=%)', v_acl::text;
+  END IF;
+  DROP FUNCTION public.migration_180_grant_probe();
 
   -- (e) гард не должен оставить следов сбоя в рамках ЭТОЙ транзакции.
   IF (SELECT count(*) FROM onitask_private.guard_audit) > v_audit_before THEN

@@ -486,3 +486,54 @@ than postgres» — точная формулировка для фактиче�
 | Откат | evt_left=0, probe_left=0, audit_tbl_left=0, other_schema_left=0; baseline без изменений (public_exec=0, anon_reach=0, mutable_sp=0, svc=112, 6 event trigger'ов, schema_migrations max=20261219180000); счётчики строк прежние |
 
 **Итоговый вердикт после раунда 4: PASS.** Находок BLOCKER/MAJOR не осталось.
+
+## 9. Раунд 5 — закрыт обход гарда через отдельный GRANT (найден владельцем)
+
+**Дефект (ФАКТ, боевая БД, найден при проверке).** Гард срабатывал только на
+`CREATE FUNCTION` / `CREATE OR REPLACE FUNCTION`. Явный `GRANT EXECUTE ON
+FUNCTION ... TO PUBLIC`, выполненный **после** CREATE, гард не затрагивал:
+функция оставалась с PUBLIC-EXECUTE, аудит пуст. То есть обход основного
+механизма через один GRANT был возможен — а это ровно тот P0-класс, ради
+которого гард написан.
+
+**ФАКТ — что видит event trigger на GRANT:**
+
+| Поле | CREATE FUNCTION | GRANT ... TO PUBLIC |
+|---|---|---|
+| command_tag | `CREATE FUNCTION` | `GRANT` |
+| object_type | `function` | `FUNCTION` |
+| classid / objid | `1255` / OID функции | **null / null** |
+| object_identity | `public.fn()` | **null** |
+| schema_name | `public` | **null** |
+
+То есть у события GRANT нет ни OID цели, ни её схемы — определить,
+кому именно выдали EXECUTE, по событию невозможно.
+
+**Исправление.** Добавлена функция `onitask_private.guard_revoke_public_execute()`:
+после **любого** GRANT на FUNCTION она сканирует все функции `public` и
+снимает:
+
+- EXECUTE у PUBLIC (grantee = 0 в aclexplode);
+- явный EXECUTE у `anon` (grantee = OID роли `anon` — различим от PUBLIC,
+  ФАКТ, проверено на aclexplode).
+
+Явный грант `authenticated` **не трогается** — он бывает намеренным
+(`task_full_id`, `send_alert_immediate`, `get_task_feed`).
+
+**Контрольный блок (f)** добавлен в миграцию: создаёт пробную функцию,
+выдаёт ей `GRANT ... TO PUBLIC` и `GRANT ... TO anon`, затем требует, чтобы
+оба гранта были сняты — иначе миграция откатывается.
+
+### Проверка после исправления (ФАКТ, боевая БД, откатываемые транзакции)
+
+| Сценарий | Результат |
+|---|---|
+| `GRANT ... TO PUBLIC` + `GRANT ... TO anon` после CREATE | `bypass_pub=false`, `bypass_anon=false`, итоговый acl `{postgres=X, service_role=X}` |
+| Новая функция без грантов | anon=false, pub=false, svc=true, search_path задан |
+| `CREATE OR REPLACE` + `GRANT ... TO authenticated` | `keep_auth=true` (намеренный грант сохранён), anon=false, pub=false |
+| Аудит | 0 записей (ложных срабатываний нет) |
+| Идемпотентность (двойной прогон) | без ошибок, 4 функции гарда, audit=0, evt=1 |
+| Откат | evt_left=0, probe_left=0, audit_tbl_left=0, other_schema_left=0; baseline без изменений (public_exec=0, anon_reach=0, mutable_sp=0, svc=112, 6 event trigger'ов, schema_migrations max=20261219180000); счётчики строк прежние |
+
+**Итог:** гард закрывает оба пути получения PUBLIC-EXECUTE — при создании
+функции и через последующий явный GRANT.
