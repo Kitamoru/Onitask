@@ -117,7 +117,7 @@ LTM (edge fn `consolidate` в `docs/onitask_dev_setup.md` §3), который �
 | 8 | `mcp_agent_keys.revoked_at` | `src/app/api/agents/[id]/route.ts:267` (`.update({revoked_at})`) | `lib/shared/mcpAuth.ts:172`, `api/mcp-keys/route.ts:143`, `api/agents/route.ts:108,229,249` | **ЖИВОЙ** |
 | 9 | `enrichment_queue.locked_at` | `enrich-task/index.ts:549`, `doc-process/index.ts:452,481`, `calendar-reminder/index.ts:262` | **cron jobid 5** (`auto-fail-locked-queue`), `doc-process/index.ts:455` | **ЖИВОЙ** |
 | 10 | `profiles.avatar_url` | `src/app/api/init/route.ts:293` (`avatar_url: null`) | `src/app/api/init/route.ts:105`, `src/app/api/workspaces/route.ts:582` | **ЖИВОЙ** (в `profiles` 9 строк) |
-| 11 | `task_enrichments.anomaly` | `supabase/functions/enrich-task/index.ts:844` (`anomaly: result.anomaly`) | `src/types/flowboard.ts:322`, `lib/taskEnrichment.ts` | **ЖИВОЙ** (в `task_enrichments` 81 строка, все без anomaly) |
+| 11 | `task_enrichments.anomaly` | `supabase/functions/enrich-task/index.ts:844` (`anomaly: result.anomaly`) | `src/types/flowboard.ts:322` (тип), `tests/lib/flowMetrics.test.ts:176`; в `lib/` — **0** упоминаний | **ЖИВОЙ** (в `task_enrichments` 81 строка, все без anomaly) |
 | 12 | **`task_enrichments.requested_at`** | **НЕТ** | **НЕТ** | **МЁРТВЫЙ** |
 | 13 | `tasks.deadline_urgency` | `enrich-task/index.ts:710`, `lib/taskEnrichment.ts:457` | `get_workspace_core`, view `attention_risk_pulse`, `my-data/route.ts:68` + CHECK `tasks_deadline_urgency_check` | **ЖИВОЙ** |
 | 14 | `tasks.handoff_notes` | `lib/domain/agent/handoffTask.ts:101` | `get_workspace_core`, `ops_terminal`, `moveTask.ts:183`, `undo.ts:76` + CHECK `tasks_handoff_notes_check` | **ЖИВОЙ** |
