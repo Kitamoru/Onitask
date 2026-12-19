@@ -3,6 +3,7 @@
 import { useEffect } from 'react';
 import { BUILD_SHA } from '@/lib/buildInfo';
 import { shouldReloadForBuild } from '@/lib/buildCheck';
+import { cleanFreshParam, hardReload } from '@/lib/hardReload';
 
 const CHECK_INTERVAL_MS = 60_000;
 const RELOAD_FLAG = 'onitask_reload_for_build';
@@ -18,6 +19,10 @@ const RELOAD_FLAG = 'onitask_reload_for_build';
  */
 export function BuildWatcher() {
   useEffect(() => {
+    // Убираем служебный параметр-антикэш из адресной строки: он нужен был
+    // только чтобы перезагрузка прошла мимо кэша WebView.
+    cleanFreshParam();
+
     if (!BUILD_SHA || BUILD_SHA === 'dev' || BUILD_SHA === 'local') return;
 
     const check = async () => {
@@ -31,7 +36,9 @@ export function BuildWatcher() {
         const alreadyReloadedFor = sessionStorage.getItem(RELOAD_FLAG);
         if (!shouldReloadForBuild({ clientBuild: BUILD_SHA, serverBuild, alreadyReloadedFor })) return;
         sessionStorage.setItem(RELOAD_FLAG, serverBuild);
-        window.location.reload();
+        // С обходом кэша документа: обычный reload() в WebView может снова
+        // отдать старый HTML, и приложение уйдёт в цикл перезагрузок.
+        hardReload();
       } catch {
         /* сеть недоступна — не причина перезагружать страницу */
       }

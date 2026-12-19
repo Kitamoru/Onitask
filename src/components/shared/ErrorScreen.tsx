@@ -1,14 +1,11 @@
 'use client';
 
 import React, { useEffect } from 'react';
+import { isChunkLoadError, shouldReloadForChunkError } from '@/lib/reloadPolicy';
+import { hardReload } from '@/lib/hardReload';
 
 /** Устаревшие чанки после деплоя: у открытой мини-аппы старый HTML, а файлов уже нет. */
-export function isChunkLoadError(error: Error): boolean {
-  const text = `${error.name} ${error.message}`;
-  return /ChunkLoadError|Loading chunk [\w-]+ failed|Failed to fetch dynamically imported module|error loading dynamically imported module/i.test(
-    text,
-  );
-}
+export { isChunkLoadError };
 
 const RELOAD_GUARD_KEY = 'onitask:chunk-reload-at';
 
@@ -22,14 +19,17 @@ export function ErrorScreen({ error, reset }: { error: Error & { digest?: string
   useEffect(() => {
     console.error('[app-error]', error);
 
-    if (!isChunkLoadError(error)) return;
     try {
       const last = Number(sessionStorage.getItem(RELOAD_GUARD_KEY) ?? 0);
       // Не чаще раза в минуту, чтобы не уйти в цикл перезагрузок.
-      if (Date.now() - last > 60_000) {
-        sessionStorage.setItem(RELOAD_GUARD_KEY, String(Date.now()));
-        window.location.reload();
+      if (!shouldReloadForChunkError({ error, lastReloadAt: last, now: Date.now() })) {
+        return;
       }
+      sessionStorage.setItem(RELOAD_GUARD_KEY, String(Date.now()));
+      // Именно hardReload, а не location.reload(): WebView (Telegram) может
+      // снова отдать из кэша тот же устаревший HTML — тогда клиент уйдёт в
+      // цикл «несколько загрузок подряд → чёрный экран».
+      hardReload();
     } catch {
       /* sessionStorage недоступен — просто покажем экран ошибки */
     }
