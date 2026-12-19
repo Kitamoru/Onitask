@@ -537,3 +537,83 @@ FUNCTION ... TO PUBLIC`, выполненный **после** CREATE, гард 
 
 **Итог:** гард закрывает оба пути получения PUBLIC-EXECUTE — при создании
 функции и через последующий явный GRANT.
+
+---
+
+# Раунд 3 — независимое повторное ревью (раздел ревьюера)
+
+Этот раздел — независимая перепроверка финальной версии (дополняет разделы "Раунд 3 — детектор остаточного риска" и "Раунд 4 — исправления по итогам ревью раунда 2" выше, написанные автором миграции). Проверенный артефакт — коммит a299aa3.
+
+**Дата:** 2026-12-19
+**Вердикт раунда 3:** **PASS_WITH_FIXES** — все находки раунда 2 (MAJOR R2-M1 и три MINOR) закрыты и подтверждены на боевой БД; миграция проходит целиком, поведение гарда корректно. Осталось три MINOR, ни один не блокирует применение.
+
+Метки: **ФАКТ** — снято с боевой БД; **ВЫВОД** — оценка по коду; **ДОП.** — требует проверки в живом окружении.
+
+## R3.1. Что закрыто
+
+| Находка раунда 2 | Статус | Подтверждение |
+|---|---|---|
+| R2-M1 (MAJOR) — общий EXCEPTION-блок откатывал уже выполненный REVOKE | **ЗАКРЫТО** (для шагов 2 и 3) | ФАКТ: каждый шаг обёрнут в собственный блок (…:206-216 — REVOKE, …:219-229 — GRANT, …:232-245 — ALTER), логирование вынесено в onitask_private.guard_log_failure (…:147-162) с отзывом EXECUTE (…:162). Эмпирика на реальной миграции: инъекция сбоя в шаг 2 (GRANT) → функция осталась с public_exec = false, search_path проставлен, в аудите 3 строки "GRANT EXECUTE TO service_role failed: division by zero"; инъекция сбоя в шаг 3 (ALTER) → public_exec = false, search_path пуст (ALTER не применился), в аудите "ALTER FUNCTION ... SET search_path failed: division by zero". При сбое шага 3 миграция корректно валится на контрольном блоке (c): "guard did not set search_path on the probe function" |
+| R2-MINOR-1 — аудит не читался мониторингом | **ЗАКРЫТО** (факт доступа) | ФАКТ: GRANT SELECT … TO service_role (…:135); relacl = {postgres=arwdDxtm/postgres, service_role=r/postgres}; has_table_privilege('service_role', …, 'SELECT') = true, для anon = false. Практическая сторона — см. R3-M2 |
+| R2-MINOR-2 — неточная формулировка детектора | **ЗАКРЫТО** | Текст заменён на "likely created by a role other than postgres" (…:258-260) |
+| R2-MINOR-3 — контрольный блок проверял одну функцию гарда | **ЗАКРЫТО** | Цикл по трём функциям (…:343-358) плюс проверка "ровно три" (…:359-363). ФАКТ: все три функции с acl = {postgres=X/postgres}; EXECUTE у anon, authenticated и service_role = false. Тип переменной цикла корректен (v_oid объявлен oid, …:321), proacl читается в aclitem[] (…:322), проверка идёт через aclexplode с grantee = 0 (…:350-351) — ложных срабатываний нет |
+
+## R3.2. Находки раунда 3
+
+| # | Severity | Находка | Точка входа | Предлагаемое исправление |
+|---|---|---|---|---|
+| R3-M1 | MINOR | Внешний EXCEPTION-обработчик гарда по-прежнему откатывает **всё тело**, включая уже выполненный REVOKE из шага 1; комментарий утверждает обратное. ФАКТ (эмуляция структуры): ошибка во внешнем скоупе после успешного REVOKE → acl функции осталась {=X/postgres, …}, public_exec = true. Окно узкое: после шага 1 во внешнем скоупе остались только шаг 4 (has_function_privilege на …:257 и вызов guard_log_failure на …:258) — то есть путь fail-open возвращается, если guard_log_failure удалена или сломана | …:263-270 (внешний обработчик) и комментарий …:264-266 | Изолировать шаг 4 в собственный блок с EXCEPTION и **убрать внешний обработчик**: тогда любая непредвиденная ошибка в гарде валит DDL-транзакцию (fail-closed), а логирование уже изолировано в шагах 1-3 и шаге 4. Альтернатива — вынести шаги 1-3 в отдельную функцию, чтобы откат внешнего скоупа их не касался. Как минимум — исправить комментарий …:264-266, он сейчас неверен |
+| R3-M2 | MINOR | GRANT SELECT на таблицу аудита не создаёт внешнего пути чтения: схема onitask_private не входит в экспонируемые схемы PostgREST (по умолчанию public, graphql_public), а прямого подключения к БД в репозитории нет. ВЫВОД: service_role прочитает таблицу только изнутри БД | …:135 | Либо read-only SECURITY DEFINER-функция в public (например public.guard_health_snapshot(), отдающая json) — гард закроет её сам (REVOKE PUBLIC + GRANT service_role) и её можно будет читать через PostgREST; либо pg_cron-агрегат внутри БД. ФАКТ: в tools/ и docs/ нет ни DATABASE_URL, ни postgresql:// — скрипта с прямым подключением в проекте нет |
+| R3-M3 | MINOR | Остаточный риск "функция в public создана не postgres" по-прежнему только обнаруживается, но не предотвращается, и периодической проверки нет (в репозитории нет ни cron-задания по аудиту, ни CI-каталога .github). Детектор + доступ к аудиту закрывают "обнаружение", но сигнал некому посмотреть | …:89-95 (шапка), …:257-262 | См. конкретное предложение в R3.4 |
+| R3-i1 | INFO | Шаг 2 (GRANT EXECUTE TO service_role) фактически избыточен: service_role и так получает EXECUTE из default ACL роли postgres в public. ФАКТ: defacl_f = {postgres=X/postgres, service_role=X/postgres}. Нужен только если service_role уберут из default ACL | …:219-223 | Оставить как есть (страховка) |
+| R3-i2 | INFO | Контрольный блок (b) требует ровно три функции с именами guard_*: перегрузка (например, guard_apply_one с иной сигнатурой) валит миграцию с "not all guard functions are present" | …:359-363 | Допустимо; учитывать при будущих правках гарда |
+| R3-i3 | INFO | Окно публичности новой функции = 0: ACL меняется в той же транзакции, до COMMIT, поэтому наружу функция не публикуется с PUBLIC-EXECUTE | ВЫВОД по коду | — |
+| R3-i4 | INFO | Шапка миграции не упоминает новый GRANT мониторингу (…:135) и новую функцию guard_log_failure в разделе "ГДЕ ЖИВЁТ ФУНКЦИЯ ГАРДА" | …:68-73, :132-135 | Доковая рассинхронизация, на поведение не влияет |
+| R3-i5 | INFO | Идемпотентность: повторный прогон частей 0-2 поверх уже установленной миграции — гард продолжает работать (acl корректный, search_path проставлен), audit = 0, event trigger на месте, функций гарда 3 | ВЫВОД по коду + ФАКТ прогона | Двойной прогон тела целиком в одной транзакции не выполнялся (ограничение владельца) |
+| R3-i6 | INFO | Фильтр NOT d.in_extension остаётся непроверенным эмпирически | …:288 | ДОП. |
+
+## R3.3. Матрица поведения (ФАКТ, прогон в откатываемой транзакции, a299aa3)
+
+| Сценарий | Результат |
+|---|---|
+| Новая функция в public | acl = {postgres=X/postgres, service_role=X/postgres}; anon = false, authenticated = false, PUBLIC = false; search_path = public, extensions, pg_temp |
+| Функция с аргументом DEFAULT | разобрана (objid + pg_get_function_identity_arguments), исключений нет, audit пуст, PUBLIC снят, search_path проставлен |
+| Явный search_path автора | сохранён (search_path=public) — не перетирается |
+| GRANT authenticated, затем CREATE OR REPLACE | EXECUTE у authenticated сохранён (acl = {postgres, service_role, authenticated}); PUBLIC снят; anon = false |
+| Функция в другой схеме | не тронута (acl = null, PUBLIC = true) |
+| Сбой шага 2 (GRANT) | public_exec = false (fail-closed подтверждён), search_path проставлен, 3 строки аудита |
+| Сбой шага 3 (ALTER) | public_exec = false (fail-closed подтверждён), search_path пуст, 3 строки аудита; без патча контрольного блока миграция валится на (c) |
+| Все три функции гарда | acl = {postgres=X/postgres}; anon, authenticated, service_role = false |
+| Таблица аудита | relacl = {postgres=arwdDxtm/postgres, service_role=r/postgres}; SELECT для service_role = true, для anon = false |
+| USAGE на onitask_private | anon = false, authenticated = true — без изменений |
+| default ACL роли postgres в public после слоя 1 | {postgres=X/postgres, service_role=X/postgres} — anon/authenticated убраны |
+| Повторный прогон частей 0-2 поверх установки | гард работает, audit = 0, event trigger = 1, функций гарда = 3 |
+| Состояние прод-базы после откатов | следов нет: event trigger'ов 6 (исходные), функций гарда 0, таблицы аудита 0, пробных функций 0; журнал миграций — 20261219180000 (миграция 180 не применена); baseline без изменений (public_exec = 0, anon_reach = 0, mutable search_path = 0, service_role = 112) |
+
+## R3.4. Остаточный риск: функция в public, созданная не postgres
+
+**ФАКТ.** default ACL роли supabase_admin в public = {postgres=X/supabase_admin, anon=X/supabase_admin, authenticated=X/supabase_admin, service_role=X/supabase_admin}; изменить его postgres не может (ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin → 42501 "permission denied to change default privileges"). Создавать функции в public могут только postgres и supabase_admin; supabase_admin — суперпользователь, поэтому ACL-средства на него не действуют (REVOKE CREATE ON SCHEMA public FROM supabase_admin проходит, но nspacl не меняется). Все 112 существующих функций public принадлежат postgres.
+
+**ФАКТ.** Детектор остаточного риска работает: имитация "роль с чужим default ACL" (выдача anon в default ACL роли postgres) дала строку аудита "residual: function is still executable by anon (likely created by a role other than postgres)" и WARNING; PUBLIC при этом был снят, anon остался — ожидаемое поведение.
+
+**ВЫВОД.** Сейчас закрыт «обнаружение» (детектор + WARNING + таблица аудита, читаемая service_role), но не закрыты «предотвращение» и «наблюдаемость»: без периодической проверки сигнал из аудита некто не посмотрит. Минимально достаточный набор (предложение владельцу):
+
+1. **Периодическая проверка внутри БД** — pg_cron-задание (в репозитории cron.schedule используется в 21 миграции, конвенция есть), например раз в 15 минут: посчитать по функциям public public_exec (aclexplode, grantee = 0), anon_reach и auth_reach (has_function_privilege) и число строк в guard_audit; результат писать в ОТДЕЛЬНУЮ таблицу onitask_private.guard_health (ts, public_exec_cnt, anon_reach_cnt, auth_reach_cnt, audit_rows) — не в guard_audit, чтобы не смешивать журнал сбоев со снимками. Плюс отдельное cron-задание на очистку строк guard_audit старше N дней (таблица растёт).
+2. **Внешний путь чтения** — либо read-only SECURITY DEFINER-функция в public (например public.guard_health_snapshot() → json): гард закроет её сам (REVOKE PUBLIC + GRANT service_role), и приложение прочитает её через PostgREST/service_role; либо скрипт в tools/ с прямым подключением к БД (такого пути в проекте нет — см. R3-M2).
+3. **Правило в репозитории** — функции в public создаёт только postgres (миграции/CI), SQL Editor для CREATE FUNCTION в public не используется. Это единственная мера, работающая без прав суперпользователя.
+
+## R3.5. Что осталось непроверенным (ДОП.)
+
+1. **ДОП.** Прогон миграции 180 на боевой БД (запись в supabase_migrations, NOTIFY) — не выполнялся; решение владельца.
+2. **ДОП.** REST-проверка экспозиции схемы onitask_private: ключи в .env.local рабочего worktree — плейсхолдеры, поэтому HTTP-проверка невозможна; вывод в R3-M2 сделан по умолчаниям PostgREST и по отсутствию прямого подключения в репозитории.
+3. **ДОП.** Естественное срабатывание детектора на функции, созданной именно supabase_admin: эмпирически не воспроизведено (postgres не может SET ROLE supabase_admin); поведение смоделировано через default ACL роли postgres (ФАКТ).
+4. **ДОП.** Фильтр NOT d.in_extension: в public нет объектов расширений; проверка потребовала бы CREATE/DROP EXTENSION на проде — сознательно не выполнялось.
+5. **ДОП.** Двойной прогон тела миграции в одной транзакции — не выполнялся (ограничение владельца); проверен повтор частей 0-2.
+6. **ДОП.** Реальная ошибка во внешнем скоупе гарда (R3-M1) в натуральных условиях — не воспроизведена; подтверждена эмуляцией семантики PL/pgSQL.
+7. **ДОП.** Нагрузочный аспект: на каждую новую функцию в public приходится event trigger с тремя DDL-операциями, логированием и проверкой has_function_privilege; массовый DDL не измерялся.
+
+## R3.6. Итог раунда 3
+
+**PASS_WITH_FIXES.** Все находки раунда 2 закрыты и подтверждены на боевой БД: fail-closed для шагов GRANT/ALTER эмпирически доказан (public_exec остаётся false при сбое любого из них), ошибки фиксируются в аудите, аудит читается service_role, контрольный блок проверяет все три функции гарда и не даёт ложных срабатываний, миграция проходит целиком и не оставляет следов после отката. К применению миграция готова.
+
+Оставшиеся MINOR (R3-M1 — узкий путь fail-open во внешнем скоупе, R3-M2 — нет внешнего пути чтения аудита, R3-M3 — нет периодической проверки) применению не препятствуют; R3-M1 закрывается удалением внешнего обработчика EXCEPTION (fail-closed по умолчанию).
