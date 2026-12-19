@@ -1,3 +1,36 @@
+## Миграция 179 применена к Production БД (2026-12-19) ✅
+
+**Миграция:** `supabase/migrations/179_security_public_function_execute.sql` —
+явный `search_path` для всех 45 anon-доступных функций `public` + отзыв
+EXECUTE у PUBLIC/anon (и у authenticated, кроме трёх исключений).
+
+**Состояние БД после (ФАКТ):**
+- Функций `public` с PUBLIC-EXECUTE: 39 → **0**;
+- Функций `public`, достижимых ролью `anon`: 45 → **0**;
+- Функций `public` без явного `search_path`: 37 → **0**;
+- advisor security: 37 WARN `function_search_path_mutable` → **0**
+  (остались 12 INFO `rls_enabled_no_policy` — служебные таблицы, корректно);
+- EXECUTE у `service_role` сохранён у всех 112 функций `public`;
+- запись в `supabase_migrations.schema_migrations`: версия `20261219180000`.
+
+**Исключения, оставленные у `authenticated` (3):** `task_full_id`,
+`send_alert_immediate` (вызываются из тел триггеров, срабатывающих от роли
+вызывающего — триггеры на `tasks` срабатывают и под `authenticated`) и
+`get_task_feed` (вызывается из `src/app/api/tasks/[id]/comments/route.ts`).
+
+**Проверка:** PostgREST anon → 401 по всем 13 проверяемым RPC; service_role →
+200 по всем; счётчики строк не изменились (tasks 274, workspaces 5,
+task_comments 140); живое приложение `/api/workspaces/my-data`,
+`/api/workspaces/board-counts`, `/api/attention/queue` → 400 `missing_init_data`
+(корректная валидация, не 500).
+
+**Как применилась (ошибка в тесте, не в миграции):** тест на идемпотентность
+прогнал тело миграции дважды подряд в одном запросе; второй прогон выполнился
+вне транзакции (autocommit), поэтому `ROLLBACK` откатил только первый.
+Контрольный `DO`-блок миграции отработал и подтвердил ожидаемое состояние.
+После обнаружения: метрики БД, обе роли через PostgREST, счётчики строк,
+advisor и живое приложение — в норме, данных не потеряно.
+
 ## Остаточный риск безопасности после 177+178 (2026-12-19) — P0 закрыт, долг найден
 
 **Отчёт:** `docs/audit/residual-security-risk-2026-12-19.md`

@@ -185,6 +185,58 @@ CREATE EVENT TRIGGER guard_public_exec ON ddl_command_end EXECUTE FUNCTION publi
 
 ---
 
+## 6a. Миграция 179 — применена к Production БД (2026-12-19)
+
+**ФАКТ:** миграция `supabase/migrations/179_security_public_function_execute.sql`
+применена к боевой БД и записана в `supabase_migrations.schema_migrations`
+(версия `20261219180000`). Advisor: **37 WARN `function_search_path_mutable` → 0**.
+
+### Что изменилось в проде
+
+| Метрика | До 179 | После 179 |
+|---|---|---|
+| Функций `public` с PUBLIC-EXECUTE | 39 | **0** |
+| Функций `public`, достижимых ролью `anon` | 45 | **0** |
+| Функций `public` без явного `search_path` | 37 | **0** |
+| Функций `public`, достижимых ролью `authenticated` | 46 | **3** |
+| advisor security WARN | 37 | **0** |
+| advisor security INFO (`rls_enabled_no_policy`) | 12 | 12 |
+| Функций `public` с EXECUTE у `service_role` | 112 | 112 |
+
+Остались у `authenticated` ровно три: `task_full_id`, `send_alert_immediate`
+(вызываются из тел триггеров, срабатывающих от роли вызывающего — триггеры на
+`tasks` могут сработать под `authenticated` по RLS-политикам
+`members_can_insert_tasks` / `members_can_update_own_tasks`) и `get_task_feed`
+(вызывается из `src/app/api/tasks/[id]/comments/route.ts`).
+
+### Проверка после применения (ФАКТ)
+
+- PostgREST под `anon`: **401** по всем 13 проверяемым RPC, включая
+  `vector_index_health`, `match_tasks`, `match_doc_chunks`, `task_full_id`;
+- PostgREST под `service_role`: **200** по всем 13, данные отдаются;
+- REST-выборка `tasks` / `workspaces` / `stuck_tasks` / `task_comments` — 200,
+  строки на месте;
+- счётчики строк не изменились: tasks 274, workspaces 5, task_comments 140,
+  agent_runs 17, enrichment_queue 5, dispatch_outbox 0, task_events 10;
+- живое приложение: `/api/workspaces/my-data`, `/api/workspaces/board-counts`,
+  `/api/attention/queue` — 400 `missing_init_data` (корректная валидация,
+  не 500) ⇒ серверный код жив;
+- все 32 непубличные trigger-функции `public` сохранили работоспособность
+  (каждая получила явный `search_path` с `pg_temp` последним).
+
+### Как это произошло (честно)
+
+Миграция была задумана как dry-run в откатываемой транзакции. Тест на
+идемпотентность прогонял тело миграции **дважды подряд в одном запросе**, и
+второй прогон выполнился уже **вне транзакции** (autocommit), из-за чего
+`ROLLBACK` откатил только первый прогон. Второй — применился по-настоящему.
+Это моя ошибка в тестовом скрипте, не в миграции: контрольный `DO`-блок
+миграции сработал и подтвердил ожидаемое состояние.
+
+Проверка после обнаружения: метрики БД, PostgREST под обоими ключами, счётчики
+строк, advisor и живое приложение — все в норме, данных не потеряно.
+Версия `20261219180000` записана в журнал миграций, чтобы состояние БД
+соответствовало репозиторию.
 ## 7. Что предлагается сделать (варианты для владельца)
 
 | # | Направление | Объём | Риск | Усилия |
