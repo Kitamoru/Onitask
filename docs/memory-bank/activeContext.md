@@ -1,3 +1,35 @@
+## workspace_telegram_chats: привязка чатов реализована, ждёт деплоя (2026-12-19) ✅
+
+**Решение владельца:** вариант A — привязка через бота, команда `/chat`; управление — в настройках доски
+разделом «Привязанные чаты» (по образцу «Внешних ссылок»), крестик отвязывает чат. Правка
+`lib/domain/agent/sendMessageToChat.ts` (D1) и тест — разрешены.
+
+**Сделано:**
+- **D1 закрыт:** `sendMessageToChat.ts` читает колонку `chat_id` (bigint), фильтрует `is_active`,
+  проверяет `error` → отказ БД = internalError, а не маскирующий forbidden.
+- **Writer:** `src/lib/bot/chatBindings.ts` — `getUserAdminWorkspaces` (owner/admin + is_active),
+  `isWorkspaceAdmin`, `linkChatToWorkspace` (upsert по UNIQUE(workspace_id, chat_id), пишет `linked_by`),
+  `unlinkChatFromWorkspace`, `listWorkspaceChats`. Ошибки записи возвращаются наружу.
+- **Команда `/chat`:** `src/lib/bot/chatHandler.ts` + ветка в `src/app/api/bot/webhook/route.ts`;
+  callback-префикс `chat_link:<workspace_uuid>:<chat_id>`. Права проверяются **дважды**: при показе кнопок
+  и при нажатии (кнопку в группе видит любой участник); чат из кнопки сверяется с чатом сообщения.
+- **Настройки доски:** `POST /api/workspaces/[id]/settings` отдаёт `telegram_chats`;
+  `DELETE /api/workspaces/[id]/telegram-chats/[chatId]` — отвязка, право owner/admin (как в RLS);
+  UI — `src/components/desk-create/TelegramChatsCard.tsx` (карточка в `BoardViewEdit`).
+- **Миграция БД не нужна** — таблица, RLS и уникальный индекс уже есть.
+
+**Проверки:** `npx tsc --noEmit` — 0 ошибок; `npx vitest run` — **129 файлов / 1402 теста passed**
+(было 126/1375). Новых тестов 26: регрессия D1 (проверена мутацией — 3 из 5 падают на старом коде),
+права и fail-closed в chatBindings, гейт прав и разбор callback в chatHandler. Тест поймал реальный баг:
+chat_id групп в Telegram **отрицательный**, первая версия парсера его отвергала ⇒ /chat не работал бы
+ни в одной группе; исправлено.
+
+**Ждёт владельца:** деплой приложения (до него `/chat` не появится в Production, а MCP-инструмент
+`send_message_to_chat` продолжит отдавать forbidden из-за старой колонки) и проверка после деплоя:
+привязка → `telegram_message_queue` должна получить строку (сейчас `n_tup_ins = 0` с 2026-07-06).
+
+**Отчёт:** `docs/audit/workspace-telegram-chats-2026-12-19.md` (раздел 9 — реализация).
+
 ## workspace_telegram_chats: два независимых блокера, ждём выбора варианта (2026-12-19)
 
 **ФАКТ (БД).** `public.workspace_telegram_chats` — 0 строк, `n_tup_ins = 0` с 2026-07-06.
