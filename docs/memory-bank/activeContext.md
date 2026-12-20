@@ -5481,3 +5481,38 @@ git-репозитории), `tests/lib/staleChunkScript.test.ts` (исходн�
 
 **ДОП.** Возможная консолидация 4 задач `create_docx/xlsx/pdf/pptx` (#64–#67, 12 подзадач) в одну — требует решения владельца.
 Журнал: `docs/audit/board-cleanup-2026-12-20.md`.
+
+---
+
+## Перепроверка #52 и закрытие #60 (2026-12-20) рџ”§
+
+**Решения владельца.** #60 «Rate-limit на инвайт» — закрыть, не актуально. #52 «Воспроизвести схему БД из репозитория» — перепроверить.
+
+**ФАКТ (журнал миграций целостен).** `supabase_migrations.schema_migrations`: 205 записей, 202 уникальных имени, дублей версий нет,
+версии строго возрастают, последняя — `182_task_column_history_actor` (`20261219233000`). 201 имя из 202 сопоставляются с файлами
+репозитория. Единственное несовпадение — историческая `add_key_plaintext`: колонка была добавлена вне репозитория, что зафиксировано
+в `supabase/migrations/072_cl_01_legacy_cleanup.sql:14` и устранено той же миграцией (строка 20); в боевой базе таких столбцов нет.
+Миграции 183/184/185 применены напрямую и в журнал не записаны ⇒ журнал отстаёт на 3 записи (это журнал, не схема).
+
+**ФАКТ (найденный дрейф).** Сверка живой базы с `supabase/migrations/*.sql` (177 файлов) выявила объекты, которых нет в репозитории:
+(1) `public.calendar_connections.caldav_password_b64` + CHECK `calendar_connections_sync_requires_caldav_password`
+(миграция `calendar_connection_caldav_credentials`, `20260926062755`; колонку выбирает `supabase/functions/calendar-sync/index.ts:191,:250`
+⇒ на базе из репозитория CalDAV-синк упал бы); (2) шесть индексов (`idx_calendar_events_created_by`, `idx_calendar_events_updated_by`,
+`idx_invite_links_code_active`, `idx_task_comments_author_id`, `idx_task_comments_parent_id`, `idx_task_comments_ref_task_id`);
+(3) триггер `trg_review_state` на `tasks` (`BEFORE UPDATE OF "column" → review_state_check()`; функция в репозитории есть, триггера нет).
+
+**Что сделано.** `supabase/migrations/186_reconcile_schema_drift.sql` — идемпотентная миграция (ADD COLUMN IF NOT EXISTS + COMMENT,
+CHECK через DO-блок, шесть CREATE INDEX IF NOT EXISTS, CREATE OR REPLACE TRIGGER). Применена к боевой базе через Management API:
+статус 201, no-op (все объекты уже существовали). Контроль: колонка 1, CHECK 1, индексы 6, триггер 1.
+
+**ФАКТ (повторная сверка).** Расхождений нет: 44 таблицы приложения и все их столбцы объявлены, 11 представлений, 111 функций,
+35 триггеров, 65 политик RLS, 78 CHECK-ограничений (inline), ни одного «явно названного» индекса без объявления в репозитории.
+
+**ДОП (остаток непроверенным).** Фактический прогон 001–186 на пустой базе не выполнялся: нет Docker и psql, `supabase db reset`
+невозможен, `supabase db push` — не production-путь (`docs/onitask_dev_setup.md:361`, `README.md:129`). Проверен состав объектов,
+но не порядок применения на чистой базе.
+
+**ФАКТ (доска).** #60 переведён в `done` (`moved_by` = worker владельца). Состояние: backlog 110, done 112, in_progress 1;
+история колонок 408 записей, с актором 43.
+
+Журнал: `docs/audit/schema-repo-drift-check-2026-12-20.md`.
