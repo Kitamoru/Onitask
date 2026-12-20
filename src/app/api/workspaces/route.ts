@@ -386,7 +386,7 @@ export async function PUT(req: NextRequest) {
  * - tasks, sprints, workers, workspace_settings, workspace_links
  * - workspace_documents + storage files
  * - calendar_events, calendar_connections, bot_telegram_chats
- * - task_relations, assignment_history, enrichments, vector_chunks
+ * - task_relations, enrichments, vector_chunks
  * - agent_events, version_tracking, workspace_task_counters
  * - invite_codes, enrichment_queue entries
  */
@@ -488,7 +488,7 @@ export async function DELETE(req: NextRequest) {
     // Tables with ON DELETE CASCADE on workspace_id:
     //   tasks, sprints, workers, workspace_settings, workspace_links,
     //   workspace_documents, column_definitions, task_column_history,
-    //   task_relations, assignment_history, enrichments, agent_events,
+    //   task_relations, enrichments, agent_events,
     //   workspace_context_cache, workspace_task_counters, invite_codes,
     //   calendar_events, calendar_connections, bot_telegram_chats,
     //   task_vector_chunks, enrichment_queue

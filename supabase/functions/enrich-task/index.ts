@@ -395,38 +395,15 @@ async function buildRagContext(
         : Promise.resolve({ data: [], error: null }),
     ]);
 
-    // ─── F03-05: Implicit calibration via assignment_history ──────────────
-    // Обогащаем семантически похожие задачи историческими данными выполнения.
-    // avg_completion_days передаётся в промпт — LLM самостоятельно калибрует story_points.
-    // Условие активации: ≥ 3 завершённых записи в assignment_history для конкретной задачи.
-    const relatedWithHistory = await Promise.all(
-      (tasksRes.data ?? []).map(async (t: any) => {
-        const { data: history } = await supabase
-          .from('assignment_history')
-          .select('assigned_at, resolved_at')
-          .eq('task_id', t.task_id)
-          .eq('outcome_status', 'completed_on_time')
-          .not('resolved_at', 'is', null)
-          .limit(5);
+    // ─── Semantic related (top-K из pgvector) ─────────────────────────────
+    // F03-05 (implicit calibration через assignment_history) выпилен вместе с
+    // таблицей (миграция 185): писателей не осталось, поля avg_completion_days
+    // в related-задачах больше нет.
+    const relatedTasks = tasksRes.data ?? [];
 
-        let avgDays: number | null = null;
-        if (history && history.length >= 3) {
-          const totalDays = history.reduce((acc: number, h: any) => {
-            const days = (new Date(h.resolved_at).getTime() -
-                          new Date(h.assigned_at).getTime())
-                         / (1000 * 60 * 60 * 24);
-            return acc + days;
-          }, 0);
-          avgDays = Math.round((totalDays / history.length) * 10) / 10; // 1 decimal
-        }
-
-        return { ...t, avg_completion_days: avgDays };
-      })
-    );
-
-    if (relatedWithHistory.length > 0) {
+    if (relatedTasks.length > 0) {
       // v0.11.0: резолюция UUID → full_id + title для semantic related.
-      const relatedIds = relatedWithHistory.map((t: any) => t.task_id).filter(Boolean);
+      const relatedIds = relatedTasks.map((t: any) => t.task_id).filter(Boolean);
       const taskRefMap = new Map();
       if (relatedIds.length > 0) {
         const { data: refs } = await supabase
@@ -440,7 +417,7 @@ async function buildRagContext(
       }
 
       ctx.related = JSON.stringify(
-        relatedWithHistory.map((t: any) => ({
+        relatedTasks.map((t: any) => ({
           ...t,
           full_id: taskRefMap.get(t.task_id)?.full_id ?? t.task_id,
           title: taskRefMap.get(t.task_id)?.title ?? null,
@@ -710,11 +687,8 @@ description: ${JSON.stringify(task.description ?? '')}
 deadline_urgency: ${task.deadline_urgency ?? 'null'}
 is_overscoped_heuristic: ${overscoped}
 
-ПОХОЖИЕ ЗАДАЧИ (top-5, cosine ≥ 0.75, с историческими данными выполнения):
+ПОХОЖИЕ ЗАДАЧИ (top-5, cosine ≥ 0.75):
 ${rag.related || '[]'}
-// Поле avg_completion_days: среднее время выполнения аналогичных задач в этом workspace (дни).
-// null = недостаточно данных (< 3 завершённых). При наличии данных — используй для
-// калибровки story_points: если avg_completion_days > ожидаемого по SP — пересмотри оценку.
 
 СТРОГИЕ ПРАВИЛА:
 1. Отвечай ТОЛЬКО по задачам и управлению работой этого workspace.

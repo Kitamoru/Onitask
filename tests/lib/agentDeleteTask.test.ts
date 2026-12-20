@@ -43,7 +43,6 @@ const emptyDb = (): Db => ({
   task_comments: [],
   task_attachments: [],
   task_column_history: [],
-  assignment_history: [],
 });
 
 function buildClient(db: Db) {
@@ -220,7 +219,6 @@ describe('delete_task — права', () => {
         },
       ],
       task_column_history: [{ id: 'h-1', workspace_id: WS, task_id: 'task-1' }],
-      assignment_history: [{ id: 'a-1', workspace_id: WS, task_id: 'task-1' }],
     });
 
     const result = await call();
@@ -229,7 +227,6 @@ describe('delete_task — права', () => {
     expect(db.tasks).toHaveLength(0);
     expect(db.task_relations).toHaveLength(0);
     expect(db.task_column_history).toHaveLength(0);
-    expect(db.assignment_history).toHaveLength(0);
     expect(checkAndDecrementQuota).toHaveBeenCalledTimes(1);
   });
 
@@ -696,7 +693,6 @@ describe('deleteTaskCascade — общий каскад UI и агента', () 
         { id: 'h-1', workspace_id: WS, task_id: 'task-1' },
         { id: 'h-2', workspace_id: WS, task_id: 'task-2' },
       ],
-      assignment_history: [{ id: 'a-1', workspace_id: WS, task_id: 'task-1' }],
       task_attachments: [
         { id: 'att-1', workspace_id: WS, task_id: 'task-1', storage_path: 'own/file' },
         { id: 'att-2', workspace_id: WS, task_id: 'sub-1', storage_path: 'sub/file' },
@@ -714,7 +710,6 @@ describe('deleteTaskCascade — общий каскад UI и агента', () 
     expect(db.tasks.map((row) => row.id)).toEqual(['task-2']);
     expect(db.task_relations.map((row) => row.id)).toEqual(['rel-2']);
     expect(db.task_column_history.map((row) => row.id)).toEqual(['h-2']);
-    expect(db.assignment_history).toHaveLength(0);
     expect(db.task_attachments.map((row) => row.id)).toEqual(['att-3']);
   });
 });

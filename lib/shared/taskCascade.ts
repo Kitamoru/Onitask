@@ -3,7 +3,7 @@
 // и агентский delete_task.
 //
 // Зачем общий. Удаление — это не только строка tasks. Вручную чистятся
-// task_relations, task_column_history и assignment_history, а бинарники вложений
+// task_relations и task_column_history, а бинарники вложений
 // в бакете не каскадят вообще: строки task_attachments уходят по ON DELETE
 // CASCADE, объекты остаются сиротами до ночного gc_orphan_task_attachments.
 // Две копии этой логики разойдутся обязательно — в UI-роуте уже ловили и
@@ -84,7 +84,6 @@ export async function deleteTaskCascade(
     .delete()
     .or(`from_task_id.eq.${taskId},to_task_id.eq.${taskId}`);
   await supabase.from('task_column_history').delete().eq('task_id', taskId);
-  await supabase.from('assignment_history').delete().eq('task_id', taskId);
 
   // bot_task_drafts здесь НЕ чистим: колонки task_id у таблицы нет (миграция
   // 030), черновик живёт по chat_id и умирает по TTL.

@@ -38,7 +38,6 @@ const emptyDb = (): Db => ({
   task_comments: [],
   task_attachments: [],
   task_column_history: [],
-  assignment_history: [],
 });
 
 function buildClient(db: Db) {
@@ -312,7 +311,6 @@ describe('undo — удаляющие ветки (create_task / create_subtask)'
         },
       ],
       task_column_history: [{ id: 'h-1', workspace_id: WS, task_id: 'task-1' }],
-      assignment_history: [{ id: 'a-1', workspace_id: WS, task_id: 'task-1' }],
     });
 
     const result = await call();
@@ -321,7 +319,6 @@ describe('undo — удаляющие ветки (create_task / create_subtask)'
     expect(db.tasks).toHaveLength(0);
     expect(db.task_relations).toHaveLength(0);
     expect(db.task_column_history).toHaveLength(0);
-    expect(db.assignment_history).toHaveLength(0);
     expect(client.__state.removedStoragePaths.flat()).toContain('p1');
   });
 
