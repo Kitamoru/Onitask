@@ -30,6 +30,7 @@ import {
   RELOAD_STATE_KEY,
   RELOAD_WATCHDOG_MS,
   buildFreshUrl,
+  decideAppReady,
   decideReload,
   formatFreshCounter,
   isAppReady,
@@ -1152,5 +1153,46 @@ describe('отчёт клиента на сервер', () => {
     expect(isAppReady(win)).toBe(false);
     markAppReady(win);
     expect(isAppReady(win)).toBe(true);
+  });
+});
+
+/**
+ * Решение AuthLoader: снимать ли лоадер и отмечать ли документ готовым.
+ *
+ * Ключевой случай — safety-fallback: он снимает лоадер, но документ готовым
+ * НЕ делает и дальше отметку готовности НЕ блокирует. Раньше он выставлял тот
+ * же флаг, что и нормальный путь, и документ, не ставший готовым за 10 с,
+ * уже никогда не отмечался ⇒ сторож inline-скрипта перезагружал живой
+ * документ (до 3 раз), а доска так и не появлялась.
+ */
+describe('decideAppReady: когда документ считается готовым', () => {
+  it('авторизация и данные пришли — лоадер снимаем, готовность отмечаем', () => {
+    expect(
+      decideAppReady({ authSettled: true, dataSettled: true, fallbackFired: false }),
+    ).toEqual({ hideLoader: true, markReady: true });
+  });
+
+  it('safety-fallback снял лоадер, но готовность потом отметить МОЖНО', () => {
+    expect(
+      decideAppReady({ authSettled: true, dataSettled: true, fallbackFired: true }),
+    ).toEqual({ hideLoader: true, markReady: true });
+  });
+
+  it('данные ещё не пришли — готовность не отмечаем (сторож должен перезагрузить)', () => {
+    expect(
+      decideAppReady({ authSettled: true, dataSettled: false, fallbackFired: false }),
+    ).toEqual({ hideLoader: false, markReady: false });
+  });
+
+  it('авторизация ещё идёт — готовность не отмечаем', () => {
+    expect(
+      decideAppReady({ authSettled: false, dataSettled: true, fallbackFired: false }),
+    ).toEqual({ hideLoader: false, markReady: false });
+  });
+
+  it('fallback сработал, а данные не пришли — лоадер снят, готовность НЕ отмечена', () => {
+    expect(
+      decideAppReady({ authSettled: false, dataSettled: false, fallbackFired: true }),
+    ).toEqual({ hideLoader: true, markReady: false });
   });
 });

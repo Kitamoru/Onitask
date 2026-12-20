@@ -445,3 +445,34 @@ export function isAppReady(win: unknown): boolean {
   if (!w) return false;
   return Boolean(w[RELOAD_READY_FLAG]);
 }
+
+export interface AppReadyDecision {
+  /** Снять ли глобальный лоадер. */
+  hideLoader: boolean;
+  /** Отметить ли документ готовым (поставить RELOAD_READY_FLAG). */
+  markReady: boolean;
+}
+
+/**
+ * Решение AuthLoader: снимать ли лоадер и отмечать ли документ готовым.
+ *
+ *  authSettled  — авторизация завершилась (успех или ошибка);
+ *  dataSettled  — первая загрузка доски завершилась (успех, ошибка, пусто);
+ *  fallbackFired — сработал safety-fallback: лоадер снят «на всякий случай»,
+ *                  приложение при этом может быть ещё не готово.
+ *
+ * Важно: fallback НЕ блокирует отметку готовности. Раньше он выставлял тот же
+ * флаг, что и нормальный путь, и документ, не ставший готовым за 10 с, уже
+ * никогда не отмечался ⇒ сторож inline-скрипта перезагружал живой документ
+ * (до 3 раз), а доска так и не появлялась. Теперь fallback только снимает
+ * лоадер, а готовность по-прежнему можно отметить, когда авторизация и данные
+ * дойдут.
+ */
+export function decideAppReady(args: {
+  authSettled: boolean;
+  dataSettled: boolean;
+  fallbackFired: boolean;
+}): AppReadyDecision {
+  const settled = args.authSettled && args.dataSettled;
+  return { hideLoader: settled || args.fallbackFired, markReady: settled };
+}

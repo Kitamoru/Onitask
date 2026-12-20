@@ -5,7 +5,7 @@ import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
 import { GlobalLoader } from './GlobalLoader';
 import { markPerf, reportPerf } from '@/lib/perf/timings';
-import { markAppReady } from '@/lib/reloadPolicy';
+import { decideAppReady, markAppReady } from '@/lib/reloadPolicy';
 
 /**
  * AuthLoader — управляет глобальным лоадером на основе состояния авторизации.
@@ -25,26 +25,38 @@ export function AuthLoader({ children }: AuthLoaderProps) {
   const { isLoading, error } = useTelegramAuth();
   const { firstLoadDone, dataError } = useData();
   const [visible, setVisible] = React.useState(true);
-  const resolvedRef = React.useRef(false);
+  // Готовность отмечается ОДИН раз. Флаг готовности и флаг «лоадер снят» —
+  // разные вещи: safety-fallback снимает лоадер, но не делает документ
+  // готовым (см. комментарий ниже).
+  const readyMarkedRef = React.useRef(false);
+  const fallbackFiredRef = React.useRef(false);
 
   React.useEffect(() => {
     // Release the loader when auth AND (first data load OR a data/auth error) resolve.
     // Without `dataError`/`error` here, any failure (or a brand-new user with no
     // workspace, where loadBoardsData is never called) leaves the GlobalLoader
     // visible forever and masks the error screens behind it.
-    if (!isLoading && (firstLoadDone || dataError || error) && !resolvedRef.current) {
-      resolvedRef.current = true;
-      // Keep loader visible for minimum display time to prevent flash
-      const timer = setTimeout(() => {
-        markPerf('ui:ready'); // PERF-06
+    const decision = decideAppReady({
+      authSettled: !isLoading,
+      dataSettled: Boolean(firstLoadDone || dataError || error),
+      fallbackFired: fallbackFiredRef.current,
+    });
+    if (!decision.hideLoader || readyMarkedRef.current) return;
+    // Keep loader visible for minimum display time to prevent flash
+    const timer = setTimeout(() => {
+      if (!decision.markReady) {
         setVisible(false);
-        // Интерфейс отрисован: inline-скрипт (сторож) узнаёт об этом по
-        // флагу и поймёт, что документ здоров.
-        markAppReady(typeof window === 'undefined' ? null : window);
-        reportPerf(); // PERF-06: разовый отчёт по фазам boot (только при ?perf=1)
-      }, LOADER_MIN_DISPLAY_MS);
-      return () => clearTimeout(timer);
-    }
+        return;
+      }
+      readyMarkedRef.current = true;
+      markPerf('ui:ready'); // PERF-06
+      setVisible(false);
+      // Интерфейс отрисован: inline-скрипт (сторож) узнаёт об этом по
+      // флагу и поймёт, что документ здоров.
+      markAppReady(typeof window === 'undefined' ? null : window);
+      reportPerf(); // PERF-06: разовый отчёт по фазам boot (только при ?perf=1)
+    }, LOADER_MIN_DISPLAY_MS);
+    return () => clearTimeout(timer);
   }, [isLoading, firstLoadDone, dataError, error]);
 
   // PERF-06: фиксируем момент готовности данных (до отрисовки UI).
@@ -56,14 +68,17 @@ export function AuthLoader({ children }: AuthLoaderProps) {
   // regardless of unresolved auth/data state (e.g. hung fetch).
   React.useEffect(() => {
     const fallback = setTimeout(() => {
-      if (!resolvedRef.current) {
-        resolvedRef.current = true;
-        setVisible(false);
-        // Готовность НЕ отмечаем: safety-fallback снимает лоадер на всякий
-        // случай, приложение при этом может быть не готово (зависла
-        // авторизация или данные). Иначе сторож inline-скрипта решил бы,
-        // что документ здоров, и не перезагрузил бы его.
-      }
+      fallbackFiredRef.current = true;
+      setVisible(false);
+      // Готовность НЕ отмечаем: safety-fallback снимает лоадер на всякий
+      // случай, приложение при этом может быть не готово (зависла
+      // авторизация или данные). Иначе сторож inline-скрипта решил бы,
+      // что документ здоров, и не перезагрузил бы его.
+      //
+      // И НЕ блокируем отметку готовности: раньше здесь ставился тот же флаг,
+      // что и в нормальном пути, и документ, не ставший готовым за 10 с, уже
+      // никогда не отмечался ⇒ сторож перезагружал живого пользователя (до 3
+      // раз), а доска так и не появлялась.
     }, 10000);
     return () => clearTimeout(fallback);
   }, []);
