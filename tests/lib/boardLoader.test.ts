@@ -52,19 +52,44 @@ describe('boardLoader: прямой запрос без React Query (откат 
     expect(bodies[1]).toEqual({ init_data: 'init-data' });
   });
 
-  it('параллельные вызовы НЕ дедуплицируются: каждый идёт своим запросом', async () => {
+  it('параллельные вызовы дедуплицируются: один сетевой запрос на доску', async () => {
     const fetchImpl = vi.fn(async () => okResponse({ tasks: [{ id: 't1' }] }));
     const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
 
-    await Promise.all([
+    const [a, b] = await Promise.all([
       loader.load('ws-1', { partial: true }),
       loader.load('ws-1', { partial: true }),
     ]);
 
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(a).toBe(b);
+  });
+
+  it('force: повторный вызов дожидается текущего и делает новый запрос', async () => {
+    const fetchImpl = vi.fn(async () => okResponse({ tasks: [{ id: 't1' }] }));
+    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
+
+    const first = loader.load('ws-1', { partial: true });
+    const second = loader.load('ws-1', { partial: true, force: true });
+    const [a, b] = await Promise.all([first, second]);
+
+    // После мутации данные должны быть свежими: force не присоединяется к
+    // текущему запросу, а делает свой.
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(a).not.toBe(b);
+  });
+
+  it('force без параллельной загрузки - просто новый запрос', async () => {
+    const fetchImpl = vi.fn(async () => okResponse({ tasks: [{ id: 't1' }] }));
+    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
+
+    await loader.load('ws-1', { partial: true });
+    await loader.load('ws-1', { partial: true, force: true });
+
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
 
-  it('повторный вызов той же доски НЕ берёт из кэша — идёт новый запрос', async () => {
+  it('последовательные вызовы идут отдельными запросами (кэша ответов нет)', async () => {
     const fetchImpl = vi.fn(async () => okResponse({ tasks: [{ id: 't1' }] }));
     const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
 

@@ -513,7 +513,7 @@ function FlowBoardPageContent() {
     const ageMs = Date.now() - lastUpdated;
     if (!force && ageMs < 30000) return; // Data is still fresh (reduced from 60s to 30s for snappier UX)
     try {
-      await loadBoardsData(state.activeWorkspaceId, { partial: true });
+      await loadBoardsData(state.activeWorkspaceId, { partial: true, force });
     } catch (err) {
       console.error('Refresh metrics error:', err);
     }

@@ -31,6 +31,11 @@ import {
 } from '@/lib/boardLoader';
 import { deriveDataStatus, type DataStatus } from '@/lib/dataStatus';
 import { noteBoardLoadAttempt } from '@/lib/bootMetrics';
+import {
+  INIT_DATA_WAIT_TIMEOUT_MS,
+  initDataWaitExpired,
+  shouldStartBoardLoad,
+} from '@/lib/boardLoadPolicy';
 
 /**
  * Defensive helper: гарантирует наличие full_id/workspace_prefix в TaskEntity.
@@ -263,7 +268,10 @@ function dataReducer(state: DataStore, action: Action): DataStore {
 interface DataContextValue {
   state: DataStore;
   dispatch: React.Dispatch<Action>;
-  loadBoardsData: (workspaceId?: string, options?: { partial?: boolean }) => Promise<void>;
+  loadBoardsData: (
+    workspaceId?: string,
+    options?: { partial?: boolean; force?: boolean },
+  ) => Promise<void>;
   setActiveWorkspace: (workspaceId: string) => Promise<void>;
   authData: import('../../types/api').InitResponse | null;
   isLoadingAuth: boolean;
@@ -300,6 +308,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const [dataError, setDataError] = useState<string | null>(null);
   const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
+  // С какой минуты мы ждём initData (null = не ждём). Заполняется, когда
+  // загрузка отложена из-за отсутствия initData.
+  const [initDataWaitStartedAt, setInitDataWaitStartedAt] = useState<number | null>(null);
 
   const queryClient = useQueryClient();
   const lastCountsInvalidateRef = useRef(0);
@@ -400,8 +411,19 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   );
 
   const loadBoardsData = useCallback(
-    async (workspaceId?: string, options?: { partial?: boolean }) => {
+    async (workspaceId?: string, options?: { partial?: boolean; force?: boolean }) => {
       const isPartial = options?.partial ?? false;
+      const force = options?.force ?? false;
+      // Без initData запрос невозможен. Раньше мы всё равно пытались, получали
+      // отказ и попутно снимали гейт первой загрузки - из-за чего доска
+      // рисовалась пустой (моргание), а потом наполнялась. Теперь загрузка
+      // откладывается: когда initData придёт, эффект авторизации (он
+      // зависит от initData) запустит её сам.
+      if (!shouldStartBoardLoad({ hasInitData: Boolean(initDataRef.current) })) {
+        setInitDataWaitStartedAt((prev) => prev ?? Date.now());
+        return;
+      }
+      setInitDataWaitStartedAt(null);
       // В0-инструментация: попытка загрузки доски. Поле «был ли initData»
       // различает первое открытие (initData уже есть) и повторное
       // (авторизация из кэша пришла раньше initData) — по нему проверяется
@@ -421,7 +443,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
       setPendingLoads((n) => n + 1);
       try {
-        const payload = await loader.load(workspaceId, { partial: isPartial });
+        const payload = await loader.load(workspaceId, { partial: isPartial, force });
         // Ответ по уже не активной доске или устаревший вызов к стору не
         // применяется — иначе он подменил бы данные текущей доски.
         if (!canApply()) return;
@@ -429,10 +451,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         setDataError(null);
       } catch (err) {
         if (err instanceof NoInitDataError) {
-          console.warn('[DataContext] loadBoardsData: initData не появился — грузить доску нечем');
-          // Do not block the UI in a broken environment (no Telegram initData):
-          // release the first-load gate so the GlobalLoader can hide.
-          dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
+          // initData исчез между проверкой и запросом - откладываем загрузку.
+          // Гейт первой загрузки НЕ снимаем: пустая доска - это и есть тот
+          // баг, который мы убираем (волна В1).
+          console.warn('[DataContext] loadBoardsData: initData не появился — ждём и повторим');
+          setInitDataWaitStartedAt((prev) => prev ?? Date.now());
           return;
         }
         // Сбой запроса по доске, которая уже не активна, интерфейс не касается.
@@ -518,6 +541,29 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     // initData в зависимостях: без него загрузка доски, отказавшаяся из-за
     // отсутствия initData, никогда не повторилась бы (доска пустая).
   }, [authData?.worker?.id, authData?.launch_context?.workspace_id, workspacesKey, initData, loadBoardsData]);
+
+  // Ждём initData: если он не пришёл за 12 с - показываем ошибку с кнопкой
+  // «Повторить», а не пустую доску и не вечный лоадер. Таймаут относится
+  // ТОЛЬКО к ожиданию initData: начатая загрузка живёт свои 30 с
+  // (BOARDS_DATA_TIMEOUT_MS), обрывать её нельзя.
+  React.useEffect(() => {
+    if (initDataWaitStartedAt === null) return;
+    if (initData) return;
+    const waitingMs = Date.now() - initDataWaitStartedAt;
+    if (initDataWaitExpired({ waitingMs })) {
+      console.error('[DataContext] initData не пришёл — показываем ошибку загрузки доски');
+      setDataError('init_data_timeout');
+      dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
+      return;
+    }
+    const timer = setTimeout(() => {
+      setDataError('init_data_timeout');
+      dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
+    }, INIT_DATA_WAIT_TIMEOUT_MS - waitingMs);
+    return () => clearTimeout(timer);
+    // state._firstLoadDone и dataError в зависимостях: любое их изменение
+    // должно отменять таймаут (загрузка успела или ошибка уже показана).
+  }, [initDataWaitStartedAt, initData, state._firstLoadDone, dataError]);
 
   const setActiveWorkspace = useCallback(
     async (workspaceId: string) => {

@@ -17,6 +17,8 @@ export const BOARD_UNAVAILABLE_CODE = 'board_unavailable';
 const BOARD_DATA_ERROR_TEXTS: Record<string, string> = {
   [BOARD_UNAVAILABLE_CODE]:
     'Сервер временно недоступен — показаны последние загруженные задачи.',
+  init_data_timeout:
+    'Telegram не передал данные авторизации — закройте приложение и откройте его снова.',
   timeout_loading_boards_data:
     'Не удалось обновить доску вовремя — показаны последние загруженные задачи.',
   failed_to_load_boards_data:

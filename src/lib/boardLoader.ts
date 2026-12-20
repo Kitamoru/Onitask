@@ -34,6 +34,15 @@ export interface BoardPayload {
 
 export interface BoardLoadOptions {
   partial?: boolean;
+  /**
+   * Принудительное обновление.
+   *
+   * Обычный повторный вызов присоединяется к запросу, который уже идёт
+   * (второй сетевой запрос не нужен). С `force` клиент ждёт текущий запрос
+   * и делает новый - после мутации данные должны быть свежими, а не теми,
+   * что были запрошены до неё.
+   */
+  force?: boolean;
 }
 
 /** Нечем авторизоваться: Telegram SDK ещё не отдал initData. */
@@ -137,17 +146,49 @@ export function createBoardLoader(deps: BoardLoaderDeps): BoardLoader {
     }
   }
 
+  async function loadWithRetry(
+    workspaceId: string | undefined,
+    partial: boolean,
+  ): Promise<BoardPayload> {
+    try {
+      return await request(workspaceId, partial);
+    } catch (err) {
+      // Разовая повторная попытка — только при временном сбое (сеть, таймаут,
+      // 5xx). Ответ сервера 4xx повтор не изменит.
+      if (!isTransientBoardError(err)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+      return request(workspaceId, partial);
+    }
+  }
+
+  // Загрузки в полёте: не больше одного запроса на ключ «доска + режим».
+  // Кэша ответов здесь нет (его и не было после отката) - только защита от
+  // двух одинаковых запросов, идущих одновременно.
+  const inflight = new Map<string, Promise<BoardPayload>>();
+
   return {
     async load(workspaceId, options) {
       const partial = options?.partial ?? false;
+      const force = options?.force ?? false;
+      const key = `${workspaceId ?? 'all'}|${partial ? 'partial' : 'full'}`;
+      const current = inflight.get(key);
+      if (current) {
+        // Уже идёт запрос по этой доске: без force присоединяемся к нему,
+        // с force - ждём его и делаем новый (данные после мутации должны быть
+        // свежими, и два ответа не должны пересекаться).
+        if (!force) return current;
+        try {
+          await current;
+        } catch {
+          // Текущий запрос упал - начинаем свой, его ошибка не наша.
+        }
+      }
+      const promise = loadWithRetry(workspaceId, partial);
+      inflight.set(key, promise);
       try {
-        return await request(workspaceId, partial);
-      } catch (err) {
-        // Разовая повторная попытка — только при временном сбое (сеть, таймаут,
-        // 5xx). Ответ сервера 4xx повтор не изменит.
-        if (!isTransientBoardError(err)) throw err;
-        await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
-        return request(workspaceId, partial);
+        return await promise;
+      } finally {
+        if (inflight.get(key) === promise) inflight.delete(key);
       }
     },
   };
