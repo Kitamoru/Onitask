@@ -142,6 +142,13 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
   const waitMs = authWaitMs(!!storedInitData);
   const tg = await waitForTelegramWebApp(waitMs);
   const startParam = tg?.initDataUnsafe?.start_param || '';
+  // Состояние Telegram SDK для отчёта: сколько символов в initData, какого
+  // пользователя видит SDK и какая версия. ФАКТ (21.12.2026): при
+  // outcome=not_in_twa SDK был, но initData пустой - по этим полям видно,
+  // потерян ли фрагмент #tgWebAppData или SDK просто не в Telegram.
+  const tgInitDataLen = typeof tg?.initData === 'string' ? tg.initData.length : 0;
+  const tgUnsafeUserId = (tg as any)?.initDataUnsafe?.user?.id ?? null;
+  const tgVersion = (tg as any)?.version ?? null;
   const plan = planAuthRequest({
     sdkPresent: !!tg,
     sdkInitData: tg ? tg.initData : null,
@@ -160,6 +167,9 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
       sdkPresent: !!tg,
       sdkWaitMs: waitMs,
       hadStoredInitData: !!storedInitData,
+      tgInitDataLen,
+      tgUnsafeUserId,
+      tgVersion,
     });
     return { ok: false, error: plan.reason };
   }
@@ -173,6 +183,9 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
       sdkPresent: !!tg,
       sdkWaitMs: waitMs,
       hadStoredInitData: !!storedInitData,
+      tgInitDataLen,
+      tgUnsafeUserId,
+      tgVersion,
     });
     return { ok: true, data: cachedAuth as InitResponse };
   }
@@ -190,6 +203,9 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
     sdkPresent: !!tg,
     sdkWaitMs: waitMs,
     hadStoredInitData: !!storedInitData,
+    tgInitDataLen,
+    tgUnsafeUserId,
+    tgVersion,
   });
 
   try {

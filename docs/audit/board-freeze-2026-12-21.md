@@ -63,3 +63,28 @@ Management API), серверный лог my-data здоровый, клиен�
   мы им не управляем.
 - initData живёт в sessionStorage: в полностью новой вкладке сохранённого
   значения нет (там обычный путь SDK → initData).
+
+## Второй механизм: потеря фрагмента #tgWebAppData (21.12.2026, 00:26–00:45)
+
+ФАКТ. Сразу после выкатки `aa001e0` (21:26:34 UTC) два документа дали
+`auth-outcome: not_in_twa` при `sdkPresent=true`, `sdkWaitMs=5000`,
+`hadStoredInitData=false`. То есть Telegram SDK в документе был, а initData он
+не дал, и восстанавливать было нечем: приложение ушло в «Откройте
+приложение через Telegram Web App», доска не грузилась (ни `board-paint`, ни
+`board-load-end`).
+
+Причина в нашем коде — это зафиксировано даже в комментарии
+`src/lib/telegramInitData.ts`: `router.replace()` собирает новый адрес БЕЗ
+фрагмента, и initData (`#tgWebAppData=...`) пропадает из адреса навсегда.
+После этого любая перезагрузка документа (деплой, возврат по истории,
+пересоздание WebView) поднимает SDK уже без initData.
+
+Правка:
+
+- `src/lib/keepHash.ts` — `withTelegramHash()` добавляет текущий фрагмент к
+  адресу перехода; чистая функция, тест `tests/lib/keepHash.test.ts`.
+- `src/components/flowboard/FlowBoardPage.tsx`,
+  `src/hooks/useTaskNavigator.ts` — все `router.replace()` сохраняют фрагмент.
+- Телеметрия: в отчёт `boot` добавлены `hashLen`/`hasTgInit`, в
+  `auth-outcome` — `tgInitDataLen`/`tgUnsafeUserId`/`tgVersion`. По ним видно,
+  потерян ли фрагмент или SDK просто не в Telegram.

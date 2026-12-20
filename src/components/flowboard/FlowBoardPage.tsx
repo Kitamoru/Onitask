@@ -39,6 +39,7 @@ import { useData } from '@/contexts/DataContext';
 import { getPreferredView, setPreferredView } from '@/lib/viewPreference';
 import { launchBoardParams, launchRoute } from '@/lib/launchTarget';
 import { markPerf } from '@/lib/perf/timings';
+import { withTelegramHash } from '@/lib/keepHash';
 import { TelegramAuthErrorScreen } from '@/components/shared/TelegramAuthErrorScreen';
 import { filterTasksForUser } from '@/lib/streamFilter';
 import { findActiveWorkspaceWorkerId } from '@/lib/activeWorkspaceWorker';
@@ -119,7 +120,7 @@ function FlowBoardPageContent() {
     if (hasNavigatedRef.current) return;
     if (needsOnboarding) {
       hasNavigatedRef.current = true;
-      router.replace('/board/create');
+      router.replace(withTelegramHash('/board/create'));
     }
   }, [authLoading, needsOnboarding, router]);
 
@@ -142,7 +143,7 @@ function FlowBoardPageContent() {
     if (authLoading || !launchCalendarRoute) return;
     if (appliedLaunchRouteRef.current === launchCalendarRoute) return;
     appliedLaunchRouteRef.current = launchCalendarRoute;
-    router.replace(launchCalendarRoute);
+    router.replace(withTelegramHash(launchCalendarRoute));
   }, [authLoading, launchCalendarRoute, router]);
 
   const { state, dispatch, loadBoardsData, setActiveWorkspace, firstLoadDone, dataError, dataStatus, isSwitchingWorkspace, snapshot } = useData();
@@ -270,7 +271,7 @@ function FlowBoardPageContent() {
     // Адрес чистим, только если он изменился: при входе по start_param в URL
     // ничего нет, и лишний replace = лишний RSC-запрос.
     if (cleanQuery !== searchParams.toString()) {
-      router.replace(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`, { scroll: false });
+      router.replace(withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`), { scroll: false });
     }
   }, [authData?.workspaces, authLoading, dataError, requestedWorkspaceId, router, searchParams, setActiveWorkspace, state.activeWorkspaceId, pathname]);
 
@@ -305,7 +306,7 @@ function FlowBoardPageContent() {
     // Адрес чистим, только если он изменился (при входе по start_param в URL
     // ничего нет — лишний replace стоил бы RSC-запроса).
     if (cleanQuery !== searchParams.toString()) {
-      router.replace(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`, { scroll: false });
+      router.replace(withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`), { scroll: false });
     }
   }, [openTaskIdParam, openTaskParam, openSubtaskIdParam, taskTabParam, firstLoadDone, dataError, tasks, searchParams, router, pathname, launch]);
 

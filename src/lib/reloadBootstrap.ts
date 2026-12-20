@@ -198,10 +198,15 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   // back_forward (история). Плюс число редиректов и видимость в момент
   // старта: visibilityState = hidden означает невидимый (скрытый) WebView.
   function navInfo() {
-    var info = { navType: null, path: null, vis: null, redirects: null };
+    var info = { navType: null, path: null, vis: null, redirects: null, hashLen: null, hasTgInit: null };
     try {
       info.vis = document.visibilityState || null;
       info.path = (window.location && window.location.pathname) || null;
+      // Фрагмент #tgWebAppData - в нём Telegram отдаёт initData. Если его нет
+      // в адресе, то после перезагрузки SDK initData не даст.
+      var hash = (window.location && window.location.hash) || "";
+      info.hashLen = hash.length;
+      info.hasTgInit = hash.indexOf("tgWebAppData") !== -1;
       var entries = (typeof performance !== "undefined" && performance.getEntriesByType)
         ? performance.getEntriesByType("navigation") : null;
       if (entries && entries.length) {
@@ -231,6 +236,8 @@ export function buildReloadBootstrapScript(buildSha: string): string {
         payload.path = ni.path;
         payload.vis = ni.vis;
         payload.redirects = ni.redirects;
+        payload.hashLen = ni.hashLen;
+        payload.hasTgInit = ni.hasTgInit;
         payload.doc = DOC_ID;
       }
       if (extra) {
