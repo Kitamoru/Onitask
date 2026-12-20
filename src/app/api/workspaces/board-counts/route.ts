@@ -216,8 +216,6 @@ export async function POST(req: NextRequest) {
       workspace_id: string;
       display_name: string;
       cognitive_load: number;
-      attention_risk_score: number;
-      risk_level: 'ok' | 'warning' | 'critical';
     }>>();
     const reviewBacklogByWorkspace = new Map<string, Array<{
       workspace_id: string;
@@ -336,8 +334,6 @@ export async function POST(req: NextRequest) {
           workspace_id: worker.workspace_id,
           display_name: worker.id,
           cognitive_load: cognitiveLoad,
-          attention_risk_score: 0,
-          risk_level: 'ok',
         });
         peopleBreakdownByWorkspace.set(worker.workspace_id, breakdown);
       }
@@ -351,8 +347,6 @@ export async function POST(req: NextRequest) {
       workspace_id: string;
       display_name: string;
       cognitive_load: number;
-      attention_risk_score: number;
-      risk_level: 'ok' | 'warning' | 'critical';
     }> = [];
     const allReviewBacklog: Array<{
       workspace_id: string;

@@ -6,7 +6,6 @@ function baseInput(overrides: Partial<BuildFlowMetricsInput> = {}): BuildFlowMet
     workspaceId: 'ws-1',
     tasks: [],
     workers: [],
-    attentionRiskRows: [],
     reviewBacklogRows: [],
     stuckTaskRows: [],
     orphanBlockerRows: [],
@@ -109,15 +108,17 @@ describe('buildFlowMetrics', () => {
     expect(result.workers[0].cognitive_load).toBe(0);
   });
 
-  it('does not use A-11 attention score as the F-01 people count', () => {
+  it('does not emit the removed attention risk score in the read model', () => {
     const result = buildFlowMetrics(baseInput({
       workers: [{ id: 'w-1', workspace_id: 'ws-1', type: 'human', display_name: 'Vadim', role: 'member', role_title: null }],
-      attentionRiskRows: [{ worker_id: 'w-1', attention_risk_score: 90, risk_level: 'critical' }],
+      tasks: [task({ cognitive_weight: 3 })],
     }));
 
-    expect(result.workers[0].attention_risk_score).toBe(90);
-    expect(result.workers[0].attention_risk_level).toBe('critical');
-    expect(result.risk.people).toBe(0);
+    expect(result.workers[0]).not.toHaveProperty('attention_risk_score');
+    expect(result.workers[0]).not.toHaveProperty('attention_risk_level');
+    expect(result.riskBreakdown.people[0]).not.toHaveProperty('attention_risk_score');
+    expect(result.riskBreakdown.people[0]).not.toHaveProperty('risk_level');
+    expect(result.risk.people).toBe(1);
   });
 
   it('sums review backlog, stuck tasks, and orphan blockers into processes', () => {

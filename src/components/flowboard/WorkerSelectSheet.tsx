@@ -28,7 +28,7 @@ export interface WorkerSelectSheetProps {
   title?: string;
   /** Render as a stacked portal (higher z-index, for overlaying another BottomSheet) */
   stacked?: boolean;
-  /** Show A-11 pre-flight confirmation before assigning a task */
+  /** Show pre-flight confirmation (F-01 load) before assigning a task */
   preflightEnabled?: boolean;
   /** Cognitive weight of the task being assigned */
   assignmentTaskWeight?: number;
@@ -36,8 +36,13 @@ export interface WorkerSelectSheetProps {
   showCognitiveLoad?: boolean;
 }
 
+/**
+ * A-11 pre-flight: перед назначением показываем подтверждение с текущей
+ * когнитивной нагрузкой участника (F-01). Источник сигнала — F-01
+ * (overloaded), а не удалённая метрика риска.
+ */
 export function shouldConfirmAssignment(worker: WorkerCardData, enabled = true): boolean {
-  return enabled && (worker.attentionRiskScore ?? 0) >= 60;
+  return enabled && worker.overloaded === true;
 }
 
 export function WorkerSelectSheet({
@@ -92,9 +97,6 @@ export function WorkerSelectSheet({
                   Когнитивная нагрузка сейчас: {pendingWorker.cognitiveWeight}/3. Вес новой задачи: {assignmentTaskWeight}.
                 </p>
               )}
-              <p className="text-sm text-text-muted">
-                Риск назначения: {pendingWorker.attentionRiskScore ?? 0}/100 · {pendingWorker.attentionRiskLevel ?? 'ok'}.
-              </p>
               <div className="flex flex-col gap-2">
                 <Button variant="solid" onClick={confirmPending}>
                   Назначить

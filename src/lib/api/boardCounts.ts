@@ -29,8 +29,6 @@ export interface BoardRiskBreakdownPerson {
   workspace_id: string;
   display_name: string;
   cognitive_load: number;
-  attention_risk_score: number;
-  risk_level: 'ok' | 'warning' | 'critical';
 }
 
 export interface BoardRiskBreakdownProcessRow {

@@ -50,12 +50,6 @@ export interface FlowMetricsEnrichment {
   story_points: number | null;
 }
 
-export interface AttentionRiskRow {
-  worker_id: string;
-  attention_risk_score: number | string | null;
-  risk_level: 'ok' | 'warning' | 'critical';
-}
-
 export interface ReviewBacklogRow {
   reviewer_id: string;
   reviewer_name: string | null;
@@ -97,8 +91,6 @@ export interface FlowRiskBreakdown {
     worker_id: string;
     display_name: string;
     cognitive_load: number;
-    attention_risk_score: number;
-    risk_level: AttentionRiskRow['risk_level'];
   }>;
   processes: {
     reviewBacklog: ReviewBacklogRow[];
@@ -118,7 +110,6 @@ export interface BuildFlowMetricsInput {
   workspaceId: string | null;
   tasks: FlowMetricsTask[];
   workers: FlowMetricsWorker[];
-  attentionRiskRows: AttentionRiskRow[];
   reviewBacklogRows: ReviewBacklogRow[];
   stuckTaskRows: StuckTaskRow[];
   orphanBlockerRows: OrphanBlockerRow[];
@@ -203,7 +194,6 @@ export function buildFlowMetrics(input: BuildFlowMetricsInput): FlowMetricsRespo
   const scopedWorkers = input.workspaceId
     ? input.workers.filter((worker) => worker.workspace_id === input.workspaceId)
     : input.workers;
-  const attentionByWorker = new Map(input.attentionRiskRows.map((row) => [row.worker_id, row]));
   const enrichmentByTask = new Map((input.enrichmentRows ?? []).map((row) => [row.task_id, row.story_points]));
   const velocityWindowDays = input.velocityWindowDays ?? 14;
   const velocityCutoff = new Date(Date.now() - velocityWindowDays * 24 * 60 * 60 * 1000);
@@ -220,7 +210,6 @@ export function buildFlowMetrics(input: BuildFlowMetricsInput): FlowMetricsRespo
 
   const workerMetrics: WorkerMetricData[] = scopedWorkers.map((worker) => {
     const cognitiveLoad = cognitiveLoadForWorker(worker.id, scopedTasks, input.enableCognitiveBudget);
-    const attention = attentionByWorker.get(worker.id);
     const completedSP = evaluation.storyPointsEnabled
       ? scopedTasks.reduce((sum, task) => {
           if (task.assigned_to !== worker.id || task.column !== 'done') return sum;
@@ -259,8 +248,6 @@ export function buildFlowMetrics(input: BuildFlowMetricsInput): FlowMetricsRespo
       cognitive_load: cognitiveLoad,
       overload_threshold: overloadThreshold,
       status: cognitiveLoad >= MAX_COGNITIVE_SLOTS ? 'overloaded' : 'ok',
-      attention_risk_score: numberValue(attention?.attention_risk_score),
-      attention_risk_level: attention?.risk_level ?? 'ok',
       sp_per_day: spPerDay,
       velocity_window_days: velocityWindowDays,
       throughput,
@@ -313,8 +300,6 @@ export function buildFlowMetrics(input: BuildFlowMetricsInput): FlowMetricsRespo
         worker_id: worker.id,
         display_name: worker.display_name,
         cognitive_load: worker.cognitive_load,
-        attention_risk_score: worker.attention_risk_score ?? 0,
-        risk_level: worker.attention_risk_level ?? 'ok',
       })),
       processes: { reviewBacklog, stuck, orphanBlockers },
       escalations,

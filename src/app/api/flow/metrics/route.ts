@@ -10,7 +10,6 @@ import { createServerClient } from '../../../../../lib/supabase';
 import { authenticateRequest, getDefaultWorkspaceId } from '../../../../../lib/api-auth';
 import {
   buildFlowMetrics,
-  type AttentionRiskRow,
   type FlowMetricsTask,
   type FlowMetricsWorker,
   type OrphanBlockerRow,
@@ -71,13 +70,12 @@ export async function POST(req: NextRequest) {
     if (!workspaceId) workspaceId = await getDefaultWorkspaceId(profileId);
     if (!workspaceId) return NextResponse.json({ success: true, data: EMPTY_METRICS });
 
-    const [settingsResult, sprintResult, taskResult, enrichmentResult, workersResult, attentionResult, reviewResult, stuckResult, orphanResult, escalationResult] = await Promise.all([
+    const [settingsResult, sprintResult, taskResult, enrichmentResult, workersResult, reviewResult, stuckResult, orphanResult, escalationResult] = await Promise.all([
       supabase.from('workspace_settings').select('story_points_config, flow_config, enable_cognitive_budget, velocity_window_days').eq('workspace_id', workspaceId).maybeSingle(),
       supabase.from('sprints').select('*').eq('workspace_id', workspaceId).in('status', ['active', 'planning']).order('created_at', { ascending: false }).limit(1),
       supabase.from('tasks').select('id, workspace_id, column, assigned_to, reviewer_id, handoff_to, cognitive_weight, is_inbox, is_blocked, needs_human, moved_to_column_at, sprint_id').eq('workspace_id', workspaceId),
       supabase.from('task_enrichments').select('task_id, story_points').eq('workspace_id', workspaceId),
       supabase.from('workers').select('*').eq('workspace_id', workspaceId).eq('is_active', true),
-      anySupabase.from('attention_risk_pulse').select('worker_id, attention_risk_score, risk_level').eq('workspace_id', workspaceId),
       anySupabase.from('review_backlog').select('reviewer_id, reviewer_name, review_count, workspace_id').eq('workspace_id', workspaceId),
       anySupabase.from('stuck_tasks').select('id, title, column, assigned_to, assignee_name, hours_stuck, workspace_id').eq('workspace_id', workspaceId),
       anySupabase.from('orphan_blockers').select('id, title, column, assigned_to, assignee_name, hours_blocked, workspace_id').eq('workspace_id', workspaceId),
@@ -136,7 +134,6 @@ export async function POST(req: NextRequest) {
       workspaceId,
       tasks,
       workers: workersWithStatus,
-      attentionRiskRows: (attentionResult.data ?? []) as AttentionRiskRow[],
       reviewBacklogRows: (reviewResult.data ?? []) as ReviewBacklogRow[],
       stuckTaskRows: (stuckResult.data ?? []) as StuckTaskRow[],
       orphanBlockerRows: (orphanResult.data ?? []) as OrphanBlockerRow[],

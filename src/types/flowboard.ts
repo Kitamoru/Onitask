@@ -82,10 +82,6 @@ export interface AgentCardData {
   roleTitle?: string | null;
   /** Whether agent is overloaded */
   overloaded?: boolean;
-  /** A-11 assignment risk score (0–100), separate from F-01 cognitive load */
-  attentionRiskScore?: number;
-  /** A-11 risk level, separate from F-01 overload status */
-  attentionRiskLevel?: 'ok' | 'warning' | 'critical';
   /** List of active task references */
   tasks: string[];
   /** Server-calculated velocity window in days */
@@ -131,10 +127,6 @@ export interface WorkerCardData {
   roleTitle?: string | null;
   /** Whether worker is overloaded */
   overloaded?: boolean;
-  /** A-11 assignment risk score (0–100), separate from F-01 cognitive load */
-  attentionRiskScore?: number;
-  /** A-11 risk level, separate from F-01 overload status */
-  attentionRiskLevel?: 'ok' | 'warning' | 'critical';
   /** List of active task references */
   tasks: string[];
   /** Worker type: human or AI agent */
@@ -219,8 +211,6 @@ export interface FlowMetricsResponse {
       worker_id: string;
       display_name: string;
       cognitive_load: number;
-      attention_risk_score: number;
-      risk_level: 'ok' | 'warning' | 'critical';
     }>;
     processes: {
       reviewBacklog: Array<{
@@ -301,10 +291,6 @@ export interface WorkerMetricData {
   handoff_count?: number;
   /** Human-readable interpretation of current agent health */
   interpretation_hint?: string;
-  /** A-11 attention risk score (0–100), separate from F-01 cognitive load */
-  attention_risk_score?: number;
-  /** A-11 risk level, separate from F-01 overload status */
-  attention_risk_level?: 'ok' | 'warning' | 'critical';
   /** Story points completed per day over the configured velocity window */
   sp_per_day?: number;
   /** Configured velocity window in days */

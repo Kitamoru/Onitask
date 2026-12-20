@@ -57,7 +57,6 @@ const TABLE_DATA: Record<string, unknown[]> = {
   ],
   task_enrichments: [],
   workspace_settings: [],
-  attention_risk_pulse: [],
   review_backlog: [],
   stuck_tasks: [],
   orphan_blockers: [],

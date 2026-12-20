@@ -75,8 +75,6 @@ export interface WorkerCardData {
   activeDays: number;
   roleLabel: string;
   overloaded?: boolean;
-  attentionRiskScore?: number;
-  attentionRiskLevel?: 'ok' | 'warning' | 'critical';
   tasks: string[];
   /** Worker type: human or AI agent */
   type: 'human' | 'agent';
@@ -93,8 +91,6 @@ export interface AgentCardData {
   activeDays: number;
   roleLabel: string;
   overloaded?: boolean;
-  attentionRiskScore?: number;
-  attentionRiskLevel?: 'ok' | 'warning' | 'critical';
   tasks: string[];
   /** Server-calculated velocity window in days */
   velocityWindowDays?: number;
@@ -549,8 +545,6 @@ export function PersonCard({
   const activeDays = person.activeDays;
   const roleLabel = person.roleLabel;
   const overloaded = person.overloaded;
-  const attentionRiskScore = person.attentionRiskScore ?? 0;
-  const attentionRiskLevel = person.attentionRiskLevel ?? 'ok';
   const agentThroughput = type === 'agent' && 'throughput' in person ? person.throughput ?? 0 : 0;
   const tasks = person.tasks;
   // Пользовательский статус (profiles.status) — только у людей; у агентов его нет.
@@ -613,12 +607,6 @@ export function PersonCard({
               )}
             </span>
            {evaluation.cognitiveWeightEnabled && overloaded && <PriorityBadge label="Перегружен" color="red" />}
-             {attentionRiskScore >= 60 && (
-               <PriorityBadge
-                 label={`⚠ Риск ${attentionRiskScore}`}
-                 color={attentionRiskLevel === 'critical' ? 'red' : 'amber'}
-               />
-             )}
           </div>
           <p
             style={{

@@ -139,7 +139,6 @@ const METRICS_BUNDLE = {
   profile_id: 'profile-1',
   metrics_workspace_id: 'ws-1',
   sources: {
-    attention_risk: [],
     review_backlog: [],
     stuck: [],
     orphan: [],

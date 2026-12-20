@@ -302,8 +302,6 @@ function FlowBoardPageContent() {
           role: w.role,
           roleTitle: w.role_title,
           overloaded: w.status === 'overloaded',
-          attentionRiskScore: w.attention_risk_score,
-          attentionRiskLevel: w.attention_risk_level,
           tasks: tasksToWorkerTaskList(workerTasks),
           type: 'human',
           userStatus: w.user_status,
@@ -335,8 +333,6 @@ function FlowBoardPageContent() {
           role: w.role,
           roleTitle: w.role_title,
           overloaded: w.status === 'overloaded',
-          attentionRiskScore: w.attention_risk_score,
-          attentionRiskLevel: w.attention_risk_level,
           tasks: tasksToWorkerTaskList(workerTasks),
         } as AgentCardData;
       });
@@ -361,8 +357,6 @@ function FlowBoardPageContent() {
         role: w.role,
         roleTitle: w.role_title,
         overloaded: w.status === 'overloaded',
-        attentionRiskScore: w.attention_risk_score,
-        attentionRiskLevel: w.attention_risk_level,
         tasks: tasksToWorkerTaskList(workerTasks),
         type: w.type,
       } as WorkerCardData;

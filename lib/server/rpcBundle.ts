@@ -246,7 +246,6 @@ export interface WorkspaceMetricsBundle {
   profile_id: string | null;
   metrics_workspace_id: string | null;
   sources: {
-    attention_risk?: Array<Record<string, unknown>>;
     review_backlog?: Array<Record<string, unknown>>;
     stuck?: Array<Record<string, unknown>>;
     orphan?: Array<Record<string, unknown>>;

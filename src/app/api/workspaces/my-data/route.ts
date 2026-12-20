@@ -24,7 +24,6 @@ import {
 import { buildSprintsByWorkspace } from '../../../../lib/sprintSummary';
 import {
   buildFlowMetrics,
-  type AttentionRiskRow,
   type FlowMetricsTask,
   type FlowMetricsWorker,
   type OrphanBlockerRow,
@@ -219,7 +218,6 @@ export async function POST(req: NextRequest) {
       taskResult,
       enrichmentResult,
       settingsResult,
-      attentionResult,
       reviewResult,
       stuckResult,
       orphanResult,
@@ -257,13 +255,6 @@ export async function POST(req: NextRequest) {
             .eq('workspace_id', metricsWorkspaceId)
             .single()
         : Promise.resolve({ data: null, error: null as any }),
-
-      metricsWorkspaceId
-        ? anySupabase
-            .from('attention_risk_pulse')
-            .select('worker_id, attention_risk_score, risk_level')
-            .eq('workspace_id', metricsWorkspaceId)
-        : Promise.resolve({ data: [], error: null as any }),
 
       metricsWorkspaceId
         ? anySupabase
@@ -404,7 +395,6 @@ export async function POST(req: NextRequest) {
       workspaceId: metricsWorkspaceId,
       tasks: relevantTasks as FlowMetricsTask[],
       workers: workersWithStatus,
-      attentionRiskRows: (attentionResult.data ?? []) as AttentionRiskRow[],
       reviewBacklogRows: (reviewResult.data ?? []) as ReviewBacklogRow[],
       stuckTaskRows: (stuckResult.data ?? []) as StuckTaskRow[],
       orphanBlockerRows: (orphanResult.data ?? []) as OrphanBlockerRow[],
@@ -522,7 +512,6 @@ function buildBundleBoardResponse(
         workspaceId: metricsWorkspaceId,
         tasks: relevantTasks as FlowMetricsTask[],
         workers: workersWithStatus as FlowMetricsWorker[],
-        attentionRiskRows: (metricsBundle.sources.attention_risk ?? []) as unknown as AttentionRiskRow[],
         reviewBacklogRows: (metricsBundle.sources.review_backlog ?? []) as unknown as ReviewBacklogRow[],
         stuckTaskRows: (metricsBundle.sources.stuck ?? []) as unknown as StuckTaskRow[],
         orphanBlockerRows: (metricsBundle.sources.orphan ?? []) as unknown as OrphanBlockerRow[],
