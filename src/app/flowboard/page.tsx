@@ -532,11 +532,13 @@ function FlowBoardPageContent() {
     return () => clearInterval(interval);
   }, [refreshMetrics]);
 
-  // Auto-refresh on visibility change (user returns to the tab/page)
+  // Обновление при возврате в приложение. Без force: TTL решает сам,
+  // нужны ли данные (было force - каждый возврат в приложение полностью
+  // перезагружал доску, это лишний запрос my-data на каждое открытие).
   React.useEffect(() => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        refreshMetrics({ force: true });
+        refreshMetrics();
       }
     };
     document.addEventListener('visibilitychange', handleVisibilityChange);

@@ -37,6 +37,7 @@ import {
   BUILD_PARAM,
   CHUNK_ERROR_PATTERN,
   FRESH_PARAM,
+  RELOAD_APP_MOUNTED_FLAG,
   RELOAD_AT_KEY,
   RELOAD_BOOT_FLAG,
   RELOAD_COUNT_KEY,
@@ -78,6 +79,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   var BUILD = ${JSON.stringify(buildSha)};
   var CHUNK_RE = new RegExp(${JSON.stringify(CHUNK_ERROR_PATTERN)}, "i");
   var READY_FLAG = ${JSON.stringify(RELOAD_READY_FLAG)};
+  var MOUNTED_FLAG = ${JSON.stringify(RELOAD_APP_MOUNTED_FLAG)};
   var WATCHDOG = ${RELOAD_WATCHDOG_MS};
   var GUARD_TTL = ${RELOAD_GUARD_TTL_MS};
 
@@ -162,6 +164,12 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   // Отметил ли документ готовность приложения (поставил клиентский код).
   function ready() {
     try { return Boolean(window[READY_FLAG]); } catch (e) { return false; }
+  }
+  // Смонтировалось ли приложение (поставил клиентский код при монтировании).
+  // Отличается от готовности: документ может быть живым, пока данные ещё
+  // идут. Перезагружать такой документ бессмысленно - сервер тот же.
+  function mounted() {
+    try { return Boolean(window[MOUNTED_FLAG]); } catch (e) { return false; }
   }
   // Снять гард: клиент на серверной сборке — восстановление состоялось.
   // Иначе гард заблокировал бы восстановление при СЛЕДУЮЩЕМ инциденте
@@ -329,12 +337,16 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     } catch (e) {}
   })();
 
-  // Сторож: приложение не отметило готовность — значит документ не
-  // отрисовался (протухший чанк, упавшее дерево, зависшая авторизация).
-  // Такой документ сам себя не починит: логика восстановления может быть как
-  // раз в удалённом чанке. Перезагружаем его один раз, через общий бюджет.
+  // Сторож: приложение не смонтировалось — значит документ не
+  // отрисовался (протухший чанк, упавшее дерево). Такой документ сам себя
+  // не починит: логика восстановления может быть как раз в удалённом чанке.
+  // Перезагружаем его один раз, через общий бюджет.
+  //
+  // Проверка именно «смонтировалось», а не «готово»: живой документ с
+  // медленной загрузкой (худшее время 61,5 с) перезагружать нельзя - сервер
+  // отдаст то же самое, а пользователь получит ещё один лоадер.
   setTimeout(function () {
-    if (ready()) return;
+    if (mounted() || ready()) return;
     report("watchdog");
     reload(null);
   }, WATCHDOG);

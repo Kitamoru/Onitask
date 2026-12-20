@@ -19,6 +19,7 @@ import { describe, expect, it, afterEach, vi } from 'vitest';
 import {
   BUILD_PARAM,
   FRESH_PARAM,
+  RELOAD_APP_MOUNTED_FLAG,
   RELOAD_AT_KEY,
   RELOAD_BOOT_FLAG,
   RELOAD_COUNT_KEY,
@@ -33,7 +34,9 @@ import {
   decideAppReady,
   decideReload,
   formatFreshCounter,
+  isAppMounted,
   isAppReady,
+  markAppMounted,
   markAppReady,
   mergeCounters,
   parseFreshCounter,
@@ -218,6 +221,8 @@ interface Sandbox {
   fireWatchdog(): void;
   /** Отметить, что приложение отрисовалось. */
   markReady(): void;
+  /** Отметить, что приложение смонтировалось (данные могут ещё идти). */
+  markMounted(): void;
   /** Запросы, которые скрипт ушёл на сервер. */
   fetches(): { url: string; method: string }[];
   fireBuildCheck(): void;
@@ -345,6 +350,9 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
     },
     markReady: () => {
       win[RELOAD_READY_FLAG] = true;
+    },
+    markMounted: () => {
+      win[RELOAD_APP_MOUNTED_FLAG] = true;
     },
     fetches: () => fetchCalls,
     fireBuildCheck: () => {
@@ -1009,6 +1017,20 @@ describe('сторож: документ не отрисовался', () => {
     expect(sandbox.navigations()).toBe(0);
   });
 
+  it('смонтированный документ (данные ещё идут) сторожа не трогает', () => {
+    // Живой пользователь с медленной сетью: худшее время загрузки 61,5 с.
+    // Перезагрузка ему не поможет - сервер отдаст то же самое, а он увидит
+    // ещё один лоадер. Значит сторож смотрит на «приложение смонтировалось»,
+    // а не на «данные пришли».
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+    sandbox.markMounted();
+
+    sandbox.fireWatchdog();
+
+    expect(sandbox.navigations()).toBe(0);
+  });
+
   it('бюджет попыток ограничивает и сторожа (иначе — бесконечная петля)', () => {
     const sandbox = createSandbox({
       serverBuild: EMBEDDED,
@@ -1154,6 +1176,15 @@ describe('отчёт клиента на сервер', () => {
     markAppReady(win);
     expect(isAppReady(win)).toBe(true);
   });
+
+  it('отметка монтирования: документ живой, даже если данные ещё не пришли', () => {
+    const win: Record<string, unknown> = {};
+    expect(isAppMounted(win)).toBe(false);
+    markAppMounted(win);
+    expect(isAppMounted(win)).toBe(true);
+    // Готовность (с данными) при этом не наступает - это разные вещи.
+    expect(isAppReady(win)).toBe(false);
+  });
 });
 
 /**
@@ -1194,5 +1225,27 @@ describe('decideAppReady: когда документ считается гот�
     expect(
       decideAppReady({ authSettled: false, dataSettled: false, fallbackFired: true }),
     ).toEqual({ hideLoader: true, markReady: false });
+  });
+
+  it('в сторе уже есть данные (доска из снимка) — оверлей снимается сразу', () => {
+    expect(
+      decideAppReady({
+        authSettled: true,
+        dataSettled: false,
+        hasBoardData: true,
+        fallbackFired: false,
+      }),
+    ).toEqual({ hideLoader: true, markReady: true });
+  });
+
+  it('без данных в сторе оверлей ждёт первой загрузки', () => {
+    expect(
+      decideAppReady({
+        authSettled: true,
+        dataSettled: false,
+        hasBoardData: false,
+        fallbackFired: false,
+      }),
+    ).toEqual({ hideLoader: false, markReady: false });
   });
 });

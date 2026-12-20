@@ -3,6 +3,10 @@
 import { useEffect, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { getAttentionQueue } from '@/lib/api/attention';
+import {
+  ATTENTION_COUNTERS_STALE_MS,
+  attentionCountersQueryKey,
+} from '@/lib/api/attentionQuery';
 
 /**
  * Префетч очереди «Требует внимания» при загрузке приложения.
@@ -47,13 +51,13 @@ export function AttentionPrefetch({
 
   useEffect(() => {
     if (!authReady || !enabled) return;
-    const queryKey = ['attention-counters', scope, workspaceId ?? 'all'] as const;
+    const queryKey = attentionCountersQueryKey(scope, workspaceId);
     void (async () => {
       try {
         await queryClient.fetchQuery({
           queryKey,
           queryFn: () => getAttentionQueue({ scope, workspaceId, filter: 'all', limit: 1 }),
-          staleTime: 60_000,
+          staleTime: ATTENTION_COUNTERS_STALE_MS,
         });
       } catch {
         // Ошибка (401 без сессии, 500) не должна остаться в кэше: виджет

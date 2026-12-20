@@ -5,7 +5,7 @@ import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
 import { GlobalLoader } from './GlobalLoader';
 import { markPerf, reportPerf } from '@/lib/perf/timings';
-import { decideAppReady, markAppReady } from '@/lib/reloadPolicy';
+import { decideAppReady, markAppMounted, markAppReady } from '@/lib/reloadPolicy';
 
 /**
  * AuthLoader — управляет глобальным лоадером на основе состояния авторизации.
@@ -23,7 +23,7 @@ interface AuthLoaderProps {
 
 export function AuthLoader({ children }: AuthLoaderProps) {
   const { isLoading, error } = useTelegramAuth();
-  const { firstLoadDone, dataError } = useData();
+  const { firstLoadDone, dataError, state } = useData();
   const [visible, setVisible] = React.useState(true);
   // Готовность отмечается ОДИН раз. Флаг готовности и флаг «лоадер снят» —
   // разные вещи: safety-fallback снимает лоадер, но не делает документ
@@ -32,6 +32,15 @@ export function AuthLoader({ children }: AuthLoaderProps) {
   const fallbackFiredRef = React.useRef(false);
   // В0-инструментация: сколько миллисекунд оверлей висел на экране.
   const mountedAtRef = React.useRef(Date.now());
+  // В сторе уже есть данные (например, доска нарисована из снимка) - тогда
+  // оверлей снимаем сразу, а сеть обновит доску в фоне.
+  const hasBoardData = state.tasks.items.length > 0 || !!state.metrics.data;
+
+  // Приложение смонтировалось: документ живой, даже если данные ещё идут.
+  // Сторож перезагрузки смотрит на этот флаг, а не на готовность с данными.
+  React.useEffect(() => {
+    markAppMounted(typeof window === 'undefined' ? null : window);
+  }, []);
 
   React.useEffect(() => {
     // Release the loader when auth AND (first data load OR a data/auth error) resolve.
@@ -41,6 +50,7 @@ export function AuthLoader({ children }: AuthLoaderProps) {
     const decision = decideAppReady({
       authSettled: !isLoading,
       dataSettled: Boolean(firstLoadDone || dataError || error),
+      hasBoardData,
       fallbackFired: fallbackFiredRef.current,
     });
     if (!decision.hideLoader || readyMarkedRef.current) return;
@@ -61,7 +71,7 @@ export function AuthLoader({ children }: AuthLoaderProps) {
       reportPerf(); // PERF-06: разовый отчёт по фазам boot (только при ?perf=1)
     }, LOADER_MIN_DISPLAY_MS);
     return () => clearTimeout(timer);
-  }, [isLoading, firstLoadDone, dataError, error]);
+  }, [isLoading, firstLoadDone, dataError, error, hasBoardData]);
 
   // PERF-06: фиксируем момент готовности данных (до отрисовки UI).
   React.useEffect(() => {

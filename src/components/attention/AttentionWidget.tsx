@@ -2,6 +2,10 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { getAttentionQueue } from '@/lib/api/attention';
+import {
+  ATTENTION_COUNTERS_STALE_MS,
+  attentionCountersQueryKey,
+} from '@/lib/api/attentionQuery';
 import { attentionItemsLabel } from '@/lib/attention';
 
 export interface AttentionWidgetProps {
@@ -34,10 +38,12 @@ export function AttentionWidget({ scope, workspaceId, onOpen }: AttentionWidgetP
   const query = useQuery({
     // Отдельный ключ: шторка использует useInfiniteQuery с тем же scope, и общий
     // ключ столкнул бы две разные формы данных в одном кеше.
-    queryKey: ['attention-counters', scope, workspaceId ?? 'all'] as const,
+    queryKey: attentionCountersQueryKey(scope, workspaceId),
     queryFn: () => getAttentionQueue({ scope, workspaceId, filter: 'all', limit: 1 }),
     enabled,
-    staleTime: 15_000,
+    // Тот же срок свежести, что у префетча: иначе виджет считал бы данные
+    // устаревшими и делал второй запрос на каждое открытие приложения.
+    staleTime: ATTENTION_COUNTERS_STALE_MS,
   });
 
   const total = query.data?.counters.all ?? 0;

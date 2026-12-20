@@ -100,14 +100,25 @@ export const RELOAD_BOOT_FLAG = '__onitask_reload_bootstrap';
 export const RELOAD_READY_FLAG = '__onitask_app_ready';
 
 /**
- * Через сколько мс документ, в котором приложение так и не отметило
- * готовность, считается не отрисовавшимся.
+ * Флаг «приложение смонтировалось».
+ *
+ * Ставится клиентским кодом при монтировании дерева React. Отличается от
+ * `RELOAD_READY_FLAG` (готовность = пришли авторизация и данные): сторож
+ * перезагрузки должен знать, что документ ЖИВ, а не что данные успели.
+ * Иначе на медленной сети сторож перезагружал бы живого пользователя
+ * (худшее время загрузки 61,5 с > прежнего порога 20 с).
+ */
+export const RELOAD_APP_MOUNTED_FLAG = '__onitask_app_mounted';
+
+/**
+ * Через сколько мс документ, в котором приложение так и не смонтировалось,
+ * считается сломанным.
  *
  * 20 с — с запасом: AuthLoader снимает лоадер максимум через 10 с (safety
  * fallback), плюс время на медленную сеть. Такой документ сам себя не
  * починит — его надо перезагрузить.
  */
-export const RELOAD_WATCHDOG_MS = 20_000;
+export const RELOAD_WATCHDOG_MS = 45_000;
 
 /**
  * Сколько живёт гард по сборке.
@@ -452,6 +463,24 @@ export function isAppReady(win: unknown): boolean {
   return Boolean(w[RELOAD_READY_FLAG]);
 }
 
+/** Пометить документ как «приложение смонтировалось». */
+export function markAppMounted(win: unknown): void {
+  const w = win as Record<string, unknown> | null | undefined;
+  if (!w) return;
+  try {
+    w[RELOAD_APP_MOUNTED_FLAG] = true;
+  } catch {
+    /* окно заморожено — отметить нечем */
+  }
+}
+
+/** Смонтировалось ли приложение в этом документе. */
+export function isAppMounted(win: unknown): boolean {
+  const w = win as Record<string, unknown> | null | undefined;
+  if (!w) return false;
+  return Boolean(w[RELOAD_APP_MOUNTED_FLAG]);
+}
+
 export interface AppReadyDecision {
   /** Снять ли глобальный лоадер. */
   hideLoader: boolean;
@@ -477,8 +506,13 @@ export interface AppReadyDecision {
 export function decideAppReady(args: {
   authSettled: boolean;
   dataSettled: boolean;
+  /**
+   * В сторе уже есть данные (например, доска нарисована из снимка) - тогда
+   * оверлей снимать рано: пользователь уже видит доску, а сеть её обновит.
+   */
+  hasBoardData?: boolean;
   fallbackFired: boolean;
 }): AppReadyDecision {
-  const settled = args.authSettled && args.dataSettled;
+  const settled = args.authSettled && (args.dataSettled || Boolean(args.hasBoardData));
   return { hideLoader: settled || args.fallbackFired, markReady: settled };
 }
