@@ -30,6 +30,8 @@ export function AuthLoader({ children }: AuthLoaderProps) {
   // готовым (см. комментарий ниже).
   const readyMarkedRef = React.useRef(false);
   const fallbackFiredRef = React.useRef(false);
+  // В0-инструментация: сколько миллисекунд оверлей висел на экране.
+  const mountedAtRef = React.useRef(Date.now());
 
   React.useEffect(() => {
     // Release the loader when auth AND (first data load OR a data/auth error) resolve.
@@ -53,7 +55,9 @@ export function AuthLoader({ children }: AuthLoaderProps) {
       setVisible(false);
       // Интерфейс отрисован: inline-скрипт (сторож) узнаёт об этом по
       // флагу и поймёт, что документ здоров.
-      markAppReady(typeof window === 'undefined' ? null : window);
+      markAppReady(typeof window === 'undefined' ? null : window, {
+        loaderMs: Date.now() - mountedAtRef.current,
+      });
       reportPerf(); // PERF-06: разовый отчёт по фазам boot (только при ?perf=1)
     }, LOADER_MIN_DISPLAY_MS);
     return () => clearTimeout(timer);

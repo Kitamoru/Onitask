@@ -393,7 +393,7 @@ export function isChunkLoadError(error: { name?: string; message?: string } | nu
  * Ставится клиентским кодом, когда интерфейс отрисован. Inline-скрипт читает
  * этот флаг, чтобы отличить здоровый документ от неотрисованного.
  */
-export function markAppReady(win: unknown): void {
+export function markAppReady(win: unknown, extra?: Record<string, unknown>): void {
   const w = win as Record<string, unknown> | null | undefined;
   if (!w) return;
   try {
@@ -402,7 +402,7 @@ export function markAppReady(win: unknown): void {
     /* окно заморожено — отметить нечем */
     return;
   }
-  reportReady(w);
+  reportReady(w, extra);
 }
 
 /**
@@ -413,16 +413,22 @@ export function markAppReady(win: unknown): void {
  * документ не нарисовал интерфейс (чёрный экран), и это видно прямо в логах
  * Vercel. Отчёт маленький и без персональных данных.
  */
-function reportReady(win: Record<string, unknown>): void {
+function reportReady(win: Record<string, unknown>, extra?: Record<string, unknown>): void {
   try {
     const state = win[RELOAD_STATE_KEY] as ReloadWindowState | undefined;
-    const payload = {
+    const payload: Record<string, unknown> = {
       reason: 'ready',
       build: BUILD_SHA,
       server: state?.serverBuild ?? null,
       ready: true,
       at: Date.now(),
     };
+    // Дополнительные поля отчёта (волна В0: замеры загрузки доски).
+    if (extra) {
+      for (const key in extra) {
+        if (Object.prototype.hasOwnProperty.call(extra, key)) payload[key] = extra[key];
+      }
+    }
     const fetchFn = win.fetch as ((input: string, init?: unknown) => unknown) | undefined;
     if (typeof fetchFn !== 'function') return;
     const request = fetchFn.call(win, '/api/debug/boot', {

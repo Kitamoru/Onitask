@@ -30,6 +30,7 @@ import {
   type BoardPayload,
 } from '@/lib/boardLoader';
 import { deriveDataStatus, type DataStatus } from '@/lib/dataStatus';
+import { noteBoardLoadAttempt } from '@/lib/bootMetrics';
 
 /**
  * Defensive helper: гарантирует наличие full_id/workspace_prefix в TaskEntity.
@@ -401,6 +402,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const loadBoardsData = useCallback(
     async (workspaceId?: string, options?: { partial?: boolean }) => {
       const isPartial = options?.partial ?? false;
+      // В0-инструментация: попытка загрузки доски. Поле «был ли initData»
+      // различает первое открытие (initData уже есть) и повторное
+      // (авторизация из кэша пришла раньше initData) — по нему проверяется
+      // гипотеза о пустом кадре.
+      noteBoardLoadAttempt(Boolean(initDataRef.current));
       // «Узкая» загрузка (partial + workspace) независима от остальных;
       // прочие подчиняются «последний вызов побеждает».
       const scoped = isPartial && Boolean(workspaceId);

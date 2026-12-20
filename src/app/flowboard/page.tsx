@@ -9,6 +9,11 @@ import { StreamView } from '@/components/stream';
 import { useSearchActive } from '@/components/shared/SearchActiveContext';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
 import { reportScreenState } from '@/lib/screenReport';
+import {
+  boardBootMetricsSnapshot,
+  noteDataPaint,
+  noteEmptyFrame,
+} from '@/lib/bootMetrics';
 
 /**
  * Через сколько мс «застревание» доски считается настоящим, а не обычной
@@ -737,6 +742,36 @@ function FlowBoardPageContent() {
     state.tasks.items.length,
     state.metrics.data,
   ]);
+
+  // В0-инструментация: «пустой кадр» (доска нарисована, карточек нет) и
+  // момент появления данных. По этим двум числам в логах видно, был ли
+  // «промах» доски на конкретном открытии и сколько он длился.
+  const emptyFrameSeenRef = useRef(false);
+  const paintReportedRef = useRef(false);
+  React.useEffect(() => {
+    const emptyBoard =
+      !hasBoardData && !authLoading && firstLoadDone && !dataError && dataStatus !== 'error';
+    if (emptyBoard && !emptyFrameSeenRef.current) {
+      emptyFrameSeenRef.current = true;
+      noteEmptyFrame();
+      reportScreenState({
+        reason: 'board-empty',
+        build: BUILD_SHA,
+        ...boardBootMetricsSnapshot(),
+      });
+    }
+    if (!emptyBoard) emptyFrameSeenRef.current = false;
+    if (hasBoardData && !paintReportedRef.current) {
+      paintReportedRef.current = true;
+      noteDataPaint();
+      reportScreenState({
+        reason: 'board-paint',
+        build: BUILD_SHA,
+        ...boardBootMetricsSnapshot(),
+      });
+    }
+  }, [hasBoardData, authLoading, firstLoadDone, dataError, dataStatus]);
+
   if (!hasBoardData && (authLoading || (!firstLoadDone && !dataError))) {
     // Экран загрузки: раньше это был молчаливый чёрный фон с крошечным
     // спиннером — в Telegram WebView его не видно, и пользователь видел просто
