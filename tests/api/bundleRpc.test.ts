@@ -424,33 +424,66 @@ describe('RPC-бандл (шаг 2): флаг, fallback, degraded', () => {
     expect(from).not.toHaveBeenCalled();
   });
 
-  it('ошибка 57014 → сразу 503 без данных, старый путь не выполняется', async () => {
+  it('ошибка 57014 → откат на старый путь, а НЕ мгновенный 503 (регресс блэкаута)', async () => {
+    // Раньше первая ошибка класса B открывала окно degraded на 60 с: все
+    // чтения доски отдавали 503 целую минуту при живой БД (ФАКТ в логах
+    // Production 20.12: 21:33 — один 57014 → 503 на my-data и attention/queue,
+    // соседние запросы при этом отвечали 200 за 40-140 мс). Теперь первая
+    // ошибка — откат на старый путь; breaker открывается после трёх подряд.
     const { client, from } = buildClient({
       rpc: async () => ({
         data: null,
         error: { code: '57014', message: 'canceling statement due to statement timeout' },
         status: 500,
       }),
+      legacy: {
+        'workers:workspace_id': { data: [{ workspace_id: 'ws-1' }], error: null },
+      },
     });
     mockCreateServerClient.mockReturnValue(client);
 
     const response = await boardCountsPost(request({ init_data: 'x' }));
-    const payload = (await response.json()) as {
+
+    expect(response.status).toBe(200);
+    // Старый путь выполнен — владелец видит обычный ответ, а не 503.
+    expect(from).toHaveBeenCalled();
+  });
+
+  it('три 57014 подряд → breaker открыт: 503 без данных', async () => {
+    const { client, from } = buildClient({
+      rpc: async () => ({
+        data: null,
+        error: { code: '57014', message: 'canceling statement due to statement timeout' },
+        status: 500,
+      }),
+      legacy: {
+        'workers:workspace_id': { data: [{ workspace_id: 'ws-1' }], error: null },
+      },
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    await boardCountsPost(request({ init_data: 'x' }));
+    await boardCountsPost(request({ init_data: 'x' }));
+    from.mockClear();
+
+    const third = await boardCountsPost(request({ init_data: 'x' }));
+    const payload = (await third.json()) as {
       success: boolean;
       error?: string;
       degraded?: boolean;
       data?: unknown;
     };
 
-    expect(response.status).toBe(503);
+    expect(third.status).toBe(503);
     expect(payload.success).toBe(false);
     expect(payload.error).toBe('board_unavailable');
     expect(payload.degraded).toBe(true);
+    // Пустых счётчиков в теле нет — клиент не примет их за «счётчиков нет».
     expect(payload.data).toBeUndefined();
     expect(from).not.toHaveBeenCalled();
   });
 
-  it('my-data: 57014 → 503 board_unavailable, пустой доски в теле нет', async () => {
+  it('my-data: 57014 → откат на старый путь, а не мгновенный 503', async () => {
     const { client, from } = buildClient({
       rpc: async () => ({
         data: null,
@@ -461,24 +494,14 @@ describe('RPC-бандл (шаг 2): флаг, fallback, degraded', () => {
     mockCreateServerClient.mockReturnValue(client);
 
     const response = await myDataPost(request({ init_data: 'x', partial: true }));
-    const payload = (await response.json()) as {
-      success: boolean;
-      error?: string;
-      degraded?: boolean;
-      data?: { tasks?: unknown[] };
-    };
 
-    expect(response.status).toBe(503);
-    expect(payload.success).toBe(false);
-    expect(payload.error).toBe('board_unavailable');
-    expect(payload.degraded).toBe(true);
-    // Главное: ответ НЕ содержит «пустую доску» под видом успеха.
-    expect(payload.data).toBeUndefined();
-    expect(from).not.toHaveBeenCalled();
+    expect(response.status).toBe(200);
+    // Старый путь выполнен: таймаут одного запроса не превращает доску в 503.
+    expect(from).toHaveBeenCalled();
   });
 
-  it('attention/queue: 57014 → 503, пустой очереди в теле нет', async () => {
-    const { client } = buildClient({
+  it('attention/queue: 57014 → откат на старый путь, а не мгновенный 503', async () => {
+    const { client, from } = buildClient({
       rpc: async () => ({
         data: null,
         error: { code: '57014', message: 'canceling statement due to statement timeout' },
@@ -490,17 +513,10 @@ describe('RPC-бандл (шаг 2): флаг, fallback, degraded', () => {
     const response = await attentionQueuePost(
       request({ init_data: 'x', scope: 'all', filter: 'all', limit: 20 }),
     );
-    const payload = (await response.json()) as {
-      success: boolean;
-      error?: string;
-      degraded?: boolean;
-      data?: unknown;
-    };
 
-    expect(response.status).toBe(503);
-    expect(payload.success).toBe(false);
-    expect(payload.degraded).toBe(true);
-    expect(payload.data).toBeUndefined();
+    expect(response.status).toBe(200);
+    // Старый путь выполнен — очередь не превращается в 503 из-за одного таймаута.
+    expect(from).toHaveBeenCalled();
   });
 
   it('my-data: метрики не пришли (57014) → 200 с меткой degraded и metrics=null', async () => {

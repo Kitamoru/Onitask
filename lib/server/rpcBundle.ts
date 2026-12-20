@@ -13,9 +13,18 @@
  *   A — PGRST202 (функции нет — миграция не применена), 401/403 (не прошёл
  *       GRANT EXECUTE … TO service_role), 404 и прочие 4xx. Реакция: ОДИН
  *       fallback на старый путь; после 3 неудач подряд — degraded.
- *   B — 5xx, таймаут функции (SQLSTATE 57014), сетевой сбой. Реакция: сразу
- *       degraded, старый (тяжёлый) путь не выполняется — БД деградировала,
- *       старый путь упал бы тоже и удвоил нагрузку.
+ *   B — 5xx, таймаут функции (SQLSTATE 57014), сетевой сбой. Реакция:
+ *       ОДИН fallback на старый путь; после 3 неудач подряд — degraded.
+ *
+ *       ИЗМЕНЕНО 20.12.2026 (см. docs/audit/rpc-breaker-blackout-2026-12-20.md).
+ *       Раньше первая же ошибка класса B открывала окно degraded на 60 с,
+ *       и все чтения доски отдавали 503 целую минуту. ФАКТ из логов: один
+ *       57014 → 503 на my-data и attention/queue на 60 с, при том что БД
+ *       была жива (соседние запросы — 200 за 40-140 мс). Таймаут одного
+ *       запроса — не «деградация БД»: старый путь без statement_timeout
+ *       пакета при живой БД отвечает. Настоящая недоступность БД этим же
+ *       правилом отсекается — старый путь тоже упадёт, и третья ошибка
+ *       подряд откроет breaker.
  */
 
 /** Имена четырёх RPC-функций миграции 174. */
@@ -140,11 +149,28 @@ function handleFailure(
   console.error(`rpc_bundle_failures{fn=${fn},code=${code}}`);
 
   if (klass === 'B') {
-    breaker.degradedUntil = now + FAILURE_WINDOW_MS;
-    console.error(`rpc_bundle_degraded{fn=${fn}} class=B`);
-    recordRpcCall(fn, 'degraded', code);
+    // Таймаут/отмена ОДНОГО запроса — не «деградация БД».
+    //
+    // ФАКТ (20.12.2026, логи Production): один 57014 от RPC-бандла
+    // открывал окно degraded на 60 с — все чтения доски отдавали 503 целую
+    // минуту, и владелец видел «чёрный экран» и моргание, хотя БД была жива
+    // (соседние запросы отвечали 200 за 40-140 мс). Состояние breaker'а
+    // живёт в памяти процесса, поэтому на разных инстансах Vercel картина
+    // различалась: часть отдавала 200, часть 503 — отсюда «скачет».
+    //
+    // Теперь класс B ведёт себя как класс A: до трёх неудач подряд — один
+    // откат на старый путь, окно degraded на 60 с открывается только после
+    // трёх неудач подряд.
+    if (breaker.failures >= BREAKER_THRESHOLD) {
+      breaker.degradedUntil = now + FAILURE_WINDOW_MS;
+      console.error(`rpc_bundle_degraded{fn=${fn}} class=B breaker_open`);
+      recordRpcCall(fn, 'degraded', 'breaker_open');
+      logRpcMetricsIfDue();
+      return { status: 'degraded', code };
+    }
+    recordRpcCall(fn, 'fallback', code);
     logRpcMetricsIfDue();
-    return { status: 'degraded', code };
+    return { status: 'fallback', code };
   }
 
   if (breaker.failures >= BREAKER_THRESHOLD) {
