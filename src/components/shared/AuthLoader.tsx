@@ -5,6 +5,7 @@ import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
 import { GlobalLoader } from './GlobalLoader';
 import { markPerf, reportPerf } from '@/lib/perf/timings';
+import { markAppReady } from '@/lib/reloadPolicy';
 
 /**
  * AuthLoader — управляет глобальным лоадером на основе состояния авторизации.
@@ -37,6 +38,9 @@ export function AuthLoader({ children }: AuthLoaderProps) {
       const timer = setTimeout(() => {
         markPerf('ui:ready'); // PERF-06
         setVisible(false);
+        // Интерфейс отрисован: inline-скрипт (сторож) узнаёт об этом по
+        // флагу и поймёт, что документ здоров.
+        markAppReady(typeof window === 'undefined' ? null : window);
         reportPerf(); // PERF-06: разовый отчёт по фазам boot (только при ?perf=1)
       }, LOADER_MIN_DISPLAY_MS);
       return () => clearTimeout(timer);
@@ -55,6 +59,10 @@ export function AuthLoader({ children }: AuthLoaderProps) {
       if (!resolvedRef.current) {
         resolvedRef.current = true;
         setVisible(false);
+        // Готовность НЕ отмечаем: safety-fallback снимает лоадер на всякий
+        // случай, приложение при этом может быть не готово (зависла
+        // авторизация или данные). Иначе сторож inline-скрипта решил бы,
+        // что документ здоров, и не перезагрузил бы его.
       }
     }, 10000);
     return () => clearTimeout(fallback);

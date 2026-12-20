@@ -23,11 +23,17 @@ import {
   RELOAD_BOOT_FLAG,
   RELOAD_COUNT_KEY,
   RELOAD_FOR_BUILD_KEY,
+  RELOAD_GUARD_TTL_MS,
   RELOAD_MAX_ATTEMPTS,
+  RELOAD_READY_FLAG,
+  RELOAD_RESET_AFTER_MS,
   RELOAD_STATE_KEY,
+  RELOAD_WATCHDOG_MS,
   buildFreshUrl,
   decideReload,
   formatFreshCounter,
+  isAppReady,
+  markAppReady,
   mergeCounters,
   parseFreshCounter,
   readStoredCounter,
@@ -207,6 +213,12 @@ interface Sandbox {
   rerunScript(): void;
   fire(type: string, event: unknown): void;
   fireResetTimer(): void;
+  /** Сторож: приложение так и не отметило готовность. */
+  fireWatchdog(): void;
+  /** Отметить, что приложение отрисовалось. */
+  markReady(): void;
+  /** Запросы, которые скрипт ушёл на сервер. */
+  fetches(): { url: string; method: string }[];
   fireBuildCheck(): void;
   href(): string;
   navigations(): number;
@@ -225,7 +237,7 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
   const calls = { replaced: [] as string[], assigned: [] as string[], reloaded: 0 };
   let currentHref = opts.href ?? 'https://onitask.vercel.app/flowboard';
   const listeners: Record<string, ((e: unknown) => void)[]> = {};
-  const timeouts: (() => void)[] = [];
+  const timeouts: { cb: () => void; ms: number }[] = [];
   const intervals: (() => void)[] = [];
 
   const location: Record<string, unknown> = {
@@ -281,16 +293,27 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
   };
 
   let serverBuild = opts.serverBuild ?? null;
-  const fetchMock = async () => ({
-    ok: true,
-    json: async () => ({ build: serverBuild }),
-  });
+  const fetchCalls: { url: string; method: string }[] = [];
+  const fetchMock = async (url: string, opts?: { method?: string }) => {
+    fetchCalls.push({ url: String(url), method: opts?.method ?? 'GET' });
+    return {
+      ok: true,
+      json: async () => ({ build: serverBuild }),
+    };
+  };
 
   function runScript(): void {
     const script = buildReloadBootstrapScript(opts.buildSha ?? EMBEDDED);
     // eslint-disable-next-line no-new-func
     const fn = new Function('window', 'document', 'fetch', 'setInterval', 'setTimeout', 'URL', script);
-    fn(win, doc, fetchMock, (cb: () => void) => intervals.push(cb), (cb: () => void) => timeouts.push(cb), URL);
+    fn(
+      win,
+      doc,
+      fetchMock,
+      (cb: () => void) => intervals.push(cb),
+      (cb: () => void, ms?: number) => timeouts.push({ cb, ms: typeof ms === 'number' ? ms : 0 }),
+      URL,
+    );
   }
 
   function loadDocument(): void {
@@ -314,8 +337,15 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
     rerunScript: runScript,
     fire,
     fireResetTimer: () => {
-      for (const cb of timeouts) cb();
+      for (const t of timeouts) if (t.ms === RELOAD_RESET_AFTER_MS) t.cb();
     },
+    fireWatchdog: () => {
+      for (const t of timeouts) if (t.ms === RELOAD_WATCHDOG_MS) t.cb();
+    },
+    markReady: () => {
+      win[RELOAD_READY_FLAG] = true;
+    },
+    fetches: () => fetchCalls,
     fireBuildCheck: () => {
       for (const cb of intervals) cb();
     },
@@ -512,12 +542,13 @@ describe('inline-скрипт восстановления (реально ис�
     expect(sandbox.store.get(RELOAD_COUNT_KEY)).toBe('1');
   });
 
-  it('после тихой жизни бюджет восстанавливается (следующий деплой сможет перезагрузиться)', () => {
+  it('после тихой жизни ЗДОРОВОГО документа бюджет восстанавливается (следующий деплой сможет перезагрузиться)', () => {
     const sandbox = createSandbox({
       serverBuild: EMBEDDED,
       storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) },
     });
     sandbox.loadDocument();
+    sandbox.markReady();
 
     sandbox.fireResetTimer();
 
@@ -942,5 +973,153 @@ describe('доработки по ревью v2 (D-1, D-5, D-7, D-8)', () => {
       RELOAD_STATE_KEY
     ] as { attempts: number };
     expect(state.attempts).toBe(3);
+  });
+});
+
+
+/**
+ * Сторож: документ, в котором приложение так и не отрисовалось.
+ *
+ * Чёрный экран — это не «ошибка чанка», а документ, который не нарисовал
+ * интерфейс: протухший чанк, упавшее дерево React, зависшая авторизация.
+ * Логика восстановления внутри такого документа может быть как раз в
+ * удалённом чанке — то есть перезагрузиться было нечем. Сторож в inline-
+ * скрипте (он переживает деплой) — единственный, кто может заметить
+ * отсутствие отрисовки и перезагрузить документ.
+ */
+describe('сторож: документ не отрисовался', () => {
+  it('неготовый документ перезагружается (обход кэша, счётчик попытки в адресе)', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    sandbox.fireWatchdog();
+
+    expect(sandbox.calls.replaced.length).toBe(1);
+    expect(new URL(sandbox.calls.replaced[0]).searchParams.get(FRESH_PARAM)).toContain('.');
+  });
+
+  it('готовый документ сторожа не трогает', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+    sandbox.markReady();
+
+    sandbox.fireWatchdog();
+
+    expect(sandbox.navigations()).toBe(0);
+  });
+
+  it('бюджет попыток ограничивает и сторожа (иначе — бесконечная петля)', () => {
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
+      storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) },
+    });
+    sandbox.loadDocument();
+
+    sandbox.fireWatchdog();
+
+    expect(sandbox.navigations()).toBe(0);
+  });
+
+  it('НЕготовый документ не восстанавливает бюджет (иначе сторож зациклится)', () => {
+    // Каждый новый документ «тихо ждёт» 15 с и обнулял бы счётчик — сторож
+    // перезагружал бы страницу бесконечно. Бюджет восстанавливается только
+    // в документе, который отметил готовность.
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
+      storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) },
+    });
+    sandbox.loadDocument();
+
+    sandbox.fireResetTimer();
+
+    expect(sandbox.store.get(RELOAD_COUNT_KEY)).toBe(String(RELOAD_MAX_ATTEMPTS));
+  });
+});
+
+/**
+ * Гард по сборке: срок жизни и снятие.
+ *
+ * Гард отвечает на вопрос «повторная перезагрузка под ту же серверную сборку
+ * имеет смысл?». Раньше он жил бесконечно: после успешного восстановления
+ * (клиент на серверной сборке) гард оставался в хранилище и блокировал
+ * восстановление при СЛЕДУЮЩЕМ инциденте — клиент снова отстал, а гард всё
+ * ещё говорил «уже пробовали». Документ оставался чёрным навсегда.
+ */
+describe('гард по сборке: срок жизни и снятие', () => {
+  it('гард снимается, когда клиент на серверной сборке (восстановление состоялось)', async () => {
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
+      storage: { [RELOAD_FOR_BUILD_KEY]: 'bbb222' },
+    });
+    sandbox.loadDocument();
+    await new Promise((res) => setTimeout(res, 0));
+
+    expect(sandbox.store.get(RELOAD_FOR_BUILD_KEY)).toBe('');
+  });
+
+  it('живой гард (попытка была недавно) запрещает повтор под ту же сборку', async () => {
+    const sandbox = createSandbox({
+      serverBuild: 'bbb222',
+      storage: {
+        [RELOAD_FOR_BUILD_KEY]: 'bbb222',
+        [RELOAD_AT_KEY]: String(Date.now()),
+      },
+    });
+    sandbox.loadDocument();
+    await new Promise((res) => setTimeout(res, 0));
+
+    expect(sandbox.navigations()).toBe(0);
+  });
+
+  it('истёкший гард (попытка была давно) больше не блокирует восстановление', async () => {
+    const sandbox = createSandbox({
+      serverBuild: 'bbb222',
+      storage: {
+        [RELOAD_FOR_BUILD_KEY]: 'bbb222',
+        [RELOAD_AT_KEY]: String(Date.now() - RELOAD_GUARD_TTL_MS - 1000),
+      },
+    });
+    sandbox.loadDocument();
+    await new Promise((res) => setTimeout(res, 0));
+
+    expect(sandbox.navigations()).toBe(1);
+    expect(new URL(sandbox.href()).searchParams.get(BUILD_PARAM)).toBe('bbb222');
+  });
+});
+
+/**
+ * Отчёт клиента на сервер.
+ *
+ * Внутри Telegram WebView нет консоли, а логи Vercel видят только серверные
+ * запросы — без отчёта мы не знаем, какая сборка у клиента, отрисовалось ли
+ * приложение и что сломалось. Отчёт присылает inline-скрипт: он работает
+ * даже тогда, когда приложение не запустилось.
+ */
+describe('отчёт клиента на сервер', () => {
+  it('при загрузке документа скрипт шлёт отчёт', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    const reports = sandbox.fetches().filter((f) => f.url === '/api/debug/boot');
+    expect(reports.length).toBe(1);
+    expect(reports[0].method).toBe('POST');
+  });
+
+  it('об ошибке загрузки чанка скрипт тоже сообщает', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+    const before = sandbox.fetches().filter((f) => f.url === '/api/debug/boot').length;
+
+    sandbox.fire('error', chunkScriptError());
+
+    const after = sandbox.fetches().filter((f) => f.url === '/api/debug/boot').length;
+    expect(after).toBe(before + 1);
+  });
+
+  it('отметка готовности: клиентский код помечает окно — inline-скрипт это видит', () => {
+    const win: Record<string, unknown> = {};
+    expect(isAppReady(win)).toBe(false);
+    markAppReady(win);
+    expect(isAppReady(win)).toBe(true);
   });
 });

@@ -3,6 +3,7 @@
 import React, { useEffect } from 'react';
 import { isChunkLoadError } from '@/lib/reloadPolicy';
 import { hardReload, requestReload } from '@/lib/hardReload';
+import { BUILD_SHA } from '@/lib/buildInfo';
 
 /** Устаревшие чанки после деплоя: у открытой мини-аппы старый HTML, а файлов уже нет. */
 export { isChunkLoadError };
@@ -58,6 +59,7 @@ export function ErrorScreen({ error, reset }: { error: Error & { digest?: string
       }}
     >
       <p style={{ color: '#EF4444', margin: 0 }}>Что-то пошло не так</p>
+      <p style={{ fontSize: 11, opacity: 0.6, margin: 0 }}>Сборка: {BUILD_SHA.slice(0, 7)}</p>
       <pre
         style={{
           maxWidth: '100%',

@@ -15,6 +15,7 @@ import {
   getReloadWindowState,
   mergeCounters,
   parseFreshCounter,
+  RELOAD_GUARD_TTL_MS,
   readStoredBuild,
   readStoredCounter,
   writeStoredBuild,
@@ -107,6 +108,7 @@ function planReload(): ReloadPlan {
   const stored = readStoredCounter(storage);
   const fresh = parseFreshCounter(paramValue(FRESH_PARAM));
   const state = getReloadWindowState(typeof window === 'undefined' ? null : window);
+  const serverBuild = state.serverBuild;
   const counter = mergeCounters(
     mergeCounters(stored, {
       attempts: fresh?.attempts ?? 0,
@@ -120,12 +122,24 @@ function planReload(): ReloadPlan {
   // адресной строки, а хранилище может быть недоступно — без этого бюджет
   // инцидента обнулился бы (D-8 ревью v2).
   state.attempts = counter.attempts;
+  let guard = readStoredBuild(storage) ?? paramValue(BUILD_PARAM);
+  // Срок жизни гарда: сразу после попытки повтор под ту же серверную сборку
+  // бесполезен (его отдаёт тот же кэш), но через RELOAD_GUARD_TTL_MS он
+  // истекает — иначе восстановление блокировалось бы навсегда и документ
+  // остался бы чёрным (те же правила, что в inline-скрипте).
+  if (guard && stored.lastAt > 0 && Date.now() - stored.lastAt >= RELOAD_GUARD_TTL_MS) {
+    guard = null;
+  }
+  // Снятие гарда (клиент на серверной сборке — восстановление состоялось)
+  // делает inline-скрипт: он есть в каждом документе. React-путь дублировать
+  // не должен — иначе решения двух путей разойдутся по таймингу (гард снят
+  // синхронно здесь, но асинхронно там).
   return {
     storage,
     counter,
-    guard: readStoredBuild(storage) ?? paramValue(BUILD_PARAM),
+    guard,
     initiated: state.initiated,
-    serverBuild: state.serverBuild,
+    serverBuild,
   };
 }
 

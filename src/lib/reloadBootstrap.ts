@@ -41,9 +41,12 @@ import {
   RELOAD_BOOT_FLAG,
   RELOAD_COUNT_KEY,
   RELOAD_FOR_BUILD_KEY,
+  RELOAD_GUARD_TTL_MS,
   RELOAD_MAX_ATTEMPTS,
+  RELOAD_READY_FLAG,
   RELOAD_RESET_AFTER_MS,
   RELOAD_STATE_KEY,
+  RELOAD_WATCHDOG_MS,
 } from './reloadPolicy';
 
 /** Интервал опроса серверной сборки, мс. */
@@ -74,6 +77,9 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   var RESET_AFTER = ${RELOAD_RESET_AFTER_MS};
   var BUILD = ${JSON.stringify(buildSha)};
   var CHUNK_RE = new RegExp(${JSON.stringify(CHUNK_ERROR_PATTERN)}, "i");
+  var READY_FLAG = ${JSON.stringify(RELOAD_READY_FLAG)};
+  var WATCHDOG = ${RELOAD_WATCHDOG_MS};
+  var GUARD_TTL = ${RELOAD_GUARD_TTL_MS};
 
   function store() {
     try { return window.sessionStorage; } catch (e) { return null; }
@@ -138,8 +144,67 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     };
   }
   // Гард: сборка, ради которой уже перезагружались.
+  //
+  // Срок жизни: сразу после попытки повтор запрещён (его отдаёт тот же
+  // кэш), но через GUARD_TTL он истекает — иначе гард заблокировал бы
+  // восстановление навсегда, и документ остался бы чёрным.
   function guard() {
-    return readStr(KEY_BUILD) || param(BUILD_PARAM);
+    var g = readStr(KEY_BUILD) || param(BUILD_PARAM);
+    if (!g) return null;
+    var at = readNum(KEY_AT);
+    if (at > 0 && Date.now() - at >= GUARD_TTL) return null;
+    return g;
+  }
+  // Отметил ли документ готовность приложения (поставил клиентский код).
+  function ready() {
+    try { return Boolean(window[READY_FLAG]); } catch (e) { return false; }
+  }
+  // Снять гард: клиент на серверной сборке — восстановление состоялось.
+  // Иначе гард заблокировал бы восстановление при СЛЕДУЮЩЕМ инциденте
+  // (клиент снова отстал) — документ остался бы чёрным навсегда.
+  function clearGuard() {
+    write(KEY_BUILD, "");
+    try {
+      var u = new URL(href());
+      if (!u.searchParams.has(BUILD_PARAM)) return;
+      u.searchParams.delete(BUILD_PARAM);
+      window.history.replaceState(null, "", u.toString());
+    } catch (e) {}
+  }
+  // Отчёт о состоянии клиента на сервер.
+  //
+  // Внутри Telegram WebView нет консоли, а логи Vercel видят только
+  // серверные запросы — без этого отчёта мы не узнаем, что происходит у
+  // пользователя (какая сборка у клиента, что сломалось, отрисовалось ли
+  // приложение). Отчёт маленький и без персональных данных.
+  function report(reason, extra) {
+    try {
+      var payload = {
+        reason: reason,
+        build: BUILD,
+        server: state().serverBuild,
+        ready: ready(),
+        at: Date.now()
+      };
+      if (extra) {
+        for (var key in extra) {
+          if (Object.prototype.hasOwnProperty.call(extra, key)) payload[key] = extra[key];
+        }
+      }
+      var body = JSON.stringify(payload);
+      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+        try {
+          var blob = new Blob([body], { type: "application/json" });
+          if (navigator.sendBeacon("/api/debug/boot", blob)) return;
+        } catch (e) {}
+      }
+      fetch("/api/debug/boot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: body,
+        keepalive: true
+      }).catch(function () {});
+    } catch (e) {}
   }
   function decide(c, g, server, embedded) {
     // Уже перезагружались в этом документе — второй раз не нужно.
@@ -195,13 +260,19 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     var t = event && event.target;
     if (!t) return;
     var src = t.src || t.href || "";
-    if (src.indexOf("/_next/static/chunks/") !== -1) reload(null);
+    if (src.indexOf("/_next/static/chunks/") !== -1) {
+      report("chunk", { src: src });
+      reload(null);
+    }
   }
   // Ошибка при динамическом импорте (Next.js: TypeError, текст про chunk).
   function onRejection(event) {
     var r = event && event.reason;
     var text = (r && (r.name || "")) + " " + (r && (r.message || ""));
-    if (isChunkText(text)) reload(null);
+    if (isChunkText(text)) {
+      report("rejection", { text: text.slice(0, 200) });
+      reload(null);
+    }
   }
   window.addEventListener("error", onResourceError, true);
   window.addEventListener("unhandledrejection", onRejection);
@@ -214,7 +285,11 @@ export function buildReloadBootstrapScript(buildSha: string): string {
         .then(function (d) {
           if (!d || !d.build) return;
           state().serverBuild = d.build;
-          if (d.build === BUILD) return;
+          if (d.build === BUILD) {
+            // Клиент на серверной сборке — восстановление состоялось.
+            clearGuard();
+            return;
+          }
           reload(d.build);
         })
         .catch(function () {});
@@ -222,6 +297,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   }
   checkBuild();
   setInterval(checkBuild, ${BUILD_CHECK_INTERVAL_MS});
+  report("boot");
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "visible") checkBuild();
   });
@@ -249,10 +325,24 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     } catch (e) {}
   })();
 
+  // Сторож: приложение не отметило готовность — значит документ не
+  // отрисовался (протухший чанк, упавшее дерево, зависшая авторизация).
+  // Такой документ сам себя не починит: логика восстановления может быть как
+  // раз в удалённом чанке. Перезагружаем его один раз, через общий бюджет.
+  setTimeout(function () {
+    if (ready()) return;
+    report("watchdog");
+    reload(null);
+  }, WATCHDOG);
+
   // Инцидент закрыт: документ живёт без перезагрузок — бюджет восстанавливаем,
   // иначе следующий деплой уже не смог бы перезагрузиться сам.
   setTimeout(function () {
     if (state().initiated) return;
+    // Только в здоровом документе: приложение отметило готовность.
+    // Иначе каждый новый документ снова «тихо ждал» бы 15 с и обнулял
+    // счётчик — сторож перезагружал бы страницу бесконечно.
+    if (!ready()) return;
     state().attempts = 0;
     write(KEY_AT, "0");
     write(KEY_N, "0");

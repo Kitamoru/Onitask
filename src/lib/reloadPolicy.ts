@@ -87,6 +87,37 @@ export const RELOAD_STATE_KEY = '__onitask_reload_state';
 export const RELOAD_BOOT_FLAG = '__onitask_reload_bootstrap';
 
 /**
+ * Флаг «приложение отметило готовность к работе».
+ *
+ * Ставит клиентский код (AuthLoader — в момент, когда лоадер снят и интерфейс
+ * уже отрисован). Нужен inline-скрипту: он живёт в HTML и не знает, отрисова-
+ * лось ли приложение. По этому флагу сторож понимает, что документ здоров, и
+ * восстанавливает бюджет перезагрузок; если флага нет — значит документ не
+ * отрисовался (протухший чанк, упавшее дерево, зависшая авторизация).
+ */
+export const RELOAD_READY_FLAG = '__onitask_app_ready';
+
+/**
+ * Через сколько мс документ, в котором приложение так и не отметило
+ * готовность, считается не отрисовавшимся.
+ *
+ * 20 с — с запасом: AuthLoader снимает лоадер максимум через 10 с (safety
+ * fallback), плюс время на медленную сеть. Такой документ сам себя не
+ * починит — его надо перезагрузить.
+ */
+export const RELOAD_WATCHDOG_MS = 20_000;
+
+/**
+ * Сколько живёт гард по сборке.
+ *
+ * Гард отвечает на вопрос «повторная перезагрузка под ту же серверную сборку
+ * имеет смысл?». Сразу после попытки — нет (её отдаёт тот же кэш), но через
+ * минуту кэш WebView мог обновиться, и повтор уже полезен. Без срока жизни
+ * гард блокировал бы восстановление навсегда: документ остался бы чёрным.
+ */
+export const RELOAD_GUARD_TTL_MS = 60_000;
+
+/**
  * Шаблон распознавания ошибки загрузки чанка.
  *
  * Живёт здесь, а не дублируется текстом: inline-скрипт подставляет его в
@@ -352,4 +383,27 @@ export function isChunkLoadError(error: { name?: string; message?: string } | nu
   if (!error) return false;
   const text = `${error.name ?? ''} ${error.message ?? ''}`;
   return new RegExp(CHUNK_ERROR_PATTERN, 'i').test(text);
+}
+
+/**
+ * Пометить окно как «приложение готово к работе».
+ *
+ * Ставится клиентским кодом, когда интерфейс отрисован. Inline-скрипт читает
+ * этот флаг, чтобы отличить здоровый документ от неотрисованного.
+ */
+export function markAppReady(win: unknown): void {
+  const w = win as Record<string, unknown> | null | undefined;
+  if (!w) return;
+  try {
+    w[RELOAD_READY_FLAG] = true;
+  } catch {
+    /* окно заморожено — отметить нечем */
+  }
+}
+
+/** Отметил ли документ готовность приложения. */
+export function isAppReady(win: unknown): boolean {
+  const w = win as Record<string, unknown> | null | undefined;
+  if (!w) return false;
+  return Boolean(w[RELOAD_READY_FLAG]);
 }
