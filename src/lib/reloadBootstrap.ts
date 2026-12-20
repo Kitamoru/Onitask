@@ -151,7 +151,11 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   function guard() {
     var g = readStr(KEY_BUILD) || param(BUILD_PARAM);
     if (!g) return null;
-    var at = readNum(KEY_AT);
+    // Возраст гарда — по времени последней попытки из ВСЕХ носителей (URL
+    // «_r», хранилище, состояние окна), а не только из хранилища: если
+    // sessionStorage недоступен (приватный режим, ограничения WebView), гард
+    // иначе не истекал бы НИКОГДА и блокировал бы восстановление навсегда.
+    var at = counter().lastAt;
     if (at > 0 && Date.now() - at >= GUARD_TTL) return null;
     return g;
   }

@@ -1071,6 +1071,21 @@ describe('гард по сборке: срок жизни и снятие', () =
     expect(sandbox.navigations()).toBe(0);
   });
 
+  it('гард истекает и без хранилища (иначе он блокировал бы восстановление навсегда)', () => {
+    // sessionStorage недоступен — время последней попытки приезжает только в
+    // URL («_r»). Гард обязан истечь по нему, а не жить вечно.
+    const sandbox = createSandbox({
+      serverBuild: 'bbb222',
+      storageBroken: true,
+      href: 'https://onitask.vercel.app/flowboard?_r=' + (Date.now() - RELOAD_GUARD_TTL_MS - 1000) + '.1&_rb=bbb222',
+    });
+    sandbox.loadDocument();
+
+    sandbox.fire('error', chunkScriptError());
+
+    expect(sandbox.navigations()).toBe(1);
+  });
+
   it('истёкший гард (попытка была давно) больше не блокирует восстановление', async () => {
     const sandbox = createSandbox({
       serverBuild: 'bbb222',

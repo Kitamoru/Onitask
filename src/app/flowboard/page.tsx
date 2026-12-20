@@ -8,6 +8,8 @@ import { TaskSearch } from '@/components/search';
 import { StreamView } from '@/components/stream';
 import { useSearchActive } from '@/components/shared/SearchActiveContext';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
+import { reportScreenState } from '@/lib/screenReport';
+import { BUILD_SHA } from '@/lib/buildInfo';
 import type {
   SprintInfo,
   TaskStatusData,
@@ -693,6 +695,36 @@ function FlowBoardPageContent() {
   // Лоадер — только когда показывать нечего: при переходе между досками
   // данные уже в сторе, и доска рисуется сразу, без вспышки лоадера.
   const hasBoardData = state.tasks.items.length > 0 || !!state.metrics.data;
+
+  // ДИАГНОСТИКА ЧЁРНОГО ЭКРАНА. Этот блок — полноэкранный #0A0A0A с лоадером:
+  // когда доска не нарисовалась, пользователь видит чёрный экран, и по
+  // симптому его не отличить от «протухшего бандла». Сообщаем на сервер, что
+  // именно застряло (авторизация / первая загрузка / пустой ответ / ошибка) —
+  // иначе причину приходится угадывать.
+  React.useEffect(() => {
+    if (hasBoardData) return;
+    if (firstLoadDone && dataStatus !== 'error') return;
+    reportScreenState({
+      reason: 'board-stuck',
+      build: BUILD_SHA,
+      authLoading,
+      authError: authError ?? null,
+      firstLoadDone,
+      dataStatus,
+      dataError: dataError ?? null,
+      tasks: state.tasks.items.length,
+      metrics: !!state.metrics.data,
+    });
+  }, [
+    hasBoardData,
+    authLoading,
+    authError,
+    firstLoadDone,
+    dataStatus,
+    dataError,
+    state.tasks.items.length,
+    state.metrics.data,
+  ]);
   if (!hasBoardData && (authLoading || (!firstLoadDone && !dataError))) {
     return (
       <div
