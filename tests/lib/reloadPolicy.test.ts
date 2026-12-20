@@ -233,6 +233,8 @@ interface Sandbox {
   listenerCount(type: string): number;
   setHref(value: string): void;
   setServerBuild(value: string | null): void;
+  /** Состояние видимости документа (для отчёта об уходе). */
+  setVisibility(value: string): void;
 }
 
 /**
@@ -297,7 +299,12 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
 
   const doc = {
     visibilityState: 'visible',
-    addEventListener: () => {},
+    // Слушатели документа пишутся в общий список: песочница должна уметь
+    // отыграть уход вкладки (visibilitychange -> hidden), иначе отчёт об
+    // уходе нечем проверить.
+    addEventListener: (type: string, fn: (e: unknown) => void) => {
+      (listeners[type] ??= []).push(fn);
+    },
   };
 
   let serverBuild = opts.serverBuild ?? null;
@@ -372,6 +379,9 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
     },
     setServerBuild: (value: string | null) => {
       serverBuild = value;
+    },
+    setVisibility: (value: string) => {
+      doc.visibilityState = value;
     },
   };
 }
@@ -1254,6 +1264,50 @@ describe('decideAppReady: когда документ считается гот�
         fallbackFired: false,
       }),
     ).toEqual({ hideLoader: false, markReady: false });
+  });
+});
+
+/**
+ * Отчёт об уходе со страницы.
+ *
+ * Платформа (Telegram/ОС) может закрыть или перезагрузить WebView сама —
+ * наш код об этом не знает, и по логам это выглядит как «документ пришёл
+ * дважды, а мы ничего не перезагружали». Отчёт unload отделяет наши
+ * перезагрузки (у них уже есть отчёт reload с причиной) от чужих.
+ */
+describe('отчёт об уходе со страницы', () => {
+  it('уход (pagehide) без нашей перезагрузки — отчёт unload с причиной', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    sandbox.fire('pagehide', {});
+
+    const unload = sandbox.reports().find((r) => r.reason === 'unload');
+    expect(unload).toBeTruthy();
+    expect(unload?.cause).toBe('pagehide');
+  });
+
+  it('скрытие вкладки (visibilitychange -> hidden) — отчёт unload', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    sandbox.setVisibility('hidden');
+    sandbox.fire('visibilitychange', {});
+
+    const unload = sandbox.reports().find((r) => r.reason === 'unload');
+    expect(unload).toBeTruthy();
+    expect(unload?.cause).toBe('hidden');
+    expect(unload?.visibility).toBe('hidden');
+  });
+
+  it('наша собственная перезагрузка не выглядит как «уход платформы»', async () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222' });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+
+    sandbox.fire('pagehide', {});
+
+    expect(sandbox.reports().find((r) => r.reason === 'unload')).toBeUndefined();
   });
 });
 

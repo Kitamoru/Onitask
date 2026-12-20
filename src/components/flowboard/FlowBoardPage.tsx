@@ -887,17 +887,36 @@ function FlowBoardPageContent() {
   }
 
   if (!hasBoardData && (authLoading || (!firstLoadDone && !dataError))) {
-    // Экран загрузки: раньше это был молчаливый чёрный фон с крошечным
-    // спиннером — в Telegram WebView его не видно, и пользователь видел просто
-    // «бан». Теперь рядом с лоадером есть подпись: видно, что приложение
-    // грузится, а не сломано.
+    // Экран загрузки. Это НЕ «чёрный экран» и не поломка: приложение ещё
+    // грузит доску, и в этот момент пользователь обязан видеть, что оно
+    // живо. Поэтому вместо молчаливого тёмного фона — крупный лоадер,
+    // название и подпись. Фон остаётся тёмным (тема приложения), но
+    // экран перестаёт выглядеть как пустота.
     return (
       <div
         className="flex flex-col items-center justify-center h-full min-h-dvh gap-3"
-        style={{ backgroundColor: '#0A0A0A' }}
+        style={{ backgroundColor: 'var(--color-bg-primary-dark, #0A0A0A)' }}
       >
-        <OrbitLoader />
-        <p style={{ color: '#8A8A8A', fontSize: 12, fontFamily: 'system-ui', margin: 0 }}>
+        <OrbitLoader size={56} label="Загрузка доски" />
+        <p
+          style={{
+            color: 'var(--color-text-primary, #FAFAFA)',
+            fontSize: 15,
+            fontWeight: 600,
+            fontFamily: 'system-ui',
+            margin: 0,
+          }}
+        >
+          Онитаск
+        </p>
+        <p
+          style={{
+            color: 'var(--color-text-muted, #8B8B8B)',
+            fontSize: 13,
+            fontFamily: 'system-ui',
+            margin: 0,
+          }}
+        >
           Загрузка доски…
         </p>
       </div>

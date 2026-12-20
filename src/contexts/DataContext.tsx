@@ -353,7 +353,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   // Троттл записи снимка: сериализация карточек и запись в хранилище -
   // синхронная работа на главном потоке (десятки мс на 200+ карточках).
   // Фоновые обновления доски идут каждые 30 с, писать снимок чаще незачем:
-  // снимок нужен только на следующее открытие, а TTL - 60 с.
+  // снимок нужен только на следующее открытие, а TTL - 10 мин.
   const lastSnapshotWriteRef = useRef<{ workspaceId: string; at: number } | null>(null);
   const SNAPSHOT_WRITE_THROTTLE_MS = 30_000;
   // С какой минуты мы ждём initData (null = не ждём). Заполняется, когда

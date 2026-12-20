@@ -41,6 +41,14 @@ function failingStorage(): SnapshotStorage {
 const WORKSPACE = 'ws-1';
 
 describe('снимок доски (В3)', () => {
+  it('срок жизни снимка — 10 минут (короткий TTL протухал между открытиями)', () => {
+    // Сторож КОНСТАНТЫ, а не поведения: остальные кейсы используют саму
+    // константу и потому проходят при любом её значении. Здесь зафиксировано
+    // решение волны упрощения (60 с -> 10 мин), чтобы его не откатили
+    // случайно.
+    expect(BOARD_SNAPSHOT_TTL_MS).toBe(600_000);
+  });
+
   it('разбирает валидный снимок', () => {
     const json = serializeBoardSnapshot(WORKSPACE, { tasks: [{ id: 'a' }], metrics: { x: 1 } }, 1000);
     expect(json).not.toBeNull();

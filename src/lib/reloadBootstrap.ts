@@ -319,7 +319,25 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   checkBuild();
   setInterval(checkBuild, ${BUILD_CHECK_INTERVAL_MS});
   report("boot");
+
+  // ТЕЛЕМЕТРИЯ УХОДА. Платформа (Telegram/ОС) может закрыть или перезагрузить
+  // WebView сама — наш код об этом не знает, и в логах это выглядит как
+  // «документ пришёл дважды, а мы ничего не перезагружали». Отчёт об уходе
+  // отделяет наши перезагрузки (у них уже есть отчёт reload с причиной) от
+  // чужих, инициированных платформой.
+  var unloadReported = false;
+  function reportUnload(cause) {
+    if (unloadReported) return;
+    // Наша собственная перезагрузка: её причина уже отправлена (reload).
+    if (state().initiated) return;
+    unloadReported = true;
+    var vis = "unknown";
+    try { vis = document.visibilityState || "unknown"; } catch (e) {}
+    report("unload", { cause: cause, visibility: vis });
+  }
+  window.addEventListener("pagehide", function () { reportUnload("pagehide"); });
   document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState === "hidden") reportUnload("hidden");
     if (document.visibilityState === "visible") checkBuild();
   });
 
