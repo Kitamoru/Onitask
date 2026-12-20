@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import type { InitResponse } from '../../types/api';
 import { markPerf } from '@/lib/perf/timings';
 import { shouldUseCachedInit, waitForTelegramWebApp } from '@/lib/telegramSdk';
+import { resolveInitData } from '@/lib/telegramInitData';
 
 // ── Telegram Web App extended types ────────────────────────────────────────
 
@@ -127,7 +128,11 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
   const tg = await waitForTelegramWebApp();
   if (!tg) return { ok: false, error: 'sdk_unavailable' };
 
-  const initData = tg.initData;
+  // В4: после перезагрузки документа SDK не даёт initData (фрагмент
+  // #tgWebAppData был убран SPA-переходом). Восстанавливаем сохранённое
+  // значение - без него приложение уходило в «not_in_twa» и доска не
+  // грузилась вообще.
+  const initData = resolveInitData(tg.initData);
   if (!initData) return { ok: false, error: NOT_IN_TWA };
 
   markPerf('init:data-ready');
@@ -371,7 +376,9 @@ export function useTelegramAuth(): UseTelegramAuthReturn {
     }
 
     // 4. Initialize state from current values (only if actually changed)
-    const currentInitData = tg.initData || '';
+    // В4: initData восстанавливается из sessionStorage, если SDK его не дал
+    // (перезагрузка документа после SPA-перехода).
+    const currentInitData = resolveInitData(tg.initData);
     const currentInitDataUnsafe = tg.initDataUnsafe || EMPTY_UNSAFE;
 
     if (currentInitData !== prevInitDataRef.current) {

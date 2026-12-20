@@ -19,6 +19,14 @@
 открытия: `/` → `/api/build` (+198 мс) → `/api/init` (+290 мс) → RSC `/flowboard` (+752 мс) →
 `my-data` (сервер 349 мс) → `board-paint` (+1426 мс) → оверлей снят (+1539 мс). Время уходит на
 клиент (React-рендер доски ~0,7 с) и на лишний RSC-переход с `/` на `/flowboard` (~0,46 с).
+**ПЕРВОПРИЧИНА (найдена 20.12, волна В4).** Telegram отдаёт `initData` в URL-фрагменте
+`#tgWebAppData=...`; SPA-переход `/` → `/flowboard` (`router.replace`) этот фрагмент УБИРАЕТ. После
+любой перезагрузки документа (а деплой = перезагрузка!) SDK поднимается без `initData` ⇒
+`useTelegramAuth` отдаёт `not_in_twa`, доска не грузится вообще (`my-data` не уходит), лоадер
+крутится. ФАКТ в логах: документы 07:52 и 07:24 — 0 `/api/init`, 0 `my-data`, 0 `board-paint`.
+Исправлено: `src/lib/telegramInitData.ts` (`resolveInitData` — initData в `sessionStorage`,
+восстанавливается после перезагрузки; сервер принимает initData до 24 ч).
+
 **ДОП.** Два запроса `attention/queue` — не расхождение ключей: `AttentionQueueSheet`
 (`src/components/attention/AttentionQueueSheet.tsx:89-111`) сам префетчит очередь при
 монтировании под своим ключом. Кандидат на отдельную правку.
