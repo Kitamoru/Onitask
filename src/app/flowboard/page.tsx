@@ -9,6 +9,12 @@ import { StreamView } from '@/components/stream';
 import { useSearchActive } from '@/components/shared/SearchActiveContext';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
 import { reportScreenState } from '@/lib/screenReport';
+
+/**
+ * Через сколько мс «застревание» доски считается настоящим, а не обычной
+ * загрузкой. Ниже этого отчёт не шлём: первый рендер всегда идёт до данных.
+ */
+const STUCK_REPORT_DELAY_MS = 8000;
 import { BUILD_SHA } from '@/lib/buildInfo';
 import type {
   SprintInfo,
@@ -704,17 +710,23 @@ function FlowBoardPageContent() {
   React.useEffect(() => {
     if (hasBoardData) return;
     if (firstLoadDone && dataStatus !== 'error') return;
-    reportScreenState({
-      reason: 'board-stuck',
-      build: BUILD_SHA,
-      authLoading,
-      authError: authError ?? null,
-      firstLoadDone,
-      dataStatus,
-      dataError: dataError ?? null,
-      tasks: state.tasks.items.length,
-      metrics: !!state.metrics.data,
-    });
+    // Отчитываемся только если «застревание» держится дольше задержки: первый
+    // рендер всегда идёт ДО данных (authLoading=true), и отчёт на нём был бы
+    // ложной тревогой — приложение в норме грузит доску за доли секунды.
+    const timer = setTimeout(() => {
+      reportScreenState({
+        reason: 'board-stuck',
+        build: BUILD_SHA,
+        authLoading,
+        authError: authError ?? null,
+        firstLoadDone,
+        dataStatus,
+        dataError: dataError ?? null,
+        tasks: state.tasks.items.length,
+        metrics: !!state.metrics.data,
+      });
+    }, STUCK_REPORT_DELAY_MS);
+    return () => clearTimeout(timer);
   }, [
     hasBoardData,
     authLoading,
@@ -726,12 +738,19 @@ function FlowBoardPageContent() {
     state.metrics.data,
   ]);
   if (!hasBoardData && (authLoading || (!firstLoadDone && !dataError))) {
+    // Экран загрузки: раньше это был молчаливый чёрный фон с крошечным
+    // спиннером — в Telegram WebView его не видно, и пользователь видел просто
+    // «бан». Теперь рядом с лоадером есть подпись: видно, что приложение
+    // грузится, а не сломано.
     return (
       <div
-        className="flex items-center justify-center h-full min-h-dvh"
+        className="flex flex-col items-center justify-center h-full min-h-dvh gap-3"
         style={{ backgroundColor: '#0A0A0A' }}
       >
         <OrbitLoader />
+        <p style={{ color: '#8A8A8A', fontSize: 12, fontFamily: 'system-ui', margin: 0 }}>
+          Загрузка доски…
+        </p>
       </div>
     );
   }
