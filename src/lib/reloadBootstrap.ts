@@ -189,6 +189,28 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   // серверные запросы — без этого отчёта мы не узнаем, что происходит у
   // пользователя (какая сборка у клиента, что сломалось, отрисовалось ли
   // приложение). Отчёт маленький и без персональных данных.
+  // Идентификатор документа: по нему в логах видно, какие отчёты
+  // принадлежат одному документу, а какие - другому. Нужен, потому что за
+  // один запуск приложения грузятся ДВА документа (ФАКТ, логи Production
+  // 20.12: два "boot" и два "board-paint" на одно открытие).
+  var DOC_ID = Math.random().toString(36).slice(2, 10);
+  // Тип навигации текущего документа: navigate (открытие), reload (перезагрузка),
+  // back_forward (история). Плюс число редиректов и видимость в момент
+  // старта: visibilityState = hidden означает невидимый (скрытый) WebView.
+  function navInfo() {
+    var info = { navType: null, path: null, vis: null, redirects: null };
+    try {
+      info.vis = document.visibilityState || null;
+      info.path = (window.location && window.location.pathname) || null;
+      var entries = (typeof performance !== "undefined" && performance.getEntriesByType)
+        ? performance.getEntriesByType("navigation") : null;
+      if (entries && entries.length) {
+        info.navType = entries[0].type || null;
+        info.redirects = (typeof entries[0].redirectCount === "number") ? entries[0].redirectCount : null;
+      }
+    } catch (e) {}
+    return info;
+  }
   function report(reason, extra) {
     try {
       var c = { attempts: 0, lastAt: 0 };
@@ -203,6 +225,14 @@ export function buildReloadBootstrapScript(buildSha: string): string {
         guard: guard(),
         attempt: c.attempts
       };
+      if (reason === "boot") {
+        var ni = navInfo();
+        payload.navType = ni.navType;
+        payload.path = ni.path;
+        payload.vis = ni.vis;
+        payload.redirects = ni.redirects;
+        payload.doc = DOC_ID;
+      }
       if (extra) {
         for (var key in extra) {
           if (Object.prototype.hasOwnProperty.call(extra, key)) payload[key] = extra[key];
@@ -333,7 +363,8 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     unloadReported = true;
     var vis = "unknown";
     try { vis = document.visibilityState || "unknown"; } catch (e) {}
-    report("unload", { cause: cause, visibility: vis });
+    var ni = navInfo();
+    report("unload", { cause: cause, visibility: vis, navType: ni.navType, doc: DOC_ID });
   }
   window.addEventListener("pagehide", function () { reportUnload("pagehide"); });
   document.addEventListener("visibilitychange", function () {

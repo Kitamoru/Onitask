@@ -207,6 +207,9 @@ interface SandboxOptions {
   reloadAllowed?: boolean;
   initiated?: boolean;
   knownServerBuild?: string | null;
+  /** Тип навигации, который отдаёт Navigation Timing в песочнице. */
+  navType?: string;
+  redirectCount?: number;
 }
 
 interface Sandbox {
@@ -317,10 +320,21 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
     };
   };
 
+  // Navigation Timing: песочница отдаёт тип навигации, который задали в опциях.
+  const perfStub = {
+    getEntriesByType: (type: string) =>
+      type === 'navigation'
+        ? [{ type: opts.navType ?? 'navigate', redirectCount: opts.redirectCount ?? 0 }]
+        : [],
+  };
+
   function runScript(): void {
     const script = buildReloadBootstrapScript(opts.buildSha ?? EMBEDDED);
     // eslint-disable-next-line no-new-func
-    const fn = new Function('window', 'document', 'fetch', 'setInterval', 'setTimeout', 'URL', script);
+    const fn = new Function(
+      'window', 'document', 'fetch', 'setInterval', 'setTimeout', 'URL', 'performance',
+      script,
+    );
     fn(
       win,
       doc,
@@ -328,6 +342,7 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
       (cb: () => void) => intervals.push(cb),
       (cb: () => void, ms?: number) => timeouts.push({ cb, ms: typeof ms === 'number' ? ms : 0 }),
       URL,
+      perfStub,
     );
   }
 
@@ -1308,6 +1323,54 @@ describe('отчёт об уходе со страницы', () => {
     sandbox.fire('pagehide', {});
 
     expect(sandbox.reports().find((r) => r.reason === 'unload')).toBeUndefined();
+  });
+});
+
+/**
+ * Телеметрия загрузки документа: тип навигации и id документа.
+ *
+ * За один запуск приложения грузятся ДВА документа (ФАКТ, логи Production
+ * 20.12: два boot и два board-paint на одно открытие). По отчётам нужно
+ * понимать, какой из них видит пользователь, а какой — скрытый WebView.
+ * Различать их позволяют тип навигации (navigate/reload/back_forward),
+ * число редиректов и видимость документа в момент старта.
+ */
+describe('телеметрия загрузки документа', () => {
+  it('отчёт boot содержит тип навигации, путь и видимость', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED, navType: 'reload', redirectCount: 2 });
+    sandbox.loadDocument();
+
+    const boot = sandbox.reports().find((r) => r.reason === 'boot');
+    expect(boot).toBeTruthy();
+    expect(boot?.navType).toBe('reload');
+    expect(boot?.redirects).toBe(2);
+    expect(boot?.vis).toBe('visible');
+    expect(boot?.path).toBeNull();
+  });
+
+  it('у каждого документа свой id — по нему видно, где чей board-paint', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+    const firstDoc = sandbox.reports().find((r) => r.reason === 'boot')?.doc;
+
+    sandbox.loadDocument();
+    const boots = sandbox.reports().filter((r) => r.reason === 'boot');
+    expect(boots.length).toBe(2);
+    expect(typeof firstDoc).toBe('string');
+    expect(firstDoc).toHaveLength(8);
+    // Два документа — два разных id.
+    expect(boots[1].doc).not.toBe(boots[0].doc);
+  });
+
+  it('отчёт unload несёт тип навигации и id документа', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED, navType: 'navigate' });
+    sandbox.loadDocument();
+
+    sandbox.fire('pagehide', {});
+
+    const unload = sandbox.reports().find((r) => r.reason === 'unload');
+    expect(unload?.navType).toBe('navigate');
+    expect(unload?.doc).toBe(sandbox.reports().find((r) => r.reason === 'boot')?.doc);
   });
 });
 
