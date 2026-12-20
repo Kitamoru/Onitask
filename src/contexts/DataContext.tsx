@@ -30,12 +30,16 @@ import {
   type BoardPayload,
 } from '@/lib/boardLoader';
 import { deriveDataStatus, type DataStatus } from '@/lib/dataStatus';
-import { noteBoardLoadAttempt } from '@/lib/bootMetrics';
+import { noteBoardLoadAttempt, noteSnapshotWrite } from '@/lib/bootMetrics';
 import {
   INIT_DATA_WAIT_TIMEOUT_MS,
   initDataWaitExpired,
   shouldStartBoardLoad,
 } from '@/lib/boardLoadPolicy';
+import {
+  readBoardSnapshot,
+  writeBoardSnapshot,
+} from '@/lib/boardSnapshot';
 
 /**
  * Defensive helper: гарантирует наличие full_id/workspace_prefix в TaskEntity.
@@ -141,6 +145,7 @@ type Action =
   | { type: 'SET_WORKERS'; payload: Worker[] }
   | { type: 'SET_ACTIVE_WORKSPACE'; payload: string | null }
   | { type: 'SET_FIRST_LOAD_DONE'; payload: true }
+  | { type: 'APPLY_SNAPSHOT'; payload: { tasks: TaskEntity[]; metrics: FlowMetrics | null } }
   | { type: 'CLEAR_ALL'; payload: null };
 
 const initialState: DataStore = {
@@ -258,6 +263,22 @@ function dataReducer(state: DataStore, action: Action): DataStore {
     // через React Query (queryKey ['board-counts'], см. hooks/useBoardCounts).
     case 'SET_FIRST_LOAD_DONE':
       return { ...state, _firstLoadDone: true };
+    // В3: снимок доски из хранилища. lastUpdated НЕ трогаем (Д-11 плана):
+    // иначе TTL-логика refreshMetrics решит, что данные свежие, и пропустит
+    // обновление из сети на 30 с.
+    case 'APPLY_SNAPSHOT': {
+      return {
+        ...state,
+        tasks: {
+          items: action.payload.tasks.filter((t) => t && t.id).map((t) => ensureFullId(t)),
+          lastUpdated: state.tasks.lastUpdated,
+        },
+        metrics: {
+          data: action.payload.metrics,
+          lastUpdated: state.metrics.lastUpdated,
+        },
+      };
+    }
     case 'CLEAR_ALL':
       return { ...initialState, _firstLoadDone: state._firstLoadDone };
     default:
@@ -278,6 +299,13 @@ interface DataContextValue {
   firstLoadDone: boolean;
   dataError: string | null;
   isSwitchingWorkspace: boolean;
+  /**
+   * В3: снимок доски, который сейчас на экране.
+   *
+   * null — на экране данные из сети. Иначе: savedAt — когда снимок сохранён,
+   * stale — сеть не смогла обновить доску (показываем снимок, помечая его).
+   */
+  snapshot: { savedAt: number; stale: boolean } | null;
   /** Явное состояние загрузки доски, см. lib/dataStatus.ts. */
   dataStatus: DataStatus;
   removeWorkspace: (workspaceId: string) => void;
@@ -308,6 +336,21 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   const [dataError, setDataError] = useState<string | null>(null);
   const [isSwitchingWorkspace, setIsSwitchingWorkspace] = useState(false);
+  // В3: снимок доски на экране (null — на экране данные из сети).
+  const [snapshot, setSnapshot] = useState<{ savedAt: number; stale: boolean } | null>(null);
+  const snapshotRef = useRef<{ savedAt: number; stale: boolean } | null>(null);
+  useEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
+  // Для какой доски в сторе сейчас данные: снимок этой доски повторно
+  // применять нельзя (он заменил бы свежие данные сети старыми карточками).
+  const storeWorkspaceRef = useRef<string | null>(null);
+  // Троттл записи снимка: сериализация карточек и запись в хранилище -
+  // синхронная работа на главном потоке (десятки мс на 200+ карточках).
+  // Фоновые обновления доски идут каждые 30 с, писать снимок чаще незачем:
+  // снимок нужен только на следующее открытие, а TTL - 60 с.
+  const lastSnapshotWriteRef = useRef<{ workspaceId: string; at: number } | null>(null);
+  const SNAPSHOT_WRITE_THROTTLE_MS = 30_000;
   // С какой минуты мы ждём initData (null = не ждём). Заполняется, когда
   // загрузка отложена из-за отсутствия initData.
   const [initDataWaitStartedAt, setInitDataWaitStartedAt] = useState<number | null>(null);
@@ -345,6 +388,28 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
   // Сколько загрузок сейчас в полёте — для dataStatus «refreshing».
   const [pendingLoads, setPendingLoads] = useState(0);
+
+  /**
+   * В3: применить снимок доски, если он есть и не просрочен.
+   *
+   * Снимок рисуется мгновенно, пока идёт сетевая загрузка, и заменяется её
+   * ответом. Он НЕ меняет lastUpdated (Д-11) и не является источником правды.
+   * Возвращает true, если снимок применён.
+   */
+  const applySnapshotIfFresh = useCallback((workspaceId: string): boolean => {
+    // В сторе уже есть данные этой доски (сеть отдала их раньше) - снимок
+    // применять нельзя: он заменил бы свежие карточки старыми.
+    if (storeWorkspaceRef.current === workspaceId) return false;
+    const snap = readBoardSnapshot(workspaceId);
+    if (!snap) return false;
+    const tasks = (snap.tasks as TaskEntity[]).filter((t) => t && t.id);
+    dispatch({
+      type: 'APPLY_SNAPSHOT',
+      payload: { tasks, metrics: (snap.metrics as FlowMetrics | null) ?? null },
+    });
+    setSnapshot({ savedAt: snap.savedAt, stale: false });
+    return true;
+  }, []);
 
   /** Применить ответ my-data к стору (маппинг ответа в сущности + dispatch). */
   const applyBoardPayload = useCallback(
@@ -406,6 +471,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       // агрегаты «Стола» живут в React Query (useBoardCounts).
 
       dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
+
+      // Возвращаем применённые данные: из них пишется снимок доски (В3).
+      return { tasks: tasksForStore, metrics: metrics ?? null };
     },
     [],
   );
@@ -447,8 +515,47 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         // Ответ по уже не активной доске или устаревший вызов к стору не
         // применяется — иначе он подменил бы данные текущей доски.
         if (!canApply()) return;
-        applyBoardPayload(payload, workspaceId, isPartial);
+        const applied = applyBoardPayload(payload, workspaceId, isPartial);
         setDataError(null);
+        // В3: свежие данные пришли — снимок больше не нужен, а новый снимок
+        // сохраняется для следующего открытия (мгновенная картинка).
+        setSnapshot(null);
+        const snapshotWorkspaceId = workspaceId ?? activeWorkspaceIdRef.current;
+        if (snapshotWorkspaceId) {
+          storeWorkspaceRef.current = snapshotWorkspaceId;
+          // В снимок попадают только карточки активной доски: снимок одной
+          // доски не должен показываться под именем другой.
+          const snapshotTasks = (applied.tasks as (TaskEntity & { workspace_id?: string })[])
+            .filter((t) => !t.workspace_id || t.workspace_id === snapshotWorkspaceId)
+            // raw_input доска не рисует (только ИИ-создатель), а текст бывает
+            // длинным - в снимок он не нужен и раздувает его вдвое.
+            .map((t) => {
+              const raw = (t as { raw_input?: unknown }).raw_input;
+              if (typeof raw !== 'string' || raw.length === 0) return t;
+              const { raw_input: _dropped, ...rest } = t as TaskEntity & { raw_input?: string };
+              return rest;
+            });
+          const lastWrite = lastSnapshotWriteRef.current;
+          const now = Date.now();
+          if (
+            !lastWrite ||
+            lastWrite.workspaceId !== snapshotWorkspaceId ||
+            now - lastWrite.at >= SNAPSHOT_WRITE_THROTTLE_MS
+          ) {
+            const written = writeBoardSnapshot(snapshotWorkspaceId, {
+              tasks: snapshotTasks,
+              metrics: applied.metrics,
+            });
+            noteSnapshotWrite(written);
+            if (written) {
+              lastSnapshotWriteRef.current = { workspaceId: snapshotWorkspaceId, at: now };
+            } else {
+              // Не записали - троттл не двигаем, чтобы следующая загрузка
+              // попробовала снова (квота или размер снимка).
+              console.warn('[DataContext] снимок доски не записан (квота или размер)');
+            }
+          }
+        }
       } catch (err) {
         if (err instanceof NoInitDataError) {
           // initData исчез между проверкой и запросом - откладываем загрузку.
@@ -470,6 +577,14 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             ? err.message
             : 'failed_to_load_boards_data';
         console.error('[DataContext] failed to load boards data:', err);
+        // В3: если на экране снимок доски - НЕ заменяем его экраном ошибки:
+        // человек должен видеть доску (пусть и старую) и понимать, что она
+        // не обновилась (П-1 плана).
+        if (snapshotRef.current) {
+          setSnapshot((prev) => (prev ? { ...prev, stale: true } : prev));
+          dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
+          return;
+        }
         // Стор при сбое НЕ трогаем: прежние данные остаются на экране
         // (если стор уже пуст — страница покажет ошибку с повтором).
         setDataError(message);
@@ -529,6 +644,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       // через него, а эффект синхронизации с state отработает только после рендера.
       activeWorkspaceIdRef.current = targetWorkspaceId;
       dispatch({ type: 'SET_ACTIVE_WORKSPACE', payload: targetWorkspaceId });
+      // В3: снимок доски рисуется сразу, сеть обновит его следом.
+      applySnapshotIfFresh(targetWorkspaceId);
+      storeWorkspaceRef.current = targetWorkspaceId;
       void loadBoardsData(targetWorkspaceId, { partial: true });
     } else {
       // Brand-new user without any workspace (is_new_user=true): there is no
@@ -540,7 +658,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     }
     // initData в зависимостях: без него загрузка доски, отказавшаяся из-за
     // отсутствия initData, никогда не повторилась бы (доска пустая).
-  }, [authData?.worker?.id, authData?.launch_context?.workspace_id, workspacesKey, initData, loadBoardsData]);
+  }, [authData?.worker?.id, authData?.launch_context?.workspace_id, workspacesKey, initData, loadBoardsData, applySnapshotIfFresh]);
 
   // Ждём initData: если он не пришёл за 12 с - показываем ошибку с кнопкой
   // «Повторить», а не пустую доску и не вечный лоадер. Таймаут относится
@@ -565,11 +683,28 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     // должно отменять таймаут (загрузка успела или ошибка уже показана).
   }, [initDataWaitStartedAt, initData, state._firstLoadDone, dataError]);
 
+  /**
+   * Дождаться initData (Ш4б).
+   *
+   * Раньше setActiveWorkspace выходил, если initData ещё не пришёл, а
+   * вызывающий код успевал стереть ?workspace_id= из адреса - переход по
+   * deep-link терялся. Теперь ждём initData до таймаута ожидания.
+   */
+  const waitForInitData = useCallback(async (): Promise<string> => {
+    if (initDataRef.current) return initDataRef.current;
+    const deadline = Date.now() + INIT_DATA_WAIT_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (initDataRef.current) return initDataRef.current;
+    }
+    return '';
+  }, []);
+
   const setActiveWorkspace = useCallback(
     async (workspaceId: string) => {
-      const currentInitData = initDataRef.current;
+      const currentInitData = await waitForInitData();
       if (!currentInitData) {
-        console.warn('[DataContext] setActiveWorkspace: initData ещё не пришёл — грузить доску нечем');
+        console.warn('[DataContext] setActiveWorkspace: initData не пришёл — грузить доску нечем');
         return;
       }
 
@@ -587,8 +722,22 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
 
       // Как и до 14.12: кэша ответов нет — стор очищается, показывается
       // оверлей смены доски, данные приходят новым запросом.
-      dispatch({ type: 'SET_METRICS', payload: null });
-      dispatch({ type: 'SET_TASKS', payload: [] });
+      //
+      // В3 (Ш4): если для целевой доски есть снимок - показываем его сразу,
+      // пустого кадра не возникает. Снимок ДРУГОЙ доски под именем новой
+      // показывать нельзя (Д-9), поэтому без снимка стор очищается, как раньше.
+      const switchedToSnapshot = applySnapshotIfFresh(workspaceId);
+      if (!switchedToSnapshot) {
+        // Снимок ПРЕЖНЕЙ доски больше не на экране: состояние снимка сбрасываем
+        // синхронно (ref + state). Иначе бейдж «Обновляется» остался бы над
+        // новой доской, а обработчик сбоя увидел бы чужой снимок и ПОДАВИЛ
+        // экран ошибки (пустая доска без кнопки «Повторить»).
+        snapshotRef.current = null;
+        setSnapshot(null);
+        dispatch({ type: 'SET_METRICS', payload: null });
+        dispatch({ type: 'SET_TASKS', payload: [] });
+      }
+      storeWorkspaceRef.current = workspaceId;
       setIsSwitchingWorkspace(true);
 
       activeWorkspaceSaveRef.current = activeWorkspaceSaveRef.current.then(async () => {
@@ -613,7 +762,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         setIsSwitchingWorkspace(false);
       }
     },
-    [loadBoardsData, loader, applyBoardPayload],
+    [loadBoardsData, loader, applyBoardPayload, waitForInitData, applySnapshotIfFresh],
   );
 
   const tasksRef = useRef(state.tasks.items);
@@ -735,6 +884,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         firstLoadDone: state._firstLoadDone,
         dataError,
         isSwitchingWorkspace,
+        snapshot,
         dataStatus: deriveDataStatus({
           firstLoadDone: state._firstLoadDone,
           isSwitchingWorkspace,

@@ -25,6 +25,16 @@ export interface BoardBootMetrics {
   firstLoadAt: number | null;
   /** Момент, когда на экране впервые появились данные, мс. */
   firstPaintAt: number | null;
+  /** Откуда пришли первые данные на экране: сеть или снимок доски (В3). */
+  paintSource: 'network' | 'snapshot' | null;
+  /** Возраст снимка в момент первой отрисовки, мс (null — данные из сети). */
+  snapshotAgeMs: number | null;
+  /** Момент, когда на экране появились данные ИЗ СЕТИ, мс. */
+  networkPaintAt: number | null;
+  /** Сколько раз снимок доски успешно записан в хранилище. */
+  snapshotWrites: number;
+  /** Сколько раз запись снимка не удалась (квота или размер). */
+  snapshotWriteFails: number;
 }
 
 export function createBoardBootMetrics(): BoardBootMetrics {
@@ -35,6 +45,11 @@ export function createBoardBootMetrics(): BoardBootMetrics {
     emptyFrames: 0,
     firstLoadAt: null,
     firstPaintAt: null,
+    paintSource: null,
+    snapshotAgeMs: null,
+    networkPaintAt: null,
+    snapshotWrites: 0,
+    snapshotWriteFails: 0,
   };
 }
 
@@ -67,21 +82,51 @@ export function noteEmptyFrame(): void {
   metrics.emptyFrames += 1;
 }
 
-/** Данные впервые появились на экране. */
-export function noteDataPaint(now: number = Date.now()): void {
+/**
+ * Данные впервые появились на экране.
+ *
+ * source — откуда пришли данные: из сети или из снимка доски (В3).
+ * snapshotAgeMs — возраст снимка в момент отрисовки.
+ */
+export function noteDataPaint(
+  now: number = Date.now(),
+  source?: 'network' | 'snapshot',
+  snapshotAgeMs?: number | null,
+): void {
   if (metrics.firstPaintAt === null) metrics.firstPaintAt = now;
+  if (metrics.paintSource === null && source) metrics.paintSource = source;
+  if (metrics.snapshotAgeMs === null && snapshotAgeMs !== undefined) {
+    metrics.snapshotAgeMs = snapshotAgeMs;
+  }
+}
+
+/** Данные из сети появились на экране (после снимка - отдельный момент). */
+export function noteNetworkPaint(now: number = Date.now()): void {
+  if (metrics.networkPaintAt === null) metrics.networkPaintAt = now;
+}
+
+/** Результат записи снимка доски в хранилище. */
+export function noteSnapshotWrite(ok: boolean): void {
+  if (ok) metrics.snapshotWrites += 1;
+  else metrics.snapshotWriteFails += 1;
 }
 
 /** Снимок счётчиков для отчёта на сервер. */
 export function boardBootMetricsSnapshot(): BoardBootMetrics & {
   /** От первой попытки загрузки до появления данных на экране, мс. */
   loadToPaintMs: number | null;
+  /** От первой попытки загрузки до появления данных ИЗ СЕТИ, мс. */
+  networkLoadToPaintMs: number | null;
 } {
   return {
     ...metrics,
     loadToPaintMs:
       metrics.firstLoadAt !== null && metrics.firstPaintAt !== null
         ? metrics.firstPaintAt - metrics.firstLoadAt
+        : null,
+    networkLoadToPaintMs:
+      metrics.firstLoadAt !== null && metrics.networkPaintAt !== null
+        ? metrics.networkPaintAt - metrics.firstLoadAt
         : null,
   };
 }

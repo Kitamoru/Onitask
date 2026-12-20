@@ -13,6 +13,7 @@ import {
   boardBootMetricsSnapshot,
   noteDataPaint,
   noteEmptyFrame,
+  noteNetworkPaint,
 } from '@/lib/bootMetrics';
 
 /**
@@ -78,6 +79,12 @@ function FlowBoardPageContent() {
   // (подзадачи на доске нет), а subtask_id помечает, что раскрыть внутри.
   const openSubtaskIdParam = searchParams.get('subtask_id');
   const requestedWorkspaceId = searchParams.get('workspace_id');
+  // Какое переключение доски уже запрошено (Ш4б): без этого ref эффект ниже
+  // перезапускал бы setActiveWorkspace на каждом изменении состояния.
+  const requestedWorkspaceSwitchRef = useRef<string | null>(null);
+  // Когда переключение запросили: защёлка живёт недолго, иначе неудача
+  // (например, таймаут initData) оставила бы ?workspace_id= в адресе навсегда.
+  const requestedWorkspaceSwitchAtRef = useRef(0);
   const router = useRouter();
   const { isLoading: authLoading, error: authError, data: authData, refresh: refreshAuth, initData: tgInitData } = useTelegramAuth();
 
@@ -93,7 +100,7 @@ function FlowBoardPageContent() {
     }
   }, [authLoading, needsOnboarding, router]);
 
-  const { state, dispatch, loadBoardsData, setActiveWorkspace, firstLoadDone, dataError, dataStatus, isSwitchingWorkspace } = useData();
+  const { state, dispatch, loadBoardsData, setActiveWorkspace, firstLoadDone, dataError, dataStatus, isSwitchingWorkspace, snapshot } = useData();
   const { openTask } = useTaskNavigator();
   // BOARD-AGG: мутации задач (move/submit/review/delete) → агрегаты «Стола» протухают
   const queryClient = useQueryClient();
@@ -193,13 +200,29 @@ function FlowBoardPageContent() {
     if (!requestedWorkspaceId || authLoading || dataError) return;
     const isMember = authData?.workspaces.some((workspace) => workspace.id === requestedWorkspaceId);
     if (!isMember) return;
+    // Ш4б: параметр workspace_id НЕ удаляем, пока переключение не подтверждено.
+    // Раньше он стирался ДО setActiveWorkspace, а тот выходил без initData -
+    // переход по deep-link терялся.
+    if (state.activeWorkspaceId !== requestedWorkspaceId) {
+      // Переключение просим один раз на цель: пока параметр в адресе,
+      // эффект перезапускается на каждом изменении состояния. Через 15 с
+      // защёлка снимается - иначе неудача оставила бы параметр навсегда.
+      const switchRequestedAt = requestedWorkspaceSwitchAtRef.current;
+      const switchRetryAllowed = Date.now() - switchRequestedAt > 15_000;
+      if (
+        requestedWorkspaceSwitchRef.current !== requestedWorkspaceId ||
+        switchRetryAllowed
+      ) {
+        requestedWorkspaceSwitchRef.current = requestedWorkspaceId;
+        requestedWorkspaceSwitchAtRef.current = Date.now();
+        void setActiveWorkspace(requestedWorkspaceId);
+      }
+      return;
+    }
     const params = new URLSearchParams(searchParams.toString());
     params.delete('workspace_id');
     const cleanQuery = params.toString();
     router.replace(`/flowboard${cleanQuery ? '?' + cleanQuery : ''}`, { scroll: false });
-    if (state.activeWorkspaceId !== requestedWorkspaceId) {
-      void setActiveWorkspace(requestedWorkspaceId);
-    }
   }, [authData?.workspaces, authLoading, dataError, requestedWorkspaceId, router, searchParams, setActiveWorkspace, state.activeWorkspaceId]);
 
   useEffect(() => {
@@ -765,14 +788,41 @@ function FlowBoardPageContent() {
     if (!emptyBoard) emptyFrameSeenRef.current = false;
     if (hasBoardData && !paintReportedRef.current) {
       paintReportedRef.current = true;
-      noteDataPaint();
+      // В3: источник первых данных - сеть или снимок доски.
+      noteDataPaint(
+        Date.now(),
+        snapshot ? 'snapshot' : 'network',
+        snapshot ? Math.max(0, Date.now() - snapshot.savedAt) : null,
+      );
       reportScreenState({
         reason: 'board-paint',
         build: BUILD_SHA,
         ...boardBootMetricsSnapshot(),
       });
     }
-  }, [hasBoardData, authLoading, firstLoadDone, dataError, dataStatus]);
+  }, [hasBoardData, authLoading, firstLoadDone, dataError, dataStatus, snapshot]);
+
+  // В3: снимок показали -> сеть пришла и заменила его (снимок снят).
+  // Отдельный отчёт: по логам видно, что доска обновилась, а не осталась
+  // снимком.
+  const snapshotSeenRef = useRef(false);
+  const freshReportedRef = useRef(false);
+  React.useEffect(() => {
+    if (snapshot) {
+      snapshotSeenRef.current = true;
+      return;
+    }
+    if (!snapshotSeenRef.current || freshReportedRef.current) return;
+    freshReportedRef.current = true;
+    // Данные из сети на экране - отдельный момент (первая отрисовка могла
+    // быть снимком, и loadToPaintMs из-за этого занижен).
+    noteNetworkPaint();
+    reportScreenState({
+      reason: 'board-fresh',
+      build: BUILD_SHA,
+      ...boardBootMetricsSnapshot(),
+    });
+  }, [snapshot]);
 
   if (!hasBoardData && (authLoading || (!firstLoadDone && !dataError))) {
     // Экран загрузки: раньше это был молчаливый чёрный фон с крошечным
@@ -867,6 +917,25 @@ function FlowBoardPageContent() {
 
   return (
     <>
+      {snapshot ? (
+        <div
+          role="status"
+          className="fixed left-0 right-0 top-0 z-40 flex justify-center pointer-events-none"
+        >
+          <div
+            className="mt-2 rounded-full px-3 py-1"
+            style={{
+              backgroundColor: 'var(--color-bg-surface)',
+              border: '1px solid var(--color-line)',
+              color: 'var(--color-text-muted)',
+              fontFamily: 'var(--font-family-display)',
+              fontSize: 'var(--text-body-sm)',
+            }}
+          >
+            {snapshot.stale ? 'Не удалось обновить доску' : 'Обновляется…'}
+          </div>
+        </div>
+      ) : null}
       {dataError ? (
         <BoardDataErrorBanner
           message={boardDataErrorText(dataError) ?? ''}
