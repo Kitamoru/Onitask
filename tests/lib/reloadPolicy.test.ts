@@ -1116,6 +1116,22 @@ describe('отчёт клиента на сервер', () => {
     expect(after).toBe(before + 1);
   });
 
+  it('отметка готовности шлёт отчёт на сервер (иначе «не отрисовалось» не отличить от нормы)', () => {
+    const calls: { url: string; body: string }[] = [];
+    const win: Record<string, unknown> = {
+      fetch: (url: string, init?: { body?: string }) => {
+        calls.push({ url, body: init?.body ?? '' });
+        return Promise.resolve({ ok: true });
+      },
+    };
+
+    markAppReady(win);
+
+    expect(calls.length).toBe(1);
+    expect(calls[0].url).toBe('/api/debug/boot');
+    expect(calls[0].body).toContain('"reason":"ready"');
+  });
+
   it('отметка готовности: клиентский код помечает окно — inline-скрипт это видит', () => {
     const win: Record<string, unknown> = {};
     expect(isAppReady(win)).toBe(false);

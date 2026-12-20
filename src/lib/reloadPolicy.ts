@@ -19,6 +19,8 @@
 //  • Инцидент считается закрытым через RELOAD_RESET_AFTER_MS тихой жизни
 //    документа ⇒ бюджет восстанавливается для следующего деплоя.
 
+import { BUILD_SHA } from './buildInfo';
+
 /**
  * Параметр-«антикэш» для перезагрузки.
  *
@@ -398,6 +400,42 @@ export function markAppReady(win: unknown): void {
     w[RELOAD_READY_FLAG] = true;
   } catch {
     /* окно заморожено — отметить нечем */
+    return;
+  }
+  reportReady(w);
+}
+
+/**
+ * Отчёт на сервер: приложение отрисовалось.
+ *
+ * Вместе с отчётом «boot» (его шлёт inline-скрипт из HTML) это даёт полную
+ * картину без участия пользователя: есть «boot», но нет «ready» — значит
+ * документ не нарисовал интерфейс (чёрный экран), и это видно прямо в логах
+ * Vercel. Отчёт маленький и без персональных данных.
+ */
+function reportReady(win: Record<string, unknown>): void {
+  try {
+    const state = win[RELOAD_STATE_KEY] as ReloadWindowState | undefined;
+    const payload = {
+      reason: 'ready',
+      build: BUILD_SHA,
+      server: state?.serverBuild ?? null,
+      ready: true,
+      at: Date.now(),
+    };
+    const fetchFn = win.fetch as ((input: string, init?: unknown) => unknown) | undefined;
+    if (typeof fetchFn !== 'function') return;
+    const request = fetchFn.call(win, '/api/debug/boot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+    if (request && typeof (request as Promise<unknown>).catch === 'function') {
+      (request as Promise<unknown>).catch(() => {});
+    }
+  } catch {
+    /* отчёт не критичен — его отсутствие ничего не ломает */
   }
 }
 
