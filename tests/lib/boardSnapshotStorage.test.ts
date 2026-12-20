@@ -85,7 +85,7 @@ describe('снимок доски: хранилище и изоляция по �
     expect(local.map.has(boardSnapshotKey(WS_A))).toBe(true);
   });
 
-  it('TTL ровно 10 мин ещё принимается, 10 мин + 1 мс - нет', () => {
+  it('TTL ровно 30 мин ещё принимается, 30 мин + 1 мс - нет', () => {
     const json = serializeBoardSnapshot(WS_A, { tasks: [], metrics: null }, 1000);
     expect(parseBoardSnapshot(json, WS_A, 1000 + BOARD_SNAPSHOT_TTL_MS)).not.toBeNull();
     expect(parseBoardSnapshot(json, WS_A, 1000 + BOARD_SNAPSHOT_TTL_MS + 1)).toBeNull();
