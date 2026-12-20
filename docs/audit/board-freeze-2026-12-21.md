@@ -122,3 +122,37 @@ Management API), серверный лог my-data здоровый, клиен�
 Прогоны 21:26:34 и 21:46:26 UTC, которые я сначала приписал владельцу, были
 именно моими проверками. Его прогоны - те, где `auth-outcome` содержит
 `source=sdk`/`source=stored` или `tgInitDataLen > 0`.
+
+## Подготовка к карточке #53 (CI: типы и дрейф) — факты на 21.12.2026, 02:40
+
+ФАКТ 1. В репозитории ДВА файла типов, и код использует разные:
+
+- `types/supabase.ts` — 132 КБ, сгенерирован (`supabase gen types typescript
+  --project-id atarmvtzvlwhkheeabeb`, см. docs/memory-bank/activeContext.md),
+  обновлён 20.12. Импортируют 17 модулей.
+- `types/database.ts` — 3,3 КБ, ручной остаток от 16.12 (формат `export
+  interface Database`, не похож на сгенерированный). Импортирует ОДИН модуль:
+  `src/lib/bot/workspaceResolver.ts:13` — серверная часть бота, которая ходит
+  в `profiles`, `workers`, `workspace_telegram_chats`, `workspaces`.
+  В `src/lib/ai/operationalContext.ts:21` прямо написано, что типы из
+  `types/database.ts` устарели и не совпадают (`profiles.updated_at`).
+
+ФАКТ 2. Документированная рецептура CI (docs/onitask_dev_setup.md, §4
+«Типизация Supabase (CI)») генерирует типы в `types/database.ts` и проверяет
+дрейф через `git diff --exit-code types/database.ts`. То есть проверяется
+файл, который не использует код (кроме одного бота), а дрейф реально
+используемого `types/supabase.ts` остался бы незамеченным. Карточка #53 в
+таком виде проверяла бы не то.
+
+ЧТО НУЖНО В КАРТОЧКЕ #53:
+
+1. Генерировать и проверять `types/supabase.ts` (фактический источник правды
+   для типов), а не `types/database.ts`.
+2. Решить судьбу `types/database.ts`: либо перевести единственного
+   потребителя (`workspaceResolver.ts`) на `types/supabase.ts` и удалить
+   остаток, либо пометить как deprecated. Пока файл жив, дрейф в нём
+   возможен незаметно.
+3. Workflow сейчас пуст (`.github/workflows` отсутствует): нужен отдельный
+   workflow с `npx supabase gen types typescript --project-id
+   ${{ secrets.SUPABASE_PROJECT_ID }}` + `git diff --exit-code types/supabase.ts`,
+   плюс `tsc --noEmit` и `vitest run` (сейчас 146 файлов / 1596 тестов).
