@@ -28,7 +28,7 @@ ALTER FUNCTION public.get_board_counts_bundle(bigint, uuid[])
 ALTER FUNCTION public.get_attention_bundle(bigint, uuid[])
   SET statement_timeout = '5000ms';
 
--- Самопроверка: во всех четырёх функциях statement_timeout = 5000ms.
+-- Самопроверка: во всех четырех функциях statement_timeout = 5000ms.
 DO $check$
 DECLARE
   bad text;
@@ -38,11 +38,9 @@ BEGIN
   FROM pg_proc p
   WHERE p.pronamespace = 'public'::regnamespace
     AND p.proname IN ('get_workspace_core','get_workspace_metrics','get_board_counts_bundle','get_attention_bundle')
-    AND NOT (p.proconfig @> ARRAY['statement_timeout=5000ms']);
+    AND NOT COALESCE(p.proconfig @> ARRAY['statement_timeout=5000ms'], false);
   IF bad IS NOT NULL THEN
-    RAISE EXCEPTION 
-statement_timeout не обновлён в: %
-, bad;
+    RAISE EXCEPTION 'statement_timeout not applied to: %', bad;
   END IF;
 END
 $check$;
