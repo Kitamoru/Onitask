@@ -915,3 +915,69 @@ Telegram-фрагмент `#tgWebAppData=...` — из-за этого посл�
 (запросы subtasks/attachments/relations), но карточку между колонками не перетаскивал. Живая
 проверка простановки актора остаётся за владельцем: перетащить карточку и посмотреть ленту
 активности — новая строка истории должна получить `moved_by`.
+## 21. Удаление `public.assignment_history` (20.12.2026)
+
+**Решение владельца:** «Давай удалим, раз писателей нет». Таблица удаляется целиком вместе с
+88 историческими строками.
+
+### Что было
+
+`public.assignment_history` — таблица риск-снапшотов: `snapshot_attention_risk`,
+`snapshot_active_tasks`, `snapshot_blocked_tasks`, `snapshot_context_switches`,
+`snapshot_critical_tasks`, `snapshot_review_tasks` плюс `outcome_status`.
+
+### Предпосылки (ФАКТ, боевая БД, 20.12.2026 — снято до DROP)
+
+| Проверка | Результат |
+|---|---|
+| строк в таблице | 88 |
+| распределение `outcome_status` | `completed_on_time` 36, `reassigned` 25, `returned_from_review` 13, `deadline_missed` 6, `pending` 4, `escalated` 4 |
+| задач с >=3 записями `completed_on_time` | **0** |
+| FK, ссылающихся на таблицу | 0 |
+| view, читающих таблицу | 0 |
+| функций БД, читающих таблицу | 0 |
+| последние записи | назначение 05.12, завершение 09.12.2026 |
+
+**ДОП (важно).** Блок F03-05 в `enrich-task` читал таблицу, чтобы посчитать
+`avg_completion_days` для related-задач (порог >= 3 завершённых записей на задачу). Ни одна
+задача порога не набирала => `avg_completion_days` был **всегда null**, калибровка story_points
+не срабатывала ни разу. Удаление блока поведенчески нейтрально: эти данные в промпт не
+попадали и раньше.
+
+### Что изменено в коде
+
+| Файл | Что |
+|---|---|
+| `lib/shared/taskCascade.ts:6,87` | убран `DELETE FROM assignment_history` из каскада удаления задачи, поправлена шапка модуля |
+| `supabase/functions/enrich-task/index.ts:398-425` | выпилен блок F03-05; `relatedTasks` строятся прямо из `match_tasks`; из промпта убрано обещание поля `avg_completion_days` |
+| `tests/lib/agentDeleteTask.test.ts` | убраны мок таблицы и ассерты `expect(db.assignment_history).toHaveLength(0)` (5 мест) |
+| `tests/lib/agentUndo.test.ts` | то же (3 места) |
+| `src/app/api/workspaces/route.ts:389,491` | из комментариев о каскадных таблицах убрана `assignment_history` |
+
+Миграция `185_drop_assignment_history.sql` — `DROP TABLE IF EXISTS public.assignment_history;`
+**без CASCADE**: любая неожиданная зависимость должна уронить миграцию громко, а не уехать
+каскадом молча.
+
+### Порядок выкатки
+
+1. Коммит `f962d60` (код + миграция) -> push в main -> деплой Vercel.
+2. Перезадеплой edge-функции `enrich-task` (версия 15 -> **16**, статус ACTIVE).
+3. Только после этого — миграция 185 к боевой БД.
+
+### Проверки после применения (ФАКТ)
+
+| Проверка | Результат |
+|---|---|
+| `to_regclass('public.assignment_history')` | `null` — таблицы нет |
+| функций БД, читающих таблицу | 0 |
+| view, читающих таблицу | 0 |
+| `public.task_column_history` | 365 строк — не тронута |
+| `public.tasks` | 274 строки — не тронуты |
+| `public.get_workspace_metrics(...)` | отвечает (`rpc_ok = true`) |
+
+Код-часть: `tsc --noEmit` — 0 ошибок; `vitest run` — **141 файл / 1549 тестов**, зелёные.
+Типы перегенерированы: `types/supabase.ts` — −140 строк, 0 добавленных (только блок
+`assignment_history`).
+
+**ДОП.** Миграция 185, как и 183/184, не записана в `supabase_migrations.schema_migrations`
+(применялись напрямую через Management API) — журнал миграций в этой БД отстаёт от репозитория.
