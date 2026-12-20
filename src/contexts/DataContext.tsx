@@ -345,6 +345,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   // Для какой доски в сторе сейчас данные: снимок этой доски повторно
   // применять нельзя (он заменил бы свежие данные сети старыми карточками).
   const storeWorkspaceRef = useRef<string | null>(null);
+  // id профиля Telegram: снимок принадлежит конкретному пользователю.
+  const profileIdRef = useRef('');
+  useEffect(() => {
+    profileIdRef.current = authData?.profile_id ?? '';
+  }, [authData?.profile_id]);
   // Троттл записи снимка: сериализация карточек и запись в хранилище -
   // синхронная работа на главном потоке (десятки мс на 200+ карточках).
   // Фоновые обновления доски идут каждые 30 с, писать снимок чаще незачем:
@@ -400,7 +405,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     // В сторе уже есть данные этой доски (сеть отдала их раньше) - снимок
     // применять нельзя: он заменил бы свежие карточки старыми.
     if (storeWorkspaceRef.current === workspaceId) return false;
-    const snap = readBoardSnapshot(workspaceId);
+    const snap = readBoardSnapshot(workspaceId, { userId: profileIdRef.current });
     if (!snap) return false;
     const tasks = (snap.tasks as TaskEntity[]).filter((t) => t && t.id);
     dispatch({
@@ -545,7 +550,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             const written = writeBoardSnapshot(snapshotWorkspaceId, {
               tasks: snapshotTasks,
               metrics: applied.metrics,
-            });
+            }, { userId: profileIdRef.current });
             noteSnapshotWrite(written);
             if (written) {
               lastSnapshotWriteRef.current = { workspaceId: snapshotWorkspaceId, at: now };

@@ -198,8 +198,22 @@ describe('снимок доски (В3)', () => {
     }
   });
 
+  it('снимок другого пользователя не читается', () => {
+    // Снимок лежит в localStorage и переживает WebView: на одном устройстве
+    // может быть другой аккаунт Telegram. Чужой снимок показывать нельзя.
+    const storage = fakeStorage();
+    writeBoardSnapshot(
+      WORKSPACE,
+      { tasks: [{ id: 'a' }], metrics: null },
+      { now: 1000, storages: [storage], userId: 'user-1' },
+    );
+    expect(readBoardSnapshot(WORKSPACE, { now: 1000, storages: [storage], userId: 'user-1' })).not.toBeNull();
+    expect(readBoardSnapshot(WORKSPACE, { now: 1000, storages: [storage], userId: 'user-2' })).toBeNull();
+    expect(readBoardSnapshot(WORKSPACE, { now: 1000, storages: [storage] })).toBeNull();
+  });
+
   it('возраст снимка считается от момента сохранения', () => {
     expect(boardSnapshotAgeMs(null)).toBeNull();
-    expect(boardSnapshotAgeMs({ v: 1, savedAt: 1000, workspaceId: WORKSPACE, tasks: [], metrics: null }, 1500)).toBe(500);
+    expect(boardSnapshotAgeMs({ v: 1, savedAt: 1000, workspaceId: WORKSPACE, userId: '', tasks: [], metrics: null }, 1500)).toBe(500);
   });
 });

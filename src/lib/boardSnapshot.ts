@@ -56,6 +56,14 @@ export interface BoardSnapshot {
   savedAt: number;
   /** id доски, к которой относится снимок. */
   workspaceId: string;
+  /**
+   * id пользователя (профиль Telegram), которому принадлежит снимок.
+   *
+   * Снимок лежит в localStorage - то есть переживает WebView. Без этой
+   * привязки другой аккаунт Telegram на том же устройстве увидел бы
+   * карточки доски, открытой предыдущим аккаунтом.
+   */
+  userId: string;
   /** Карточки доски. */
   tasks: unknown[];
   /** Метрики доски. */
@@ -78,6 +86,7 @@ export function parseBoardSnapshot(
   workspaceId: string,
   now: number,
   ttlMs: number = BOARD_SNAPSHOT_TTL_MS,
+  userId?: string,
 ): BoardSnapshot | null {
   if (!raw) return null;
   let parsed: unknown;
@@ -93,6 +102,8 @@ export function parseBoardSnapshot(
     return null;
   }
   if (candidate.workspaceId !== workspaceId) return null;
+  // Снимок принадлежит конкретному пользователю: чужой не показываем.
+  if ((candidate.userId ?? '') !== (userId ?? '')) return null;
   if (!Array.isArray(candidate.tasks)) return null;
   // Просрочка. Снимок из «будущего» (расхождение часов) считаем свежим:
   // отбрасывать его хуже, чем показать немного старые данные.
@@ -102,6 +113,7 @@ export function parseBoardSnapshot(
     v: candidate.v,
     savedAt: candidate.savedAt,
     workspaceId,
+    userId: candidate.userId ?? '',
     tasks: candidate.tasks,
     metrics: candidate.metrics ?? null,
   };
@@ -128,6 +140,7 @@ export function serializeBoardSnapshot(
   data: BoardSnapshotData,
   now: number,
   maxBytes: number = BOARD_SNAPSHOT_MAX_BYTES,
+  userId?: string,
 ): string | null {
   let json: string;
   try {
@@ -135,6 +148,7 @@ export function serializeBoardSnapshot(
       v: BOARD_SNAPSHOT_VERSION,
       savedAt: now,
       workspaceId,
+      userId: userId ?? '',
       tasks: data.tasks ?? [],
       metrics: data.metrics ?? null,
     });
@@ -181,6 +195,8 @@ export function readBoardSnapshot(
     now?: number;
     storages?: SnapshotStorage[];
     ttlMs?: number;
+    /** id пользователя: снимок чужого не читается. */
+    userId?: string;
   },
 ): BoardSnapshot | null {
   if (!workspaceId) return null;
@@ -194,7 +210,7 @@ export function readBoardSnapshot(
     } catch {
       continue;
     }
-    const snapshot = parseBoardSnapshot(raw, workspaceId, now, options?.ttlMs);
+    const snapshot = parseBoardSnapshot(raw, workspaceId, now, options?.ttlMs, options?.userId);
     if (snapshot) return snapshot;
   }
   return null;
@@ -210,11 +226,11 @@ export function readBoardSnapshot(
 export function writeBoardSnapshot(
   workspaceId: string,
   data: BoardSnapshotData,
-  options?: { now?: number; storages?: SnapshotStorage[] },
+  options?: { now?: number; storages?: SnapshotStorage[]; userId?: string },
 ): boolean {
   if (!workspaceId) return false;
   const now = options?.now ?? Date.now();
-  const json = serializeBoardSnapshot(workspaceId, data, now);
+  const json = serializeBoardSnapshot(workspaceId, data, now, BOARD_SNAPSHOT_MAX_BYTES, options?.userId);
   if (!json) return false;
   const storages = options?.storages ?? resolveSnapshotStorages();
   const key = boardSnapshotKey(workspaceId);
