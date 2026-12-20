@@ -23,6 +23,14 @@ export const STALE_CHUNK_RELOAD_SCRIPT = `(function () {
     var n = parts.length > 1 ? parseInt(parts[1], 10) : 0;
     if (isNaN(n)) n = 0;
     if (n >= 3) return;
+    // Отчёт на сервер: этот путь был единственным «немым» — по логам не было
+    // видно, что документ перезагрузился из-за удалённого чанка.
+    try {
+      if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
+        var payload = JSON.stringify({ reason: "stale-chunk", at: Date.now(), attempt: n + 1 });
+        navigator.sendBeacon("/api/debug/boot", new Blob([payload], { type: "application/json" }));
+      }
+    } catch (e) {}
     u.searchParams.set("_r", String(Date.now()) + "." + String(n + 1));
     window.location.replace(u.toString());
   } catch (e) {

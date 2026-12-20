@@ -191,12 +191,17 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   // приложение). Отчёт маленький и без персональных данных.
   function report(reason, extra) {
     try {
+      var c = { attempts: 0, lastAt: 0 };
+      try { c = counter(); } catch (e1) {}
       var payload = {
         reason: reason,
         build: BUILD,
         server: state().serverBuild,
         ready: ready(),
-        at: Date.now()
+        at: Date.now(),
+        fresh: param(FRESH),
+        guard: guard(),
+        attempt: c.attempts
       };
       if (extra) {
         for (var key in extra) {
@@ -237,11 +242,15 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     try { window.location.assign(url); return true; } catch (e) {}
     return false;
   }
-  function reload(forBuild) {
+  function reload(forBuild, cause) {
     var c = counter();
     var g = guard();
     var server = state().serverBuild;
     if (!decide(c, g, server, BUILD)) return false;
+    // Отчёт ДО перехода: документ уйдёт, а причина перезагрузки нужна в логах.
+    // Штатная перезагрузка «по сборке» раньше была немой — по логам было не
+    // видно, что документ перезагрузился сам.
+    report("reload", { cause: cause || "unknown", forBuild: forBuild || null, nextAttempt: c.attempts + 1 });
     var next = { attempts: c.attempts + 1, lastAt: Date.now() };
     var newGuard = forBuild || g;
     var u;
@@ -274,7 +283,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     var src = t.src || t.href || "";
     if (src.indexOf("/_next/static/chunks/") !== -1) {
       report("chunk", { src: src });
-      reload(null);
+      reload(null, "chunk");
     }
   }
   // Ошибка при динамическом импорте (Next.js: TypeError, текст про chunk).
@@ -283,7 +292,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     var text = (r && (r.name || "")) + " " + (r && (r.message || ""));
     if (isChunkText(text)) {
       report("rejection", { text: text.slice(0, 200) });
-      reload(null);
+      reload(null, "rejection");
     }
   }
   window.addEventListener("error", onResourceError, true);
@@ -302,7 +311,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
             clearGuard();
             return;
           }
-          reload(d.build);
+          reload(d.build, "build");
         })
         .catch(function () {});
     } catch (e) {}
@@ -348,7 +357,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   setTimeout(function () {
     if (mounted() || ready()) return;
     report("watchdog");
-    reload(null);
+    reload(null, "watchdog");
   }, WATCHDOG);
 
   // Инцидент закрыт: документ живёт без перезагрузок — бюджет восстанавливаем,

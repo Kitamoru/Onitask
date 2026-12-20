@@ -1,6 +1,7 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "buildCommand": "npm run build",
+  "ignoreCommand": "node scripts/vercel-ignore-build.mjs",
   "installCommand": "npm install",
   "regions": ["dub1"],
   "outputDirectory": ".next",

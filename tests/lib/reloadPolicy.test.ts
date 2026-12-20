@@ -225,6 +225,8 @@ interface Sandbox {
   markMounted(): void;
   /** Запросы, которые скрипт ушёл на сервер. */
   fetches(): { url: string; method: string }[];
+  /** Отчёты, отправленные на /api/debug/boot (тело запроса разобрано). */
+  reports(): Record<string, unknown>[];
   fireBuildCheck(): void;
   href(): string;
   navigations(): number;
@@ -299,9 +301,9 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
   };
 
   let serverBuild = opts.serverBuild ?? null;
-  const fetchCalls: { url: string; method: string }[] = [];
-  const fetchMock = async (url: string, opts?: { method?: string }) => {
-    fetchCalls.push({ url: String(url), method: opts?.method ?? 'GET' });
+  const fetchCalls: { url: string; method: string; body?: string }[] = [];
+  const fetchMock = async (url: string, opts?: { method?: string; body?: string }) => {
+    fetchCalls.push({ url: String(url), method: opts?.method ?? 'GET', body: opts?.body });
     return {
       ok: true,
       json: async () => ({ build: serverBuild }),
@@ -355,6 +357,10 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
       win[RELOAD_APP_MOUNTED_FLAG] = true;
     },
     fetches: () => fetchCalls,
+    reports: () =>
+      fetchCalls
+        .filter((c) => c.url === '/api/debug/boot' && typeof c.body === 'string')
+        .map((c) => JSON.parse(c.body as string) as Record<string, unknown>),
     fireBuildCheck: () => {
       for (const cb of intervals) cb();
     },
@@ -1151,7 +1157,8 @@ describe('отчёт клиента на сервер', () => {
     sandbox.fire('error', chunkScriptError());
 
     const after = sandbox.fetches().filter((f) => f.url === '/api/debug/boot').length;
-    expect(after).toBe(before + 1);
+    // Два отчёта: об ошибке чанка и о самой перезагрузке (с её причиной).
+    expect(after).toBe(before + 2);
   });
 
   it('отметка готовности шлёт отчёт на сервер (иначе «не отрисовалось» не отличить от нормы)', () => {
@@ -1247,5 +1254,85 @@ describe('decideAppReady: когда документ считается гот�
         fallbackFired: false,
       }),
     ).toEqual({ hideLoader: false, markReady: false });
+  });
+});
+
+/**
+ * Отчёт о причине перезагрузки.
+ *
+ * До 20.12.2026 штатная перезагрузка «по сборке» была немой: inline-скрипт
+ * отчитывался только по аварийным причинам (chunk/rejection/watchdog), и по
+ * логам нельзя было отличить перезагрузку приложения от перезагрузки со
+ * стороны Telegram/WebView. Теперь перед каждой перезагрузкой уходит отчёт с
+ * причиной, а в любой отчёт входят счётчик попыток и служебные параметры.
+ */
+describe('отчёт о причине перезагрузки', () => {
+  it('расхождение сборок: причина build, отчёт уходит ДО перехода', async () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222' });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const reload = sandbox.reports().find((r) => r.reason === 'reload');
+    expect(reload).toBeTruthy();
+    expect(reload?.cause).toBe('build');
+    expect(reload?.forBuild).toBe('bbb222');
+    expect(sandbox.calls.replaced.length).toBe(1);
+  });
+
+  it('ошибка загрузки чанка: причина chunk', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    sandbox.fire('error', chunkScriptError());
+
+    const reload = sandbox.reports().find((r) => r.reason === 'reload');
+    expect(reload?.cause).toBe('chunk');
+  });
+
+  it('ошибка динамического импорта: причина rejection', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    sandbox.fire('unhandledrejection', {
+      reason: { name: 'TypeError', message: 'Failed to fetch dynamically imported module' },
+    });
+
+    const reload = sandbox.reports().find((r) => r.reason === 'reload');
+    expect(reload?.cause).toBe('rejection');
+  });
+
+  it('сторож: причина watchdog', () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    sandbox.fireWatchdog();
+
+    const reload = sandbox.reports().find((r) => r.reason === 'reload');
+    expect(reload?.cause).toBe('watchdog');
+  });
+
+  it('в отчёте видны счётчик попыток и служебные параметры', () => {
+    const now = Date.now();
+    const sandbox = createSandbox({
+      serverBuild: EMBEDDED,
+      href: `https://onitask.vercel.app/flowboard?_r=${now}.1&_rb=bbb222`,
+    });
+    sandbox.loadDocument();
+
+    const boot = sandbox.reports().find((r) => r.reason === 'boot');
+    expect(boot).toBeTruthy();
+    expect(boot?.attempt).toBe(1);
+    expect(boot?.fresh).toBe(`${now}.1`);
+    expect(boot?.guard).toBe('bbb222');
+  });
+
+  it('у перезагрузки причина всегда заполнена', async () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222' });
+    sandbox.loadDocument();
+    await new Promise((r) => setTimeout(r, 0));
+
+    const reloads = sandbox.reports().filter((r) => r.reason === 'reload');
+    expect(reloads.length).toBeGreaterThan(0);
+    for (const report of reloads) expect(report.cause).toBeTruthy();
   });
 });
