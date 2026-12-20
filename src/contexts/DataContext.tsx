@@ -31,6 +31,9 @@ import {
 } from '@/lib/boardLoader';
 import { deriveDataStatus, type DataStatus } from '@/lib/dataStatus';
 import { noteBoardLoadAttempt, noteSnapshotWrite } from '@/lib/bootMetrics';
+import { buildBoardLoadReport } from '@/lib/boardLoadReport';
+import { reportScreenState } from '@/lib/screenReport';
+import { BUILD_SHA } from '@/lib/buildInfo';
 import {
   INIT_DATA_WAIT_TIMEOUT_MS,
   initDataWaitExpired,
@@ -494,6 +497,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       // зависит от initData) запустит её сам.
       if (!shouldStartBoardLoad({ hasInitData: Boolean(initDataRef.current) })) {
         setInitDataWaitStartedAt((prev) => prev ?? Date.now());
+        reportScreenState({
+          build: BUILD_SHA,
+          ...buildBoardLoadReport({ outcome: 'no-initdata', workspaceId: workspaceId ?? null }),
+        });
         return;
       }
       setInitDataWaitStartedAt(null);
@@ -519,8 +526,25 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         const payload = await loader.load(workspaceId, { partial: isPartial, force });
         // Ответ по уже не активной доске или устаревший вызов к стору не
         // применяется — иначе он подменил бы данные текущей доски.
-        if (!canApply()) return;
+        if (!canApply()) {
+          reportScreenState({
+            build: BUILD_SHA,
+            ...buildBoardLoadReport({
+              outcome: 'dropped',
+              workspaceId: workspaceId ?? null,
+              activeWorkspaceId: activeWorkspaceIdRef.current,
+              partial: isPartial,
+              taskCount: payload.tasks?.length ?? null,
+              snapshotOnScreen: !!snapshotRef.current,
+            }),
+          });
+          return;
+        }
         const applied = applyBoardPayload(payload, workspaceId, isPartial);
+        // Снимок был на экране в момент прихода свежих данных? Если после
+        // загрузки он остался - значит свежие данные до экрана не долетели.
+        const snapshotWasOnScreen = !!snapshotRef.current;
+        let snapshotWritten: boolean | null = null;
         setDataError(null);
         // В3: свежие данные пришли — снимок больше не нужен, а новый снимок
         // сохраняется для следующего открытия (мгновенная картинка).
@@ -552,6 +576,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
               metrics: applied.metrics,
             }, { userId: profileIdRef.current });
             noteSnapshotWrite(written);
+            snapshotWritten = written;
             if (written) {
               lastSnapshotWriteRef.current = { workspaceId: snapshotWorkspaceId, at: now };
             } else {
@@ -561,6 +586,18 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             }
           }
         }
+        reportScreenState({
+          build: BUILD_SHA,
+          ...buildBoardLoadReport({
+            outcome: 'applied',
+            workspaceId: workspaceId ?? null,
+            activeWorkspaceId: activeWorkspaceIdRef.current,
+            partial: isPartial,
+            taskCount: payload.tasks?.length ?? null,
+            snapshotOnScreen: snapshotWasOnScreen,
+            snapshotWritten,
+          }),
+        });
       } catch (err) {
         if (err instanceof NoInitDataError) {
           // initData исчез между проверкой и запросом - откладываем загрузку.
@@ -568,6 +605,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           // баг, который мы убираем (волна В1).
           console.warn('[DataContext] loadBoardsData: initData не появился — ждём и повторим');
           setInitDataWaitStartedAt((prev) => prev ?? Date.now());
+          reportScreenState({
+            build: BUILD_SHA,
+            ...buildBoardLoadReport({ outcome: 'no-initdata', workspaceId: workspaceId ?? null }),
+          });
           return;
         }
         // Сбой запроса по доске, которая уже не активна, интерфейс не касается.
@@ -582,6 +623,17 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
             ? err.message
             : 'failed_to_load_boards_data';
         console.error('[DataContext] failed to load boards data:', err);
+        reportScreenState({
+          build: BUILD_SHA,
+          ...buildBoardLoadReport({
+            outcome: 'error',
+            workspaceId: workspaceId ?? null,
+            activeWorkspaceId: activeWorkspaceIdRef.current,
+            partial: isPartial,
+            snapshotOnScreen: !!snapshotRef.current,
+            error: message,
+          }),
+        });
         // В3: если на экране снимок доски - НЕ заменяем его экраном ошибки:
         // человек должен видеть доску (пусть и старую) и понимать, что она
         // не обновилась (П-1 плана).
