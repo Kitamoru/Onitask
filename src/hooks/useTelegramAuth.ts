@@ -3,8 +3,11 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
 import type { InitResponse } from '../../types/api';
 import { markPerf } from '@/lib/perf/timings';
-import { shouldUseCachedInit, waitForTelegramWebApp } from '@/lib/telegramSdk';
-import { resolveInitData } from '@/lib/telegramInitData';
+import { waitForTelegramWebApp } from '@/lib/telegramSdk';
+import { loadInitData, resolveInitData, saveInitData } from '@/lib/telegramInitData';
+import { authWaitMs, planAuthRequest } from '@/lib/authBootstrap';
+import { reportScreenState } from '@/lib/screenReport';
+import { BUILD_SHA } from '@/lib/buildInfo';
 
 // ── Telegram Web App extended types ────────────────────────────────────────
 
@@ -125,29 +128,71 @@ let initInFlight: Promise<InitOutcome> | null = null;
 async function requestInit(useCache: boolean): Promise<InitOutcome> {
   markPerf('init:start');
 
-  const tg = await waitForTelegramWebApp();
-  if (!tg) return { ok: false, error: 'sdk_unavailable' };
+  // В5: решение о авторизации вынесено в чистую функцию
+  // (src/lib/authBootstrap.ts), потому что именно здесь ломалась загрузка
+  // доски. ФАКТ (20.12.2026, логи Production): в документе, открытом по истории
+  // (navType=back_forward), POST /api/init НЕ уходил, и загрузка доски не
+  // начиналась (boardLoads=0) — приложение оставалось на загрузчике. Причина:
+  // SDK не давал initData (фрагмент #tgWebAppData потерян), а восстановление В4
+  // срабатывало ТОЛЬКО если SDK УЖЕ появился. Не появился — ждали 5 с и
+  // отдавали sdk_unavailable, хотя сохранённый initData и кэш авторизации
+  // были на месте.
+  const storedInitData = loadInitData();
+  const cachedAuth = loadFromStorage();
+  const waitMs = authWaitMs(!!storedInitData);
+  const tg = await waitForTelegramWebApp(waitMs);
+  const startParam = tg?.initDataUnsafe?.start_param || '';
+  const plan = planAuthRequest({
+    sdkPresent: !!tg,
+    sdkInitData: tg ? tg.initData : null,
+    storedInitData,
+    hasCachedAuth: !!cachedAuth,
+    startParam,
+    allowCache: useCache,
+  });
 
-  // В4: после перезагрузки документа SDK не даёт initData (фрагмент
-  // #tgWebAppData был убран SPA-переходом). Восстанавливаем сохранённое
-  // значение - без него приложение уходило в «not_in_twa» и доска не
-  // грузилась вообще.
-  const initData = resolveInitData(tg.initData);
-  if (!initData) return { ok: false, error: NOT_IN_TWA };
+  if (plan.action === 'fail') {
+    reportScreenState({
+      reason: 'auth-outcome',
+      build: BUILD_SHA,
+      outcome: plan.reason,
+      source: 'none',
+      sdkPresent: !!tg,
+      sdkWaitMs: waitMs,
+      hadStoredInitData: !!storedInitData,
+    });
+    return { ok: false, error: plan.reason };
+  }
+
+  if (plan.action === 'use-cache') {
+    reportScreenState({
+      reason: 'auth-outcome',
+      build: BUILD_SHA,
+      outcome: 'cached-auth',
+      source: 'cache',
+      sdkPresent: !!tg,
+      sdkWaitMs: waitMs,
+      hadStoredInitData: !!storedInitData,
+    });
+    return { ok: true, data: cachedAuth as InitResponse };
+  }
+
+  const initData = plan.initData;
+  // В4: значение от SDK сохраняем — по нему следующий документ восстановится.
+  if (plan.source === 'sdk') saveInitData(initData);
 
   markPerf('init:data-ready');
+  reportScreenState({
+    reason: 'auth-outcome',
+    build: BUILD_SHA,
+    outcome: 'call-init',
+    source: plan.source,
+    sdkPresent: !!tg,
+    sdkWaitMs: waitMs,
+    hadStoredInitData: !!storedInitData,
+  });
 
   try {
-    const startParam = tg.initDataUnsafe?.start_param || '';
-
-    // Auth cache is valid only for a normal launch. A deep link (including
-    // an invite code) must always reach /api/init, even if this Telegram
-    // WebView already has cached auth data.
-    if (shouldUseCachedInit(startParam, useCache)) {
-      const cached = loadFromStorage();
-      if (cached) return { ok: true, data: cached };
-    }
-
     const res = await fetch('/api/init', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -324,6 +369,20 @@ export function useTelegramAuth(): UseTelegramAuthReturn {
     // start_param. Deep link всегда идёт в сеть, чтобы не потерять invite.
     void performInit();
   }, [performInit]);
+
+  // В5: initData нужен загрузке доски (src/contexts/DataContext.tsx) даже
+  // если Telegram SDK так и не появился: без него загрузчик доски отказывается
+  // грузить (NoInitDataError) и приложение остаётся на загрузчике — это и был
+  // «чёрный экран» в документе, открытом по истории. Сохранённое значение
+  // кладём в состояние сразу, не дожидаясь SDK; когда SDK появится и даст
+  // своё (более свежее) значение — обновим его ниже.
+  useEffect(() => {
+    const stored = loadInitData();
+    if (!stored) return;
+    if (stored === prevInitDataRef.current) return;
+    prevInitDataRef.current = stored;
+    setInitData(stored);
+  }, []);
 
   // PERF-03: telegram-web-app.js грузится afterInteractive (не блокирует рендер),
   // поэтому появление SDK отслеживается отдельным эффектом. Раньше window.Telegram
