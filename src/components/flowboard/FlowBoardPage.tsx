@@ -15,12 +15,19 @@ import {
   noteEmptyFrame,
   noteNetworkPaint,
 } from '@/lib/bootMetrics';
+import { buildBoardStaleReport } from '@/lib/boardLoadReport';
 
 /**
  * Через сколько мс «застревание» доски считается настоящим, а не обычной
  * загрузкой. Ниже этого отчёт не шлём: первый рендер всегда идёт до данных.
  */
 const STUCK_REPORT_DELAY_MS = 8000;
+
+/**
+ * Через сколько мс «замороженная» доска считается замороженной: снимок на
+ * экране, а свежие данные так и не пришли.
+ */
+const STALE_REPORT_DELAY_MS = 6000;
 import { BUILD_SHA } from '@/lib/buildInfo';
 import type {
   SprintInfo,
@@ -821,6 +828,32 @@ function FlowBoardPageContent() {
     state.metrics.data,
   ]);
 
+  // ДИАГНОСТИКА «ЗАМОРОЖЕННОЙ» ДОСКИ. Снимок на экране - это не данные, а
+  // картинка: если свежие данные не пришли, человек смотрит на старую доску и
+  // не понимает, что она не обновляется. Отчёт board-stuck про это молчит -
+  // он срабатывает только когда данных нет вовсе, а здесь они есть, просто
+  // старые. ФАКТ (21.12.2026, логи Production): снимок на экране, board-fresh
+  // не приходит, снимок не перезаписывается - сервер отдавал 223 задачи за
+  // 78-107 мс, а экран оставался на старой картинке.
+  React.useEffect(() => {
+    if (!snapshot) return;
+    // Сеть уже ответила, что обновиться не удалось (snapshot.stale) -
+    // это отдельный случай, о нём говорит сам снимок.
+    if (snapshot.stale) return;
+    const timer = setTimeout(() => {
+      const metrics = boardBootMetricsSnapshot();
+      reportScreenState({
+        build: BUILD_SHA,
+        ...buildBoardStaleReport({
+          snapshotAgeMs: Date.now() - snapshot.savedAt,
+          boardLoads: metrics.boardLoads,
+          loadsWithInitData: metrics.loadsWithInitData,
+          tasks: state.tasks.items.length,
+        }),
+      });
+    }, STALE_REPORT_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [snapshot, state.tasks.items.length]);
   // В0-инструментация: «пустой кадр» (доска нарисована, карточек нет) и
   // момент появления данных. По этим двум числам в логах видно, был ли
   // «промах» доски на конкретном открытии и сколько он длился.

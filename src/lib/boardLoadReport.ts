@@ -60,3 +60,36 @@ export function buildBoardLoadReport(
     error: input.error ?? null,
   };
 }
+
+/** Собрать отчёт о «замороженной» доске: на экране снимок, свежих данных нет. */
+export interface BoardStaleReportInput {
+  /** Возраст снимка на экране, мс. */
+  snapshotAgeMs: number;
+  /** Сколько попыток загрузки доски было в документе. */
+  boardLoads: number;
+  /** Сколько из них начались с initData на руках. */
+  loadsWithInitData: number;
+  /** Сколько карточек на экране. */
+  tasks: number;
+}
+
+/**
+ * Отчёт «замороженная доска».
+ *
+ * ФАКТ (21.12.2026, логи Production): сервер отдаёт доску быстро и полностью
+ * (`tasks=223`, `took=78-107ms`), но в части документов клиент рисовал доску из
+ * снимка и свежие данные не применял: `board-fresh` не приходил, снимок не
+ * перезаписывался. Отчёт `board-stuck` про это молчит - он срабатывает, только
+ * когда данных нет вовсе. Здесь - когда они есть, но старые.
+ */
+export function buildBoardStaleReport(
+  input: BoardStaleReportInput,
+): Record<string, unknown> {
+  return {
+    reason: 'board-stale',
+    snapshotAgeMs: Math.max(0, input.snapshotAgeMs),
+    boardLoads: input.boardLoads,
+    loadsWithInitData: input.loadsWithInitData,
+    tasks: input.tasks,
+  };
+}

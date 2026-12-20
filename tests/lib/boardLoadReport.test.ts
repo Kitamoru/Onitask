@@ -7,7 +7,7 @@
 //
 // Тесты ВЫПОЛНЯЮТ код (чистую функцию отчёта), а не ищут текст (AGENTS.md §5).
 import { describe, it, expect } from 'vitest';
-import { buildBoardLoadReport } from '../../src/lib/boardLoadReport';
+import { buildBoardLoadReport, buildBoardStaleReport } from '../../src/lib/boardLoadReport';
 
 const WS = 'ws-1';
 
@@ -67,5 +67,31 @@ describe('отчёт о загрузке доски', () => {
     expect(report.partial).toBe(false);
     expect(report.taskCount).toBeNull();
     expect(report.error).toBeNull();
+  });
+});
+
+describe('отчёт о замороженной доске', () => {
+  it('снимок на экране, свежих данных нет - возраст и счётчики загрузки', () => {
+    const report = buildBoardStaleReport({
+      snapshotAgeMs: 12125,
+      boardLoads: 1,
+      loadsWithInitData: 1,
+      tasks: 223,
+    });
+    expect(report.reason).toBe('board-stale');
+    expect(report.snapshotAgeMs).toBe(12125);
+    expect(report.boardLoads).toBe(1);
+    expect(report.loadsWithInitData).toBe(1);
+    expect(report.tasks).toBe(223);
+  });
+
+  it('отрицательный возраст не уходит в отчёт (часы устройства)', () => {
+    const report = buildBoardStaleReport({
+      snapshotAgeMs: -5,
+      boardLoads: 1,
+      loadsWithInitData: 1,
+      tasks: 0,
+    });
+    expect(report.snapshotAgeMs).toBe(0);
   });
 });
