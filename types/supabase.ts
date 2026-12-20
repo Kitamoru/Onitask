@@ -93,13 +93,6 @@ export type Database = {
             foreignKeyName: "agent_connectors_created_by_fkey"
             columns: ["created_by"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "agent_connectors_created_by_fkey"
-            columns: ["created_by"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -109,13 +102,6 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "workers"
             referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "agent_connectors_worker_id_fkey"
-            columns: ["worker_id"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
           },
           {
             foreignKeyName: "agent_connectors_worker_id_fkey"
@@ -560,13 +546,6 @@ export type Database = {
             foreignKeyName: "assignment_history_assigned_by_fkey"
             columns: ["assigned_by"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "assignment_history_assigned_by_fkey"
-            columns: ["assigned_by"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -576,13 +555,6 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "workers"
             referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "assignment_history_assignee_id_fkey"
-            columns: ["assignee_id"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
           },
           {
             foreignKeyName: "assignment_history_assignee_id_fkey"
@@ -1443,13 +1415,6 @@ export type Database = {
             foreignKeyName: "invite_links_created_by_fkey"
             columns: ["created_by"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "invite_links_created_by_fkey"
-            columns: ["created_by"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -1514,13 +1479,6 @@ export type Database = {
           workspace_id?: string
         }
         Relationships: [
-          {
-            foreignKeyName: "mcp_agent_keys_created_by_fkey"
-            columns: ["created_by"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
           {
             foreignKeyName: "mcp_agent_keys_created_by_fkey"
             columns: ["created_by"]
@@ -1834,13 +1792,6 @@ export type Database = {
             foreignKeyName: "task_attachments_uploaded_by_fkey"
             columns: ["uploaded_by"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "task_attachments_uploaded_by_fkey"
-            columns: ["uploaded_by"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -1890,13 +1841,6 @@ export type Database = {
           to_column?: string
         }
         Relationships: [
-          {
-            foreignKeyName: "task_column_history_moved_by_fkey"
-            columns: ["moved_by"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
           {
             foreignKeyName: "task_column_history_moved_by_fkey"
             columns: ["moved_by"]
@@ -2013,13 +1957,6 @@ export type Database = {
           workspace_id?: string
         }
         Relationships: [
-          {
-            foreignKeyName: "task_comments_author_id_fkey"
-            columns: ["author_id"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
           {
             foreignKeyName: "task_comments_author_id_fkey"
             columns: ["author_id"]
@@ -2585,13 +2522,6 @@ export type Database = {
             foreignKeyName: "task_relations_created_by_fkey"
             columns: ["created_by"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "task_relations_created_by_fkey"
-            columns: ["created_by"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -2755,13 +2685,6 @@ export type Database = {
             foreignKeyName: "task_submissions_accepted_by_fkey"
             columns: ["accepted_by"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "task_submissions_accepted_by_fkey"
-            columns: ["accepted_by"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -2771,13 +2694,6 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "workers"
             referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "task_submissions_submitted_by_fkey"
-            columns: ["submitted_by"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
           },
           {
             foreignKeyName: "task_submissions_submitted_by_fkey"
@@ -2988,13 +2904,6 @@ export type Database = {
             foreignKeyName: "tasks_assigned_to_fkey"
             columns: ["assigned_to"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "tasks_assigned_to_fkey"
-            columns: ["assigned_to"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -3009,13 +2918,6 @@ export type Database = {
             foreignKeyName: "tasks_created_by_fkey"
             columns: ["created_by"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "tasks_created_by_fkey"
-            columns: ["created_by"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -3025,13 +2927,6 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "workers"
             referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "tasks_handoff_to_fkey"
-            columns: ["handoff_to"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
           },
           {
             foreignKeyName: "tasks_handoff_to_fkey"
@@ -3095,13 +2990,6 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "tasks"
             referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "tasks_reviewer_id_fkey"
-            columns: ["reviewer_id"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
           },
           {
             foreignKeyName: "tasks_reviewer_id_fkey"
@@ -3339,13 +3227,6 @@ export type Database = {
             foreignKeyName: "workspace_documents_uploaded_by_fkey"
             columns: ["uploaded_by"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "workspace_documents_uploaded_by_fkey"
-            columns: ["uploaded_by"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -3392,13 +3273,6 @@ export type Database = {
           workspace_id?: string
         }
         Relationships: [
-          {
-            foreignKeyName: "workspace_links_created_by_fkey"
-            columns: ["created_by"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
           {
             foreignKeyName: "workspace_links_created_by_fkey"
             columns: ["created_by"]
@@ -3597,30 +3471,6 @@ export type Database = {
       }
     }
     Views: {
-      attention_risk_pulse: {
-        Row: {
-          active_tasks: number | null
-          attention_risk_score: number | null
-          blocked_tasks: number | null
-          context_switches_today: number | null
-          critical_deadline_tasks: number | null
-          display_name: string | null
-          review_tasks: number | null
-          risk_level: string | null
-          worker_id: string | null
-          workspace_id: string | null
-        }
-        ComputedFields: never
-        Relationships: [
-          {
-            foreignKeyName: "workers_workspace_id_fkey"
-            columns: ["workspace_id"]
-            isOneToOne: false
-            referencedRelation: "workspaces"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       bottleneck_columns: {
         Row: {
           column_name: string | null
@@ -3741,13 +3591,6 @@ export type Database = {
             foreignKeyName: "tasks_assigned_to_fkey"
             columns: ["assigned_to"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "tasks_assigned_to_fkey"
-            columns: ["assigned_to"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -3820,13 +3663,6 @@ export type Database = {
             foreignKeyName: "tasks_reviewer_id_fkey"
             columns: ["reviewer_id"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "tasks_reviewer_id_fkey"
-            columns: ["reviewer_id"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -3877,13 +3713,6 @@ export type Database = {
             foreignKeyName: "tasks_assigned_to_fkey"
             columns: ["assigned_to"]
             isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
-          {
-            foreignKeyName: "tasks_assigned_to_fkey"
-            columns: ["assigned_to"]
-            isOneToOne: false
             referencedRelation: "overloaded_workers"
             referencedColumns: ["id"]
           },
@@ -3916,13 +3745,6 @@ export type Database = {
         }
         ComputedFields: never
         Relationships: [
-          {
-            foreignKeyName: "tasks_assigned_to_fkey"
-            columns: ["assigned_to"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
-          },
           {
             foreignKeyName: "tasks_assigned_to_fkey"
             columns: ["assigned_to"]
@@ -4031,13 +3853,6 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "workspaces"
             referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "tasks_assigned_to_fkey"
-            columns: ["assigned_to"]
-            isOneToOne: false
-            referencedRelation: "attention_risk_pulse"
-            referencedColumns: ["worker_id"]
           },
           {
             foreignKeyName: "tasks_assigned_to_fkey"
