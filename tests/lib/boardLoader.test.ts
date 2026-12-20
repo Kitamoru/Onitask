@@ -1,18 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { QueryClient } from '@tanstack/react-query';
 import {
   BoardLoadError,
   NoInitDataError,
-  boardDataQueryKey,
   createBoardLoader,
   isTransientBoardError,
   shouldApplyBoardResult,
 } from '../../src/lib/boardLoader';
-import { deriveDataStatus } from '../../src/lib/dataStatus';
-
-function client() {
-  return new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
-}
 
 function okResponse(data: unknown): Response {
   return { ok: true, status: 200, json: async () => ({ success: true, data }) } as unknown as Response;
@@ -21,30 +14,65 @@ function errResponse(status: number, error: string): Response {
   return { ok: false, status, statusText: error, json: async () => ({ error }) } as unknown as Response;
 }
 
-function makeLoader(fetchImpl: typeof fetch, extra: Partial<Parameters<typeof createBoardLoader>[0]> = {}) {
-  const queryClient = client();
+function makeLoader(
+  fetchImpl: typeof fetch,
+  extra: Partial<Parameters<typeof createBoardLoader>[0]> = {},
+) {
   const loader = createBoardLoader({
-    queryClient,
-    getInitData: async () => 'init-data',
+    getInitData: () => 'init-data',
     fetchImpl,
     retryDelayMs: 0,
     ...extra,
   });
-  return { loader, queryClient };
+  return { loader };
 }
 
-describe('boardLoader: один запрос на ключ', () => {
-  it('параллельные вызовы по одной доске делят один запрос', async () => {
+describe('boardLoader: прямой запрос без React Query (откат к поведению до 14.12)', () => {
+  it('идёт ровно в /api/workspaces/my-data методом POST', async () => {
+    const fetchImpl = vi.fn(async () => okResponse({}));
+    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
+
+    await loader.load('ws-1', { partial: true });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = (fetchImpl as any).mock.calls[0];
+    expect(url).toBe('/api/workspaces/my-data');
+    expect(init.method).toBe('POST');
+  });
+
+  it('передаёт initData, workspace_id и partial в тело запроса', async () => {
+    const fetchImpl = vi.fn(async () => okResponse({}));
+    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
+
+    await loader.load('ws-1', { partial: true });
+    await loader.load(undefined, { partial: false });
+
+    const bodies = (fetchImpl as any).mock.calls.map((c: any) => JSON.parse(c[1].body));
+    expect(bodies[0]).toEqual({ init_data: 'init-data', workspace_id: 'ws-1', partial: true });
+    expect(bodies[1]).toEqual({ init_data: 'init-data' });
+  });
+
+  it('параллельные вызовы НЕ дедуплицируются: каждый идёт своим запросом', async () => {
     const fetchImpl = vi.fn(async () => okResponse({ tasks: [{ id: 't1' }] }));
     const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
 
-    const [a, b] = await Promise.all([
+    await Promise.all([
       loader.load('ws-1', { partial: true }),
       loader.load('ws-1', { partial: true }),
     ]);
 
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(a).toBe(b);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('повторный вызов той же доски НЕ берёт из кэша — идёт новый запрос', async () => {
+    const fetchImpl = vi.fn(async () => okResponse({ tasks: [{ id: 't1' }] }));
+    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
+
+    const first = await loader.load('ws-1', { partial: true });
+    const second = await loader.load('ws-1', { partial: true });
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(first).not.toBe(second);
   });
 
   it('запросы разных досок независимы: второй НЕ отменяет первый', async () => {
@@ -69,18 +97,6 @@ describe('boardLoader: один запрос на ключ', () => {
     expect(signals.every((s) => !s.aborted)).toBe(true);
     expect(a.tasks?.[0].id).toBe('task-of-ws-1');
     expect(b.tasks?.[0].id).toBe('task-of-ws-2');
-  });
-
-  it('передаёт initData, workspace_id и partial в тело запроса', async () => {
-    const fetchImpl = vi.fn(async () => okResponse({}));
-    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
-
-    await loader.load('ws-1', { partial: true });
-    await loader.load(undefined, { partial: false });
-
-    const bodies = fetchImpl.mock.calls.map((c: any) => JSON.parse(c[1].body));
-    expect(bodies[0]).toEqual({ init_data: 'init-data', workspace_id: 'ws-1', partial: true });
-    expect(bodies[1]).toEqual({ init_data: 'init-data' });
   });
 });
 
@@ -116,6 +132,7 @@ describe('boardLoader: повторы', () => {
     expect(err).toBeInstanceOf(BoardLoadError);
     expect(err.status).toBe(404);
     expect(err.message).toBe('workspace_not_found');
+    expect(isTransientBoardError(err)).toBe(false);
   });
 
   it('success:false в теле — ошибка без повтора', async () => {
@@ -178,42 +195,34 @@ describe('boardLoader: повторы', () => {
   });
 });
 
-describe('boardLoader: initData и кэш', () => {
+describe('boardLoader: initData', () => {
   it('без initData — NoInitDataError и ни одного запроса', async () => {
     const fetchImpl = vi.fn();
     const { loader } = makeLoader(fetchImpl as unknown as typeof fetch, {
-      getInitData: async () => '',
+      getInitData: () => '',
     });
 
     await expect(loader.load('ws-1', { partial: true })).rejects.toBeInstanceOf(NoInitDataError);
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('peek: пусто до загрузки, после успеха отдаёт ответ, после сбоя сохраняет прежний', async () => {
-    const fetchImpl = vi
-      .fn()
-      .mockResolvedValueOnce(okResponse({ tasks: [{ id: 'old' }] }))
-      .mockResolvedValue(errResponse(400, 'bad'));
-    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch);
+  it('initData читается синхронно при каждом вызове (без ожидания)', async () => {
+    let current = '';
+    const fetchImpl = vi.fn(async () => okResponse({ tasks: [] }));
+    const { loader } = makeLoader(fetchImpl as unknown as typeof fetch, {
+      getInitData: () => current,
+    });
 
-    expect(loader.peek('ws-1', true)).toBeNull();
+    await expect(loader.load('ws-1', { partial: true })).rejects.toBeInstanceOf(NoInitDataError);
+    expect(fetchImpl).not.toHaveBeenCalled();
 
+    // initData появился позже — следующий вызов обязан его увидеть.
+    current = 'init-data-late';
     await loader.load('ws-1', { partial: true });
-    expect(loader.peek('ws-1', true)?.payload.tasks?.[0].id).toBe('old');
-    expect(loader.peek('ws-1', true)!.ageMs).toBeLessThan(1000);
 
-    await expect(loader.load('ws-1', { partial: true })).rejects.toThrow('bad');
-    // Сбой не затирает последний известный ответ.
-    expect(loader.peek('ws-1', true)?.payload.tasks?.[0].id).toBe('old');
-    // Другой режим/доска — отдельные ключи.
-    expect(loader.peek('ws-1', false)).toBeNull();
-    expect(loader.peek('ws-2', true)).toBeNull();
-  });
-
-  it('ключи кэша различают доску и режим', () => {
-    expect(boardDataQueryKey('ws-1', true)).not.toEqual(boardDataQueryKey('ws-1', false));
-    expect(boardDataQueryKey('ws-1', true)).not.toEqual(boardDataQueryKey('ws-2', true));
-    expect(boardDataQueryKey(undefined, false)).toEqual(['board-data', 'all', 'full']);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const body = JSON.parse((fetchImpl as any).mock.calls[0][1].body);
+    expect(body.init_data).toBe('init-data-late');
   });
 });
 
@@ -249,51 +258,5 @@ describe('shouldApplyBoardResult: какой ответ применять к с
     const args = { workspaceId: undefined, partial: true, activeWorkspaceId: 'ws-1' };
     expect(shouldApplyBoardResult({ ...args, isLatestUnscoped: false })).toBe(false);
     expect(shouldApplyBoardResult({ ...args, isLatestUnscoped: true })).toBe(true);
-  });
-});
-
-describe('deriveDataStatus', () => {
-  const ready = {
-    firstLoadDone: true,
-    isSwitchingWorkspace: false,
-    hasMetrics: true,
-    dataError: null,
-    pendingLoads: 0,
-  };
-
-  it('ready / refreshing', () => {
-    expect(deriveDataStatus(ready)).toBe('ready');
-    expect(deriveDataStatus({ ...ready, pendingLoads: 1 })).toBe('refreshing');
-  });
-
-  it('первая загрузка и смена непрогретой доски — loading', () => {
-    expect(deriveDataStatus({ ...ready, firstLoadDone: false, hasMetrics: false })).toBe('loading');
-    expect(deriveDataStatus({ ...ready, isSwitchingWorkspace: true })).toBe('loading');
-  });
-
-  it('error только когда показать нечего', () => {
-    expect(deriveDataStatus({ ...ready, firstLoadDone: false, hasMetrics: false, dataError: 'x' })).toBe('error');
-    expect(deriveDataStatus({ ...ready, hasMetrics: false, dataError: 'x' })).toBe('error');
-  });
-
-  it('сбой фонового обновления при наличии данных — НЕ error', () => {
-    expect(deriveDataStatus({ ...ready, dataError: 'timeout', pendingLoads: 0 })).toBe('ready');
-    expect(deriveDataStatus({ ...ready, dataError: 'timeout', pendingLoads: 1 })).toBe('refreshing');
-  });
-
-  it('доска с задачами, но без метрик: ошибка не закрывает доску', () => {
-    expect(
-      deriveDataStatus({ ...ready, hasMetrics: false, hasTasks: true, dataError: 'board_unavailable' }),
-    ).toBe('ready');
-  });
-
-  it('ни задач, ни метрик — экран ошибки', () => {
-    expect(
-      deriveDataStatus({ ...ready, hasMetrics: false, hasTasks: false, dataError: 'board_unavailable' }),
-    ).toBe('error');
-  });
-
-  it('во время смены доски старая ошибка не перекрывает загрузку', () => {
-    expect(deriveDataStatus({ ...ready, hasMetrics: false, dataError: 'old', isSwitchingWorkspace: true })).toBe('loading');
   });
 });

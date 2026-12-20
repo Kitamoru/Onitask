@@ -24,13 +24,11 @@ import {
 import { BOARD_COUNTS_QUERY_KEY, fetchBoardCounts } from '@/lib/api/boardCounts';
 import { createLatestLoadGuard } from '@/lib/latestLoadGuard';
 import {
-  BOARD_CACHE_PAINT_MAX_AGE_MS,
   NoInitDataError,
   createBoardLoader,
   shouldApplyBoardResult,
   type BoardPayload,
 } from '@/lib/boardLoader';
-import { createInitDataGate } from '@/lib/initDataGate';
 import { deriveDataStatus, type DataStatus } from '@/lib/dataStatus';
 
 /**
@@ -283,11 +281,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const { data: authData, isLoading: isLoadingAuth, initData } = useTelegramAuth();
 
   // initData приходит из SDK Telegram отдельной веткой React и может
-  // отставать от auth-ответа. Gate позволяет дождаться его, а не отказаться
-  // от загрузки доски (см. lib/initDataGate.ts).
-  const initDataGateRef = useRef(createInitDataGate());
+  // отставать от auth-ответа. Как и до 14.12 — берём ТЕКУЩЕЕ значение без
+  // ожидания (гейт initDataGate удалён). Если его ещё нет, загрузка доски
+  // повторится, когда initData появится: эффект авторизации ниже зависит от
+  // initData. Без этого повтора доска осталась бы пустой навсегда.
+  const initDataRef = useRef('');
   useEffect(() => {
-    initDataGateRef.current.set(initData);
+    initDataRef.current = initData;
   }, [initData]);
 
   const loadGuardRef = useRef(createLatestLoadGuard());
@@ -315,7 +315,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   // переход на /boards рисуется мгновенно из кэша (блюр-заглушки не показываются).
   useEffect(() => {
     if (!state._firstLoadDone) return;
-    const initData = initDataGateRef.current.current();
+    const initData = initDataRef.current;
     if (!initData) return;
     void queryClient.prefetchQuery({
       queryKey: BOARD_COUNTS_QUERY_KEY,
@@ -323,17 +323,12 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     });
   }, [state._firstLoadDone, queryClient]);
 
-  // Сетевой слой загрузки доски (lib/boardLoader.ts): один запрос на ключ
-  // «доска + режим», запросы разных досок друг друга не отменяют, один повтор
-  // только при временном сбое, последний ответ по доске лежит в кэше.
+  // Сетевой слой загрузки доски (lib/boardLoader.ts): прямой запрос my-data,
+  // один повтор только при временном сбое. React Query и кэш ответов убраны
+  // (откат к поведению до 14.12).
   const loader = useMemo(
-    () =>
-      createBoardLoader({
-        queryClient,
-        getInitData: async () =>
-          initDataGateRef.current.current() || (await initDataGateRef.current.wait()),
-      }),
-    [queryClient],
+    () => createBoardLoader({ getInitData: () => initDataRef.current }),
+    [],
   );
 
   // Сколько загрузок сейчас в полёте — для dataStatus «refreshing».
@@ -514,14 +509,15 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       // forever — infinite loading for every new user (fixes onboarding bug).
       dispatch({ type: 'SET_FIRST_LOAD_DONE', payload: true });
     }
-  }, [authData?.worker?.id, authData?.launch_context?.workspace_id, workspacesKey, loadBoardsData]);
+    // initData в зависимостях: без него загрузка доски, отказавшаяся из-за
+    // отсутствия initData, никогда не повторилась бы (доска пустая).
+  }, [authData?.worker?.id, authData?.launch_context?.workspace_id, workspacesKey, initData, loadBoardsData]);
 
   const setActiveWorkspace = useCallback(
     async (workspaceId: string) => {
-      const currentInitData = initDataGateRef.current.current()
-        || await initDataGateRef.current.wait();
+      const currentInitData = initDataRef.current;
       if (!currentInitData) {
-        console.warn('[DataContext] setActiveWorkspace: initData не появился — грузить доску нечем');
+        console.warn('[DataContext] setActiveWorkspace: initData ещё не пришёл — грузить доску нечем');
         return;
       }
 
@@ -537,19 +533,11 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
       activeWorkspaceIdRef.current = workspaceId;
       dispatch({ type: 'SET_ACTIVE_WORKSPACE', payload: workspaceId });
 
-      // Stale-while-revalidate: если по этой доске есть свежий ответ в кэше
-      // загрузчика — показываем его сразу, а актуальные данные подтягиваем в
-      // фоне. Пустой стор и оверлей смены доски нужны только когда показать
-      // нечего (первая загрузка этой доски).
-      const cached = loader.peek(workspaceId, true);
-      const paintFromCache = cached !== null && cached.ageMs < BOARD_CACHE_PAINT_MAX_AGE_MS;
-      if (paintFromCache && cached) {
-        applyBoardPayload(cached.payload, workspaceId, true);
-      } else {
-        dispatch({ type: 'SET_METRICS', payload: null });
-        dispatch({ type: 'SET_TASKS', payload: [] });
-        setIsSwitchingWorkspace(true);
-      }
+      // Как и до 14.12: кэша ответов нет — стор очищается, показывается
+      // оверлей смены доски, данные приходят новым запросом.
+      dispatch({ type: 'SET_METRICS', payload: null });
+      dispatch({ type: 'SET_TASKS', payload: [] });
+      setIsSwitchingWorkspace(true);
 
       activeWorkspaceSaveRef.current = activeWorkspaceSaveRef.current.then(async () => {
         try {
