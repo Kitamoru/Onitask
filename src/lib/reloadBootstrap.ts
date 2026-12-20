@@ -348,6 +348,8 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   }
   checkBuild();
   setInterval(checkBuild, ${BUILD_CHECK_INTERVAL_MS});
+  // Момент старта документа: от него считаем, сколько экран был пустым.
+  var BOOT_AT = Date.now();
   report("boot");
 
   // ТЕЛЕМЕТРИЯ УХОДА. Платформа (Telegram/ОС) может закрыть или перезагрузить
@@ -367,6 +369,18 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     report("unload", { cause: cause, visibility: vis, navType: ni.navType, doc: DOC_ID });
   }
   window.addEventListener("pagehide", function () { reportUnload("pagehide"); });
+  // Документ стал видимым, но приложение ещё НЕ смонтировалось - значит
+  // пользователь смотрит на пустой (чёрный) экран. Это разные состояния, и
+  // без отчёта они неразличимы: и загрузка доски, и сбой загрузки чанка
+  // выглядят одинаково - «ничего не видно».
+  document.addEventListener("visibilitychange", function () {
+    if (document.visibilityState !== "visible") return;
+    report("visible", {
+      mounted: mounted(),
+      ready: ready(),
+      sinceBootMs: Date.now() - BOOT_AT
+    });
+  });
   document.addEventListener("visibilitychange", function () {
     if (document.visibilityState === "hidden") reportUnload("hidden");
     if (document.visibilityState === "visible") checkBuild();
