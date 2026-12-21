@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useContext, useEffect, useState, useRef, ReactNode } from "react";
+import { initTelegramSdkOnce } from "@/lib/telegramSdkInit";
 
 /**
  * TelegramThemeProvider — Context provider for Telegram WebApp theme + viewport integration.
@@ -64,9 +65,9 @@ export function TelegramThemeProvider({ children }: { children: ReactNode }) {
     const tg = (window as any).Telegram?.WebApp;
     if (!tg) return;
 
-    // Initialize: ready + expand + disable swipes
-    tg.ready();
-    tg.expand();
+    // Initialize: стартовые вызовы SDK — один раз на документ (общий модуль,
+    // второй вызов ничего не делает), свайпы отключаем здесь.
+    initTelegramSdkOnce(tg);
     tg.disableVerticalSwipes?.();
 
     // Match Telegram's own chrome (header + background above the webview) to
