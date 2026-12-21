@@ -45,9 +45,10 @@ export default function OnitaskLoader() {
               <div className={styles.logoGlow} />
             </div>
 
+            {/* Надписей нет: по решению владельца (21.12.2026) «ONITASK» и
+                «Загрузка...» убраны - они не помогали, а выглядели плохо.
+                Остаются логотип и анимированные точки индикатора. */}
             <div className={styles.status}>
-              <div className={styles.brand}>ONITASK</div>
-              <div className={styles.loadingText}>Загрузка...</div>
               <div className={styles.dots}>
                 {[0, 1, 2].map((i) => (
                   <span
