@@ -404,6 +404,86 @@ export function isChunkLoadError(error: { name?: string; message?: string } | nu
  * Ставится клиентским кодом, когда интерфейс отрисован. Inline-скрипт читает
  * этот флаг, чтобы отличить здоровый документ от неотрисованного.
  */
+/**
+ * Можно ли считать инцидент закрытым и восстановить бюджет перезагрузок.
+ *
+ * Раньше бюджет восстанавливался только таймером «документ прожил 15 с и
+ * отметил готовность». ФАКТ (логи Production 21.12.2026): документ уходит с
+ * экрана через 0,3-2,5 с после готовности (pagehide при visibility=visible,
+ * без нашей перезагрузки) — то есть таймер не срабатывал НИКОГДА, бюджет
+ * не восстанавливался, и после трёх попыток автоматическое восстановление
+ * отключалось навсегда.
+ *
+ * Теперь инцидент закрывается самим фактом готовности документа, но только
+ * если клиент не отстаёт от серверной сборки: документ на старом бандле
+ * «здоров» лишь до следующей проверки сборки, и восстановленный бюджет дал
+ * бы петлю перезагрузок.
+ */
+export function shouldRestoreBudget(args: {
+  ready: boolean;
+  initiated: boolean;
+  serverBuild: string | null;
+  embeddedBuild: string | null;
+}): boolean {
+  if (!args.ready || args.initiated) return false;
+  const server = args.serverBuild ?? null;
+  const embedded = args.embeddedBuild ?? null;
+  // Серверная сборка ещё не известна — считаем, что клиент не отстал:
+  // проверка сборки уходит сразу при старте документа.
+  if (server === null) return true;
+  return server === embedded;
+}
+
+/**
+ * Восстановить бюджет перезагрузок: счётчик попыток, гард по сборке и
+ * служебные параметры адреса.
+ *
+ * Вызывается из markAppReady — то есть в момент, когда интерфейс уже на
+ * экране. Возвращает false, если бюджет восстанавливать нельзя (документ
+ * инициировал перезагрузку или клиент отстаёт от серверной сборки).
+ */
+export function restoreReloadBudget(win: unknown): boolean {
+  const w = win as Record<string, unknown> | null | undefined;
+  if (!w) return false;
+  const state = getReloadWindowState(w);
+  if (
+    !shouldRestoreBudget({
+      ready: true,
+      initiated: state.initiated,
+      serverBuild: state.serverBuild,
+      embeddedBuild: BUILD_SHA,
+    })
+  ) {
+    return false;
+  }
+  state.attempts = 0;
+  let storage: ReloadStorage | null = null;
+  try {
+    storage = (w.sessionStorage as ReloadStorage) ?? null;
+  } catch {
+    storage = null;
+  }
+  writeStoredCounter(storage, { attempts: 0, lastAt: 0 });
+  writeStoredBuild(storage, null);
+  try {
+    const history = w.history as
+      | { replaceState?: (data: unknown, title: string, url: string) => void }
+      | undefined;
+    const href = (w.location as { href?: string } | undefined)?.href;
+    if (history?.replaceState && typeof href === 'string') {
+      const url = new URL(href);
+      if (url.searchParams.has(FRESH_PARAM) || url.searchParams.has(BUILD_PARAM)) {
+        url.searchParams.delete(FRESH_PARAM);
+        url.searchParams.delete(BUILD_PARAM);
+        history.replaceState(null, '', url.toString());
+      }
+    }
+  } catch {
+    /* адрес не критичен — счётчик уже сброшен в хранилище */
+  }
+  return true;
+}
+
 export function markAppReady(win: unknown, extra?: Record<string, unknown>): void {
   const w = win as Record<string, unknown> | null | undefined;
   if (!w) return;
@@ -413,6 +493,9 @@ export function markAppReady(win: unknown, extra?: Record<string, unknown>): voi
     /* окно заморожено — отметить нечем */
     return;
   }
+  // Документ здоров — инцидент закрыт, бюджет восстанавливаем сразу, а не
+  // по таймеру «прожил 15 с» (который при подмене документа не срабатывал).
+  restoreReloadBudget(w);
   reportReady(w, extra);
 }
 

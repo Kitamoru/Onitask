@@ -127,3 +127,111 @@ describe('отчёт серверного скрипта протухшего д
     expect(reloaded).toBe(0);
   });
 });
+
+/**
+ * Общий бюджет с inline-скриптом (21.12.2026).
+ *
+ * Раньше скрипт считал попытки только по `_r` в адресе, а inline-скрипт при
+ * старте документа вычищал `_r` из адреса (счётчик переезжал в
+ * sessionStorage). Этот путь всегда видел «попытку 0» и перезагружал документ
+ * без предела — петля не была ограничена ничем.
+ */
+describe('общий бюджет: счётчик из хранилища и состояния окна', () => {
+  interface EnvResult {
+    replaced: string[];
+    reloaded: number;
+    beacons: { url: string; body: string }[];
+    store: Map<string, string>;
+    state: { attempts: number; initiated: boolean } | null;
+  }
+
+  function runWithEnv(
+    href: string,
+    opts: { storage?: Record<string, string>; state?: { attempts: number; initiated: boolean } },
+  ): EnvResult {
+    const replaced: string[] = [];
+    const beacons: { url: string; body: string }[] = [];
+    const store = new Map(Object.entries(opts.storage ?? {}));
+    let reloaded = 0;
+    const win: Record<string, unknown> = {
+      location: {
+        href,
+        replace: (url: string) => {
+          replaced.push(url);
+        },
+        reload: () => {
+          reloaded += 1;
+        },
+      },
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      },
+    };
+    if (opts.state) win['__onitask_reload_state'] = { ...opts.state };
+    const nav = {
+      sendBeacon: (url: string, blob: { parts: string[] }) => {
+        beacons.push({ url, body: blob.parts.join('') });
+        return true;
+      },
+    };
+    class FakeBlob {
+      parts: string[];
+      constructor(parts: string[]) {
+        this.parts = parts;
+      }
+    }
+    // eslint-disable-next-line no-new-func
+    const fn = new Function('window', 'navigator', 'Blob', 'URL', STALE_CHUNK_RELOAD_SCRIPT);
+    fn(win, nav, FakeBlob, URL);
+    return {
+      replaced,
+      reloaded,
+      beacons,
+      store,
+      state: (win['__onitask_reload_state'] as EnvResult['state']) ?? null,
+    };
+  }
+
+  it('бюджет исчерпан в хранилище, адрес чистый — перезагрузки НЕТ', () => {
+    // Ровно тот случай, который раньше давал бесконечную петлю.
+    const { replaced, reloaded, beacons } = runWithEnv('https://onitask.vercel.app/boards', {
+      storage: { 'onitask:reload-n': '3' },
+    });
+
+    expect(replaced.length).toBe(0);
+    expect(reloaded).toBe(0);
+    expect(beacons.length).toBe(0);
+  });
+
+  it('бюджет исчерпан в состоянии окна — перезагрузки НЕТ', () => {
+    const { replaced } = runWithEnv('https://onitask.vercel.app/boards', {
+      state: { attempts: 3, initiated: false },
+    });
+
+    expect(replaced.length).toBe(0);
+  });
+
+  it('счётчик из хранилища продолжается в адресе', () => {
+    const { replaced } = runWithEnv('https://onitask.vercel.app/boards', {
+      storage: { 'onitask:reload-n': '1' },
+    });
+
+    expect(replaced.length).toBe(1);
+    expect(new URL(replaced[0]).searchParams.get('_r')).toMatch(/^\d+\.2$/);
+  });
+
+  it('попытка записывается в хранилище и состояние окна', () => {
+    const { replaced, store, state } = runWithEnv('https://onitask.vercel.app/boards', {
+      state: { attempts: 0, initiated: false },
+    });
+
+    expect(replaced.length).toBe(1);
+    expect(store.get('onitask:reload-n')).toBe('1');
+    expect(store.get('onitask:reload-at')).toBeTruthy();
+    expect(state?.attempts).toBe(1);
+    expect(state?.initiated).toBe(true);
+  });
+});

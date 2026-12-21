@@ -308,6 +308,64 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     if (newGuard) write(KEY_BUILD, newGuard);
     return true;
   }
+  // ЗДОРОВЫЙ документ: готов, перезагрузку не инициировал и не отстаёт от
+  // серверной сборки. Только в таком документе инцидент считается закрытым.
+  function healthy() {
+    if (state().initiated) return false;
+    if (!ready()) return false;
+    var server = state().serverBuild;
+    return server === null || server === BUILD;
+  }
+
+  // Ручная перезагрузка с кнопки запасного экрана: бюджет не применяем —
+  // её инициировал человек.
+  function manualReload() {
+    var u;
+    try { u = new URL(href()); } catch (e) {
+      try { window.location.reload(); } catch (e2) {}
+      return;
+    }
+    u.searchParams.set(FRESH, String(Date.now()) + "." + String(counter().attempts + 1));
+    state().initiated = true;
+    if (!navigate(u.toString())) {
+      state().initiated = false;
+      try { window.location.reload(); } catch (e3) {}
+    }
+  }
+
+  // ЗАПАСНОЙ ЭКРАН. Документ сломан (чанк не пришёл, приложение не
+  // смонтировалось), а перезагрузить его нельзя — бюджет исчерпан или гард
+  // по сборке. Раньше в этом состоянии пользователь видел пустой тёмный
+  // экран без единой надписи. Теперь — сообщение и кнопка: экран не может
+  // быть «чёрным» ни при каком исходе.
+  var fallbackShown = false;
+  function showFallback(cause) {
+    if (fallbackShown) return;
+    if (ready() || mounted()) return;
+    fallbackShown = true;
+    report("fallback", { cause: cause || "unknown" });
+    try {
+      if (!document || !document.body || !document.createElement) return;
+      var box = document.createElement("div");
+      box.setAttribute("data-onitask-fallback", "1");
+      box.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;background:#0A0A0A;color:#FAFAFA;font-family:system-ui,sans-serif;text-align:center;";
+      var title = document.createElement("div");
+      title.textContent = "Не удалось загрузить приложение";
+      title.style.cssText = "font-size:16px;font-weight:600;";
+      var hint = document.createElement("div");
+      hint.textContent = "Нажмите «Перезагрузить» — приложение запросит свежую версию.";
+      hint.style.cssText = "font-size:13px;color:#8B8B8B;max-width:320px;";
+      var button = document.createElement("button");
+      button.textContent = "Перезагрузить";
+      button.style.cssText = "padding:10px 18px;border-radius:10px;border:1px solid #2A2A2A;background:#141414;color:#FAFAFA;font-size:14px;cursor:pointer;";
+      button.onclick = function () { manualReload(); };
+      box.appendChild(title);
+      box.appendChild(hint);
+      box.appendChild(button);
+      document.body.appendChild(box);
+    } catch (e) {}
+  }
+
   function isChunkText(text) {
     return CHUNK_RE.test(text || "");
   }
@@ -320,7 +378,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     var src = t.src || t.href || "";
     if (src.indexOf("/_next/static/chunks/") !== -1) {
       report("chunk", { src: src });
-      reload(null, "chunk");
+      if (!reload(null, "chunk")) showFallback("chunk");
     }
   }
   // Ошибка при динамическом импорте (Next.js: TypeError, текст про chunk).
@@ -329,7 +387,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     var text = (r && (r.name || "")) + " " + (r && (r.message || ""));
     if (isChunkText(text)) {
       report("rejection", { text: text.slice(0, 200) });
-      reload(null, "rejection");
+      if (!reload(null, "rejection")) showFallback("rejection");
     }
   }
   window.addEventListener("error", onResourceError, true);
@@ -427,17 +485,17 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   setTimeout(function () {
     if (mounted() || ready()) return;
     report("watchdog");
-    reload(null, "watchdog");
+    if (!reload(null, "watchdog")) showFallback("watchdog");
   }, WATCHDOG);
 
   // Инцидент закрыт: документ живёт без перезагрузок — бюджет восстанавливаем,
   // иначе следующий деплой уже не смог бы перезагрузиться сам.
   setTimeout(function () {
-    if (state().initiated) return;
-    // Только в здоровом документе: приложение отметило готовность.
-    // Иначе каждый новый документ снова «тихо ждал» бы 15 с и обнулял
-    // счётчик — сторож перезагружал бы страницу бесконечно.
-    if (!ready()) return;
+    // Только в здоровом документе: приложение отметило готовность и клиент
+    // не отстаёт от серверной сборки. Иначе каждый новый документ снова
+    // «тихо ждал» бы 15 с и обнулял счётчик — сторож перезагружал бы
+    // страницу бесконечно.
+    if (!healthy()) return;
     state().attempts = 0;
     write(KEY_AT, "0");
     write(KEY_N, "0");

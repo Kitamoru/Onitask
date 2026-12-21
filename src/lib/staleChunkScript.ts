@@ -11,18 +11,40 @@
 // Скрипт самодостаточен: он должен работать и в документе, открытом до
 // появления любого фикса, поэтому не зависит ни от чего в приложении.
 //
-// Бюджет: не больше 3 перезагрузок (счётчик попыток в параметре `_r`) —
-// иначе невосстановимый документ замкнул бы петлю.
+// БЮДЖЕТ — ОБЩИЙ С INLINE-СКРИПТОМ (src/lib/reloadBootstrap.ts).
+// Раньше скрипт считал попытки ТОЛЬКО по параметру `_r` в адресе, а
+// inline-скрипт при старте каждого документа вычищал `_r` из адреса
+// (счётчик переезжал в sessionStorage). В результате этот путь видел всегда
+// «попытку 0» и перезагружал документ без предела — то есть петля
+// перезагрузок не была ограничена ничем. Теперь счётчик читается из всех
+// носителей (адрес, sessionStorage, состояние окна) и пишется во все.
 
 /** Скрипт перезагрузки документа, чьи чанки удалены деплоем. */
 export const STALE_CHUNK_RELOAD_SCRIPT = `(function () {
   try {
+    var MAX = 3;
+    var KEY_N = "onitask:reload-n";
+    var KEY_AT = "onitask:reload-at";
+    var STATE = "__onitask_reload_state";
     var u = new URL(window.location.href);
     var raw = u.searchParams.get("_r") || "";
     var parts = raw.split(".");
     var n = parts.length > 1 ? parseInt(parts[1], 10) : 0;
     if (isNaN(n)) n = 0;
-    if (n >= 3) return;
+    // Общий бюджет: счётчик мог уехать из адреса в хранилище или в состояние
+    // окна (inline-скрипт чистит служебные параметры при старте документа).
+    try {
+      var s = window.sessionStorage;
+      if (s) {
+        var stored = parseInt(s.getItem(KEY_N) || "0", 10);
+        if (!isNaN(stored) && stored > n) n = stored;
+      }
+    } catch (e) {}
+    try {
+      var st = window[STATE];
+      if (st && typeof st.attempts === "number" && st.attempts > n) n = st.attempts;
+    } catch (e) {}
+    if (n >= MAX) return;
     // Отчёт на сервер: этот путь был единственным «немым» — по логам не было
     // видно, что документ перезагрузился из-за удалённого чанка.
     try {
@@ -31,7 +53,24 @@ export const STALE_CHUNK_RELOAD_SCRIPT = `(function () {
         navigator.sendBeacon("/api/debug/boot", new Blob([payload], { type: "application/json" }));
       }
     } catch (e) {}
-    u.searchParams.set("_r", String(Date.now()) + "." + String(n + 1));
+    var now = Date.now();
+    u.searchParams.set("_r", String(now) + "." + String(n + 1));
+    // Попытку считаем и в остальных носителях — иначе следующий документ
+    // снова увидит «попытку 0» и петля не будет ограничена.
+    try {
+      var s2 = window.sessionStorage;
+      if (s2) {
+        s2.setItem(KEY_N, String(n + 1));
+        s2.setItem(KEY_AT, String(now));
+      }
+    } catch (e) {}
+    try {
+      var st2 = window[STATE];
+      if (st2 && typeof st2 === "object") {
+        st2.attempts = n + 1;
+        st2.initiated = true;
+      }
+    } catch (e) {}
     window.location.replace(u.toString());
   } catch (e) {
     try { window.location.reload(); } catch (e2) {}

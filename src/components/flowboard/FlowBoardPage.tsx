@@ -7,7 +7,7 @@ import { AttentionPrefetch, AttentionQueueSheet, AttentionWidget } from '@/compo
 import { TaskSearch } from '@/components/search';
 import { StreamView } from '@/components/stream';
 import { useSearchActive } from '@/components/shared/SearchActiveContext';
-import { OrbitLoader } from '@/components/shared/OrbitLoader';
+import { BoardLoadingScreen } from '@/components/shared/BoardLoadingScreen';
 import { reportScreenState } from '@/lib/screenReport';
 import {
   boardBootMetricsSnapshot,
@@ -921,40 +921,11 @@ function FlowBoardPageContent() {
   }
 
   if (!hasBoardData && (authLoading || (!firstLoadDone && !dataError))) {
-    // Экран загрузки. Это НЕ «чёрный экран» и не поломка: приложение ещё
-    // грузит доску, и в этот момент пользователь обязан видеть, что оно
-    // живо. Поэтому вместо молчаливого тёмного фона — крупный лоадер,
-    // название и подпись. Фон остаётся тёмным (тема приложения), но
-    // экран перестаёт выглядеть как пустота.
-    return (
-      <div
-        className="flex flex-col items-center justify-center h-full min-h-dvh gap-3"
-        style={{ backgroundColor: 'var(--color-bg-primary-dark, #0A0A0A)' }}
-      >
-        <OrbitLoader size={56} label="Загрузка доски" />
-        <p
-          style={{
-            color: 'var(--color-text-primary, #FAFAFA)',
-            fontSize: 15,
-            fontWeight: 600,
-            fontFamily: 'system-ui',
-            margin: 0,
-          }}
-        >
-          Онитаск
-        </p>
-        <p
-          style={{
-            color: 'var(--color-text-muted, #8B8B8B)',
-            fontSize: 13,
-            fontFamily: 'system-ui',
-            margin: 0,
-          }}
-        >
-          Загрузка доски…
-        </p>
-      </div>
-    );
+    // Экран загрузки — тот же оверлей, что и глобальный (BoardLoadingScreen).
+    // Раньше здесь был собственный полноэкранный экран с другим лоадером:
+    // когда глобальный оверлей снимался раньше, чем доска готова,
+    // пользователь видел смену одной картинки на другую.
+    return <BoardLoadingScreen />;
   }
 
   // Data error state — first load failed, show retry option

@@ -41,6 +41,8 @@ import {
   mergeCounters,
   parseFreshCounter,
   readStoredCounter,
+  restoreReloadBudget,
+  shouldRestoreBudget,
   stripReloadParams,
   writeStoredCounter,
 } from '@/lib/reloadPolicy';
@@ -1451,5 +1453,219 @@ describe('отчёт о причине перезагрузки', () => {
     const reloads = sandbox.reports().filter((r) => r.reason === 'reload');
     expect(reloads.length).toBeGreaterThan(0);
     for (const report of reloads) expect(report.cause).toBeTruthy();
+  });
+});
+
+/**
+ * Восстановление бюджета в здоровом документе (21.12.2026).
+ *
+ * ФАКТ по логам Production: документ уходит с экрана через 0,3-2,5 с после
+ * готовности, поэтому таймер «прожил 15 с» не срабатывал никогда и бюджет
+ * не восстанавливался — после трёх попыток автоматическое восстановление
+ * отключалось навсегда.
+ */
+describe('бюджет восстанавливается в здоровом документе', () => {
+  function createReadyWindow(storage: Record<string, string>) {
+    const store = new Map(Object.entries(storage));
+    let href = 'https://onitask.vercel.app/boards?_r=1000.3&_rb=bbb222';
+    const win: Record<string, unknown> = {
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      },
+      location: { get href() { return href; } },
+      history: {
+        replaceState: (_a: unknown, _b: unknown, url: string) => {
+          href = url;
+        },
+      },
+      fetch: () => Promise.resolve({ ok: true }),
+    };
+    return { win, store, href: () => href };
+  }
+
+  it('готовый документ сбрасывает счётчик, гард и служебные параметры', () => {
+    const env = createReadyWindow({
+      [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS),
+      [RELOAD_AT_KEY]: '1000',
+      [RELOAD_FOR_BUILD_KEY]: 'bbb222',
+    });
+
+    markAppReady(env.win);
+
+    expect(env.store.get(RELOAD_COUNT_KEY)).toBe('0');
+    expect(env.store.get(RELOAD_AT_KEY)).toBe('0');
+    expect(env.store.get(RELOAD_FOR_BUILD_KEY)).toBe('');
+    expect(new URL(env.href()).searchParams.has(FRESH_PARAM)).toBe(false);
+    expect(new URL(env.href()).searchParams.has(BUILD_PARAM)).toBe(false);
+  });
+
+  it('клиент отстаёт от серверной сборки — бюджет НЕ восстанавливается', () => {
+    // Иначе документ на старом бандле «здоров» до следующей проверки сборки,
+    // и восстановленный бюджет дал бы петлю перезагрузок.
+    const env = createReadyWindow({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) });
+    env.win[RELOAD_STATE_KEY] = { initiated: false, serverBuild: 'bbb222', attempts: 3 };
+
+    markAppReady(env.win);
+
+    expect(env.store.get(RELOAD_COUNT_KEY)).toBe(String(RELOAD_MAX_ATTEMPTS));
+  });
+
+  it('документ уже инициировал перезагрузку — бюджет НЕ восстанавливается', () => {
+    const env = createReadyWindow({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) });
+    env.win[RELOAD_STATE_KEY] = { initiated: true, serverBuild: null, attempts: 3 };
+
+    expect(restoreReloadBudget(env.win)).toBe(false);
+    expect(env.store.get(RELOAD_COUNT_KEY)).toBe(String(RELOAD_MAX_ATTEMPTS));
+  });
+
+  it('shouldRestoreBudget: правило целиком', () => {
+    expect(
+      shouldRestoreBudget({ ready: true, initiated: false, serverBuild: null, embeddedBuild: 'aaa' }),
+    ).toBe(true);
+    expect(
+      shouldRestoreBudget({ ready: true, initiated: false, serverBuild: 'aaa', embeddedBuild: 'aaa' }),
+    ).toBe(true);
+    expect(
+      shouldRestoreBudget({ ready: true, initiated: false, serverBuild: 'bbb', embeddedBuild: 'aaa' }),
+    ).toBe(false);
+    expect(
+      shouldRestoreBudget({ ready: false, initiated: false, serverBuild: 'aaa', embeddedBuild: 'aaa' }),
+    ).toBe(false);
+    expect(
+      shouldRestoreBudget({ ready: true, initiated: true, serverBuild: 'aaa', embeddedBuild: 'aaa' }),
+    ).toBe(false);
+  });
+});
+
+/**
+ * Запасной экран: сломанный документ, который нельзя перезагрузить.
+ *
+ * Раньше в этом состоянии пользователь видел пустой тёмный экран без надписей.
+ * Теперь документ обязан показать сообщение и кнопку — чёрного экрана быть не
+ * может ни при каком исходе.
+ */
+describe('запасной экран вместо чёрного', () => {
+  interface DomNode {
+    tag: string;
+    attrs: Record<string, string>;
+    children: DomNode[];
+    textContent: string;
+    style: Record<string, string>;
+    onclick?: () => void;
+  }
+
+  function runWithDom(storage: Record<string, string> = {}) {
+    const replaced: string[] = [];
+    const appended: DomNode[] = [];
+    const listeners: Record<string, ((e: unknown) => void)[]> = {};
+    const store = new Map(Object.entries(storage));
+
+    const makeNode = (tag: string): DomNode => {
+      const node: DomNode = { tag, attrs: {}, children: [], textContent: '', style: {} };
+      return node;
+    };
+
+    const doc = {
+      visibilityState: 'visible',
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        (listeners[type] ??= []).push(fn);
+      },
+      body: {
+        appendChild: (node: DomNode) => {
+          appended.push(node);
+        },
+      },
+      createElement: (tag: string) => {
+        const node = makeNode(tag);
+        (node as unknown as { setAttribute: (k: string, v: string) => void }).setAttribute = (
+          k: string,
+          v: string,
+        ) => {
+          node.attrs[k] = v;
+        };
+        (node as unknown as { appendChild: (c: DomNode) => void }).appendChild = (c: DomNode) => {
+          node.children.push(c);
+        };
+        return node;
+      },
+    };
+
+    const win: Record<string, unknown> = {
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      },
+      location: {
+        href: 'https://onitask.vercel.app/boards',
+        replace: (url: string) => {
+          replaced.push(url);
+        },
+        assign: (url: string) => {
+          replaced.push(url);
+        },
+        reload: () => {},
+      },
+      history: { replaceState: () => {} },
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        (listeners[type] ??= []).push(fn);
+      },
+    };
+
+    const fetchMock = async () => ({ ok: true, json: async () => ({ build: EMBEDDED }) });
+    const script = buildReloadBootstrapScript(EMBEDDED);
+    // eslint-disable-next-line no-new-func
+    const fn = new Function(
+      'window', 'document', 'fetch', 'setInterval', 'setTimeout', 'URL', 'performance',
+      script,
+    );
+    fn(win, doc, fetchMock, () => {}, () => {}, URL, { getEntriesByType: () => [] });
+
+    return {
+      win,
+      appended,
+      replaced,
+      store,
+      fire: (type: string, event: unknown) => {
+        for (const listener of listeners[type] ?? []) listener(event);
+      },
+    };
+  }
+
+  it('бюджет исчерпан + ошибка чанка: на экране сообщение и кнопка', () => {
+    const env = runWithDom({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) });
+
+    env.fire('error', chunkScriptError());
+
+    expect(env.replaced.length).toBe(0);
+    expect(env.appended.length).toBe(1);
+    const box = env.appended[0];
+    expect(box.attrs['data-onitask-fallback']).toBe('1');
+    expect(box.children.map((c) => c.tag)).toEqual(['div', 'div', 'button']);
+    expect(box.children[2].textContent).toBe('Перезагрузить');
+  });
+
+  it('кнопка запасного экрана перезагружает документ вручную (бюджет не мешает)', () => {
+    const env = runWithDom({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) });
+    env.fire('error', chunkScriptError());
+
+    env.appended[0].children[2].onclick?.();
+
+    expect(env.replaced.length).toBe(1);
+    expect(new URL(env.replaced[0]).searchParams.get(FRESH_PARAM)).toBeTruthy();
+  });
+
+  it('живой документ запасной экран не показывает', () => {
+    const env = runWithDom({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) });
+    // Приложение смонтировалось: ломать нечего, живой экран не перекрываем.
+    env.win[RELOAD_APP_MOUNTED_FLAG] = true;
+
+    env.fire('error', chunkScriptError());
+
+    expect(env.appended.length).toBe(0);
   });
 });
