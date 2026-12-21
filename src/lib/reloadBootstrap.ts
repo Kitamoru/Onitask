@@ -216,6 +216,53 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     } catch (e) {}
     return info;
   }
+  // ИСТОРИЯ БРАУЗЕРА: кто её меняет и кто по ней ходит.
+  // Второй документ приходит как back_forward, то есть кто-то идёт по истории.
+  // Оборачиваем pushState/replaceState и слушаем popstate/hashchange: по ним
+  // видно, создавал ли кто-то вторую запись истории и ходил ли по ней.
+  var historyCalls = [];
+  try {
+    var h = window.history;
+    if (h && typeof h.pushState === "function" && typeof h.replaceState === "function") {
+      var origPush = h.pushState;
+      var origReplace = h.replaceState;
+      h.pushState = function (data, title, url) {
+        try {
+          historyCalls.push({
+            m: "push",
+            url: String(url).slice(0, 120),
+            at: Date.now(),
+            stack: String(new Error().stack || "").split("\\n").slice(1, 4).join(" | ").slice(0, 300)
+          });
+        } catch (e) {}
+        return origPush.apply(h, arguments);
+      };
+      h.replaceState = function (data, title, url) {
+        try {
+          historyCalls.push({
+            m: "replace",
+            url: String(url).slice(0, 120),
+            at: Date.now(),
+            stack: String(new Error().stack || "").split("\\n").slice(1, 4).join(" | ").slice(0, 300)
+          });
+        } catch (e) {}
+        return origReplace.apply(h, arguments);
+      };
+    }
+  } catch (e) {}
+  function historyLength() {
+    try { return window.history.length; } catch (e) { return null; }
+  }
+  function historyTrace() {
+    try { return historyCalls.slice(-5); } catch (e) { return []; }
+  }
+  window.addEventListener("popstate", function () {
+    report("popstate", { doc: DOC_ID, len: historyLength(), sinceBootMs: Date.now() - BOOT_AT });
+  });
+  window.addEventListener("hashchange", function () {
+    report("hashchange", { doc: DOC_ID, len: historyLength(), sinceBootMs: Date.now() - BOOT_AT });
+  });
+
   // След клиентских переходов приложения (src/lib/navTrace.ts): по нему видно,
   // был ли наш собственный переход за мгновение до ухода документа.
   function navTrace() {
@@ -270,6 +317,8 @@ export function buildReloadBootstrapScript(buildSha: string): string {
         payload.referrer = referrer();
         payload.nav = navTrace();
         payload.tg = tgState();
+        payload.historyLen = historyLength();
+        payload.history = historyTrace();
       }
       if (extra) {
         for (var key in extra) {
@@ -471,6 +520,8 @@ export function buildReloadBootstrapScript(buildSha: string): string {
       referrer: referrer(),
       nav: navTrace(),
       tg: tgState(),
+      historyLen: historyLength(),
+      history: historyTrace(),
       sinceBootMs: Date.now() - BOOT_AT
     });
   }
