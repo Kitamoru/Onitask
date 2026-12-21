@@ -234,4 +234,39 @@ describe('общий бюджет: счётчик из хранилища и с�
     expect(state?.attempts).toBe(1);
     expect(state?.initiated).toBe(true);
   });
+
+  // ФАКТ (воспроизведено в браузере): устаревший документ запрашивает сразу
+  // много чанков, и сервер на КАЖДЫЙ отдаёт этот скрипт. Скрипты выполняются в
+  // ОДНОМ окне. Без флага «уже перезагружаемся» каждый делал свою перезагрузку и
+  // увеличивал счётчик: три «_r=<ts>.1/.2/.3» за 0,3 с сжигали весь бюджет.
+  it('несколько чанков в одном документе — ровно ОДНА перезагрузка', () => {
+    const replaced: string[] = [];
+    const store = new Map<string, string>();
+    const win: Record<string, unknown> = {
+      location: {
+        href: 'https://onitask.vercel.app/',
+        replace: (url: string) => {
+          replaced.push(url);
+        },
+        reload: () => {},
+      },
+      sessionStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      },
+    };
+    class FakeBlob {
+      constructor(public parts: string[]) {}
+    }
+    const nav = { sendBeacon: () => true };
+    // eslint-disable-next-line no-new-func
+    const fn = new Function('window', 'navigator', 'Blob', 'URL', STALE_CHUNK_RELOAD_SCRIPT);
+    // «Адрес» не меняется между запусками: навигация ещё не состоялась.
+    for (let i = 0; i < 5; i += 1) fn(win, nav, FakeBlob, URL);
+
+    expect(replaced.length).toBe(1);
+    expect(store.get('onitask:reload-n')).toBe('1');
+  });
 });

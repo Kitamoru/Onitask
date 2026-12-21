@@ -40,8 +40,23 @@ export const STALE_CHUNK_RELOAD_SCRIPT = `(function () {
         if (!isNaN(stored) && stored > n) n = stored;
       }
     } catch (e) {}
+    // ОДНА перезагрузка на документ. Устаревший документ запрашивает СРАЗУ
+    // много чанков, и на каждый пропавший сервер отдаёт этот скрипт: без
+    // проверки ниже каждый экземпляр делал свою перезагрузку и увеличивал
+    // счётчик. ФАКТ (воспроизведено локально): три «_r=<ts>.1/.2/.3» подряд за
+    // 0,3 с — весь бюджет в 3 попытки сгорал в одном документе, и следующий
+    // документ уже не мог перезагрузиться (быстрое моргание, затем чёрный экран).
+    // Флаг живёт в том же состоянии окна, что и у inline-скрипта HTML.
+    var st = null;
     try {
-      var st = window[STATE];
+      st = window[STATE];
+      if (!st || typeof st !== "object") {
+        st = { initiated: false, serverBuild: null, attempts: 0 };
+        window[STATE] = st;
+      }
+    } catch (e) { st = null; }
+    if (st && st.initiated) return;
+    try {
       if (st && typeof st.attempts === "number" && st.attempts > n) n = st.attempts;
     } catch (e) {}
     if (n >= MAX) return;
