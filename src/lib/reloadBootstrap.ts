@@ -216,6 +216,34 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     } catch (e) {}
     return info;
   }
+  // След клиентских переходов приложения (src/lib/navTrace.ts): по нему видно,
+  // был ли наш собственный переход за мгновение до ухода документа.
+  function navTrace() {
+    try {
+      var t = window["__onitask_nav_trace"];
+      return Array.isArray(t) ? t.slice(-3) : [];
+    } catch (e) { return []; }
+  }
+  // Состояние Telegram Web App в момент отчёта: полноэкранный режим - главный
+  // кандидат на причину пересоздания WebView.
+  function tgState() {
+    try {
+      var tg = window.Telegram && window.Telegram.WebApp;
+      if (!tg) return null;
+      return {
+        isFullscreen: !!tg.isFullscreen,
+        version: tg.version || null,
+        expanded: !!tg.isExpanded
+      };
+    } catch (e) { return null; }
+  }
+  function currentPath() {
+    try { return (window.location.pathname || "") + (window.location.search || ""); } catch (e) { return null; }
+  }
+  function referrer() {
+    try { return document.referrer || null; } catch (e) { return null; }
+  }
+
   function report(reason, extra) {
     try {
       var c = { attempts: 0, lastAt: 0 };
@@ -239,6 +267,9 @@ export function buildReloadBootstrapScript(buildSha: string): string {
         payload.hashLen = ni.hashLen;
         payload.hasTgInit = ni.hasTgInit;
         payload.doc = DOC_ID;
+        payload.referrer = referrer();
+        payload.nav = navTrace();
+        payload.tg = tgState();
       }
       if (extra) {
         for (var key in extra) {
@@ -431,9 +462,25 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     var vis = "unknown";
     try { vis = document.visibilityState || "unknown"; } catch (e) {}
     var ni = navInfo();
-    report("unload", { cause: cause, visibility: vis, navType: ni.navType, doc: DOC_ID });
+    report("unload", {
+      cause: cause,
+      visibility: vis,
+      navType: ni.navType,
+      doc: DOC_ID,
+      path: currentPath(),
+      referrer: referrer(),
+      nav: navTrace(),
+      tg: tgState(),
+      sinceBootMs: Date.now() - BOOT_AT
+    });
   }
   window.addEventListener("pagehide", function () { reportUnload("pagehide"); });
+  // Восстановление из bfcache: документ не перезагружался, но и не выполнялся
+  // заново. Отличаем его от новой загрузки - иначе «лишние документы» в логах
+  // невозможно интерпретировать.
+  window.addEventListener("pageshow", function (event) {
+    if (event && event.persisted) report("bfcache", { doc: DOC_ID });
+  });
   // Документ стал видимым, но приложение ещё НЕ смонтировалось - значит
   // пользователь смотрит на пустой (чёрный) экран. Это разные состояния, и
   // без отчёта они неразличимы: и загрузка доски, и сбой загрузки чанка

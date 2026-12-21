@@ -47,6 +47,7 @@ import { getPreferredView, setPreferredView } from '@/lib/viewPreference';
 import { launchBoardParams, launchRoute } from '@/lib/launchTarget';
 import { markPerf } from '@/lib/perf/timings';
 import { withTelegramHash } from '@/lib/keepHash';
+import { traceNav } from '@/lib/navTrace';
 import { TelegramAuthErrorScreen } from '@/components/shared/TelegramAuthErrorScreen';
 import { filterTasksForUser } from '@/lib/streamFilter';
 import { findActiveWorkspaceWorkerId } from '@/lib/activeWorkspaceWorker';
@@ -127,6 +128,7 @@ function FlowBoardPageContent() {
     if (hasNavigatedRef.current) return;
     if (needsOnboarding) {
       hasNavigatedRef.current = true;
+      traceNav('replace', '/board/create');
       router.replace(withTelegramHash('/board/create'));
     }
   }, [authLoading, needsOnboarding, router]);
@@ -150,6 +152,7 @@ function FlowBoardPageContent() {
     if (authLoading || !launchCalendarRoute) return;
     if (appliedLaunchRouteRef.current === launchCalendarRoute) return;
     appliedLaunchRouteRef.current = launchCalendarRoute;
+    traceNav('replace', launchCalendarRoute);
     router.replace(withTelegramHash(launchCalendarRoute));
   }, [authLoading, launchCalendarRoute, router]);
 
@@ -175,7 +178,9 @@ function FlowBoardPageContent() {
     const next = !isStreamView;
     setPreferredView(next ? 'stream' : 'flowboard');
     setPreferredStream(next);
-    router.push(next ? `${pathname}?view=stream` : pathname, { scroll: false });
+    const nextUrl = next ? `${pathname}?view=stream` : pathname;
+    traceNav('push', nextUrl);
+    router.push(nextUrl, { scroll: false });
   }, [isStreamView, pathname, router]);
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showAttentionQueue, setShowAttentionQueue] = useState(false);
@@ -278,6 +283,7 @@ function FlowBoardPageContent() {
     // Адрес чистим, только если он изменился: при входе по start_param в URL
     // ничего нет, и лишний replace = лишний RSC-запрос.
     if (cleanQuery !== searchParams.toString()) {
+      traceNav('replace', `${pathname}${cleanQuery ? '?' + cleanQuery : ''}`);
       router.replace(withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`), { scroll: false });
     }
   }, [authData?.workspaces, authLoading, dataError, requestedWorkspaceId, router, searchParams, setActiveWorkspace, state.activeWorkspaceId, pathname]);
@@ -313,6 +319,7 @@ function FlowBoardPageContent() {
     // Адрес чистим, только если он изменился (при входе по start_param в URL
     // ничего нет — лишний replace стоил бы RSC-запроса).
     if (cleanQuery !== searchParams.toString()) {
+      traceNav('replace', `${pathname}${cleanQuery ? '?' + cleanQuery : ''}`);
       router.replace(withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`), { scroll: false });
     }
   }, [openTaskIdParam, openTaskParam, openSubtaskIdParam, taskTabParam, firstLoadDone, dataError, tasks, searchParams, router, pathname, launch]);
