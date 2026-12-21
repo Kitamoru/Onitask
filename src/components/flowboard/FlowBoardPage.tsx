@@ -8,6 +8,7 @@ import { TaskSearch } from '@/components/search';
 import { StreamView } from '@/components/stream';
 import { useSearchActive } from '@/components/shared/SearchActiveContext';
 import { BoardLoadingScreen } from '@/components/shared/BoardLoadingScreen';
+import { BoardStuckScreen } from '@/components/shared/BoardStuckScreen';
 import { reportScreenState } from '@/lib/screenReport';
 import {
   boardBootMetricsSnapshot,
@@ -28,6 +29,13 @@ const STUCK_REPORT_DELAY_MS = 8000;
  * экране, а свежие данные так и не пришли.
  */
 const STALE_REPORT_DELAY_MS = 6000;
+
+/**
+ * Через сколько мс загрузки без результата показываем сообщение с кнопками.
+ * До этого момента на экране загрузчик без надписей — если загрузка затянулась,
+ * пользователь не должен смотреть на пустой тёмный экран.
+ */
+const BOARD_STUCK_MS = 8000;
 import { BUILD_SHA } from '@/lib/buildInfo';
 import type {
   SprintInfo,
@@ -895,6 +903,19 @@ function FlowBoardPageContent() {
     }
   }, [hasBoardData, authLoading, firstLoadDone, dataError, dataStatus, snapshot]);
 
+  // Загрузка без результата: через BOARD_STUCK_MS показываем сообщение с
+  // кнопками вместо бесконечного экрана загрузки без надписей.
+  const boardLoading = !hasBoardData && (authLoading || (!firstLoadDone && !dataError));
+  const [boardStuck, setBoardStuck] = React.useState(false);
+  React.useEffect(() => {
+    if (!boardLoading) {
+      setBoardStuck(false);
+      return;
+    }
+    const timer = setTimeout(() => setBoardStuck(true), BOARD_STUCK_MS);
+    return () => clearTimeout(timer);
+  }, [boardLoading]);
+
   // В3: снимок показали -> сеть пришла и заменила его (снимок снят).
   // Отдельный отчёт: по логам видно, что доска обновилась, а не осталась
   // снимком.
@@ -925,6 +946,18 @@ function FlowBoardPageContent() {
   // Ошибка авторизации. Раньше этот экран жил на корневом маршруте (/).
   if (authError) {
     return <TelegramAuthErrorScreen error={authError} />;
+  }
+
+  if (boardStuck) {
+    // Загрузка затянулась: сообщение и кнопки вместо тёмного экрана без надписей.
+    return (
+      <BoardStuckScreen
+        onRetry={() => {
+          setBoardStuck(false);
+          void loadBoardsData(state.activeWorkspaceId ?? undefined);
+        }}
+      />
+    );
   }
 
   if (!hasBoardData && (authLoading || (!firstLoadDone && !dataError))) {
