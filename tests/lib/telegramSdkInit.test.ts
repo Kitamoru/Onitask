@@ -7,6 +7,7 @@
 // Тест ВЫПОЛНЯЕТ код (AGENTS.md §5).
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  SDK_FULLSCREEN_REQUEST_ENABLED,
   initTelegramSdkOnce,
   resetTelegramSdkInit,
   telegramSdkInitialized,
@@ -49,7 +50,9 @@ describe('стартовые вызовы Telegram SDK', () => {
     expect(initTelegramSdkOnce(tg)).toBe(true);
     expect(calls.ready).toBe(1);
     expect(calls.expand).toBe(1);
-    expect(calls.requestFullscreen).toBe(1);
+    // Зависит от флага: пока идёт диагностика (21.12.2026), полноэкранный режим
+    // не запрашивается. Тест остаётся верным при любом значении флага.
+    expect(calls.requestFullscreen).toBe(SDK_FULLSCREEN_REQUEST_ENABLED ? 1 : 0);
   });
 
   it('второй вызов в том же документе ничего не делает', () => {
@@ -95,7 +98,7 @@ describe('стартовые вызовы Telegram SDK', () => {
 
     expect(initTelegramSdkOnce(tg)).toBe(true);
     expect(calls.expand).toBe(1);
-    expect(calls.requestFullscreen).toBe(1);
+    expect(calls.requestFullscreen).toBe(SDK_FULLSCREEN_REQUEST_ENABLED ? 1 : 0);
   });
 
   it('без SDK вызов безопасен и не помечает документ инициализированным', () => {

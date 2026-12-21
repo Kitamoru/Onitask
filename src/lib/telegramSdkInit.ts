@@ -19,6 +19,18 @@ export interface TelegramSdkLike {
   requestFullscreen?: () => void;
 }
 
+/**
+ * ВРЕМЕННЫЙ ДИАГНОСТИЧЕСКИЙ ТЕСТ (21.12.2026).
+ *
+ * По боевым логам документ уходит с экрана через 0,1-0,3 с после готовности,
+ * и его пересоздаёт Telegram (наш код при этом ни при чём: nav: [], attempt: 0).
+ * Единственное, что совпадает по времени — переход в полноэкранный режим.
+ * Флаг выключает запрос полноэкранного режима, чтобы проверить это.
+ *
+ * ВЕРНУТЬ В true после проверки.
+ */
+export const SDK_FULLSCREEN_REQUEST_ENABLED = false;
+
 let initialized = false;
 
 /** Выполнились ли стартовые вызовы SDK в этом документе. */
@@ -46,7 +58,7 @@ export function initTelegramSdkOnce(tg: TelegramSdkLike | null | undefined): boo
   }
   // Полноэкранный режим: просим только если его ещё нет. Повторный запрос
   // на уже включённом режиме падает (fullscreenFailed) и не нужен.
-  if (!tg.isFullscreen && typeof tg.requestFullscreen === 'function') {
+  if (SDK_FULLSCREEN_REQUEST_ENABLED && !tg.isFullscreen && typeof tg.requestFullscreen === 'function') {
     try {
       tg.requestFullscreen();
     } catch {
