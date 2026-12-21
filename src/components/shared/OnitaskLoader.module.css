@@ -135,49 +135,8 @@
   animation: logoGlowPulse 2.8s ease-in-out infinite;
 }
 
-.status {
-  /* Индикатор загрузки (точки) внизу карточки.
-   *
-   * Раньше здесь стояли надписи «ONITASK» и «Загрузка...». По решению
-   * владельца (21.12.2026) они убраны: проблему не решали, а выглядели
-   * плохо. Правило с top: calc(100% ...) остаётся запрещённым - блок не
-   * должен выходить за карточку, которую режет overflow: hidden. */
-  position: absolute;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  white-space: nowrap;
-}
-
-.dots {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
-.dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.2);
-  transform: scale(0.85);
-  transition:
-    transform 300ms ease,
-    background 300ms ease,
-    opacity 300ms ease;
-}
-
-.dot.active {
-  background: rgba(255, 255, 255, 0.95);
-  transform: scale(1.25);
-  box-shadow:
-    0 0 5px rgba(255, 255, 255, 0.6),
-    0 0 12px rgba(255, 255, 255, 0.2);
-}
+/* В карточке загрузчика только логотип: надписи «ONITASK» и «Загрузка...»,
+   * а затем и точки-индикатор убраны по решению владельца (21.12.2026). */
 
 /* Animations */
 @keyframes borderChase {
@@ -251,10 +210,6 @@
   .ambientGlow,
   .loader {
     animation: none;
-  }
-
-  .dot {
-    transition: none;
   }
 }
 

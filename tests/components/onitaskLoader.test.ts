@@ -1,8 +1,8 @@
-// Загрузчик Onitask: надписей в нём быть не должно.
+// Загрузчик Onitask: в карточке только логотип.
 //
 // Жалоба владельца (21.12.2026): «Убери надписи onitask и загрузка,
-// проблему не решают, но выглядят плохо». В карточке загрузчика остались
-// только логотип и анимированные точки индикатора.
+// проблему не решают, но выглядят плохо», затем «Точки убери, их раньше
+// не было». В карточке загрузчика не должно быть ни надписей, ни точек.
 //
 // Тест ВЫПОЛНЯЕТ код: рендерит компонент через react-dom/server и проверяет
 // разметку (AGENTS.md §5). Второй блок - страж CSS: он ловит возврат
@@ -21,28 +21,29 @@ describe('загрузчик Onitask', () => {
     expect(html).not.toContain('Загрузка...');
   });
 
-  it('остаётся индикатором загрузки: статус, логотип и три точки', () => {
+  it('не показывает точки-индикатор', () => {
+    const html = renderToStaticMarkup(React.createElement(OnitaskLoader));
+    // Точки рисовались тремя <span> внутри блока .dots - в разметке их
+    // больше нет.
+    expect((html.match(/<span/g) || []).length).toBe(0);
+  });
+
+  it('остаётся загрузчиком: статус и логотип на месте', () => {
     const html = renderToStaticMarkup(React.createElement(OnitaskLoader));
     expect(html).toContain('role="status"');
     expect(html).toContain('<svg');
-    expect((html.match(/<span/g) || []).length).toBe(3);
   });
 });
 
 describe('стили загрузчика', () => {
-  it('правил надписей больше нет (страж CSS, а не доказательство поведения)', () => {
+  it('правил надписей и точек больше нет (страж CSS, а не доказательство поведения)', () => {
     const cssPath = fileURLToPath(
       new URL('../../src/components/shared/OnitaskLoader.module.css', import.meta.url),
     );
     // Комментарии выбрасываем: в них правило упоминается как «было раньше».
     const css = readFileSync(cssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
-    expect(css).not.toMatch(/\.brand\s*\{/);
-    expect(css).not.toMatch(/\.loadingText\s*\{/);
-    // Индикатор не должен выходить за карточку, которую режет overflow: hidden.
-    const rules = css.match(/\.status\s*\{[^}]*\}/g) || [];
-    expect(rules.length).toBeGreaterThan(0);
-    for (const rule of rules) {
-      expect(rule).not.toMatch(/top:\s*calc\(100%/);
+    for (const selector of ['brand', 'loadingText', 'dots', 'dot', 'status']) {
+      expect(css).not.toMatch(new RegExp('\\.' + selector + '\\s*\\{'));
     }
   });
 });

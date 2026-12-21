@@ -1,18 +1,8 @@
 'use client';
 
-import { useEffect, useState } from 'react';
 import styles from './OnitaskLoader.module.css';
 
 export default function OnitaskLoader() {
-  const [activeDot, setActiveDot] = useState(0);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setActiveDot((prev) => (prev + 1) % 3);
-    }, 650);
-    return () => clearInterval(interval);
-  }, []);
-
   return (
     <div className={styles.loader} role="status" aria-label="Onitask загружается">
       {/* Обёртка без clip-path — здесь живёт SVG */}
@@ -44,20 +34,9 @@ export default function OnitaskLoader() {
               </svg>
               <div className={styles.logoGlow} />
             </div>
-
-            {/* Надписей нет: по решению владельца (21.12.2026) «ONITASK» и
-                «Загрузка...» убраны - они не помогали, а выглядели плохо.
-                Остаются логотип и анимированные точки индикатора. */}
-            <div className={styles.status}>
-              <div className={styles.dots}>
-                {[0, 1, 2].map((i) => (
-                  <span
-                    key={i}
-                    className={`${styles.dot} ${activeDot === i ? styles.active : ''}`}
-                  />
-                ))}
-              </div>
-            </div>
+            {/* В карточке остался только логотип: надписи «ONITASK» и
+                «Загрузка...», а затем и точки-индикатор убраны по решению
+                владельца (21.12.2026) - они выглядели плохо. */}
           </div>
         </div>
       </div>
