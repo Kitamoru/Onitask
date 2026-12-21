@@ -216,81 +216,6 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     } catch (e) {}
     return info;
   }
-  // ИСТОРИЯ БРАУЗЕРА: кто её меняет и кто по ней ходит.
-  // Второй документ приходит как back_forward, то есть кто-то идёт по истории.
-  // Оборачиваем pushState/replaceState и слушаем popstate/hashchange: по ним
-  // видно, создавал ли кто-то вторую запись истории и ходил ли по ней.
-  var historyCalls = [];
-  try {
-    var h = window.history;
-    if (h && typeof h.pushState === "function" && typeof h.replaceState === "function") {
-      var origPush = h.pushState;
-      var origReplace = h.replaceState;
-      h.pushState = function (data, title, url) {
-        try {
-          historyCalls.push({
-            m: "push",
-            url: String(url).slice(0, 120),
-            at: Date.now(),
-            stack: String(new Error().stack || "").split("\\n").slice(1, 4).join(" | ").slice(0, 300)
-          });
-        } catch (e) {}
-        return origPush.apply(h, arguments);
-      };
-      h.replaceState = function (data, title, url) {
-        try {
-          historyCalls.push({
-            m: "replace",
-            url: String(url).slice(0, 120),
-            at: Date.now(),
-            stack: String(new Error().stack || "").split("\\n").slice(1, 4).join(" | ").slice(0, 300)
-          });
-        } catch (e) {}
-        return origReplace.apply(h, arguments);
-      };
-    }
-  } catch (e) {}
-  function historyLength() {
-    try { return window.history.length; } catch (e) { return null; }
-  }
-  function historyTrace() {
-    try { return historyCalls.slice(-5); } catch (e) { return []; }
-  }
-  window.addEventListener("popstate", function () {
-    report("popstate", { doc: DOC_ID, len: historyLength(), sinceBootMs: Date.now() - BOOT_AT });
-  });
-  window.addEventListener("hashchange", function () {
-    report("hashchange", { doc: DOC_ID, len: historyLength(), sinceBootMs: Date.now() - BOOT_AT });
-  });
-
-  // След клиентских переходов приложения (src/lib/navTrace.ts): по нему видно,
-  // был ли наш собственный переход за мгновение до ухода документа.
-  function navTrace() {
-    try {
-      var t = window["__onitask_nav_trace"];
-      return Array.isArray(t) ? t.slice(-3) : [];
-    } catch (e) { return []; }
-  }
-  // Состояние Telegram Web App в момент отчёта: полноэкранный режим - главный
-  // кандидат на причину пересоздания WebView.
-  function tgState() {
-    try {
-      var tg = window.Telegram && window.Telegram.WebApp;
-      if (!tg) return null;
-      return {
-        isFullscreen: !!tg.isFullscreen,
-        version: tg.version || null,
-        expanded: !!tg.isExpanded
-      };
-    } catch (e) { return null; }
-  }
-  function currentPath() {
-    try { return (window.location.pathname || "") + (window.location.search || ""); } catch (e) { return null; }
-  }
-  function referrer() {
-    try { return document.referrer || null; } catch (e) { return null; }
-  }
-
   function report(reason, extra) {
     try {
       var c = { attempts: 0, lastAt: 0 };
@@ -314,11 +239,6 @@ export function buildReloadBootstrapScript(buildSha: string): string {
         payload.hashLen = ni.hashLen;
         payload.hasTgInit = ni.hasTgInit;
         payload.doc = DOC_ID;
-        payload.referrer = referrer();
-        payload.nav = navTrace();
-        payload.tg = tgState();
-        payload.historyLen = historyLength();
-        payload.history = historyTrace();
       }
       if (extra) {
         for (var key in extra) {
@@ -516,22 +436,11 @@ export function buildReloadBootstrapScript(buildSha: string): string {
       visibility: vis,
       navType: ni.navType,
       doc: DOC_ID,
-      path: currentPath(),
-      referrer: referrer(),
-      nav: navTrace(),
-      tg: tgState(),
-      historyLen: historyLength(),
-      history: historyTrace(),
       sinceBootMs: Date.now() - BOOT_AT
     });
   }
   window.addEventListener("pagehide", function () { reportUnload("pagehide"); });
-  // Восстановление из bfcache: документ не перезагружался, но и не выполнялся
-  // заново. Отличаем его от новой загрузки - иначе «лишние документы» в логах
-  // невозможно интерпретировать.
-  window.addEventListener("pageshow", function (event) {
-    if (event && event.persisted) report("bfcache", { doc: DOC_ID });
-  });
+
   // Документ стал видимым, но приложение ещё НЕ смонтировалось - значит
   // пользователь смотрит на пустой (чёрный) экран. Это разные состояния, и
   // без отчёта они неразличимы: и загрузка доски, и сбой загрузки чанка
