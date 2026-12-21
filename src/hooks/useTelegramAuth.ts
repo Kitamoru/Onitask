@@ -441,7 +441,8 @@ export function useTelegramAuth(): UseTelegramAuthReturn {
     tg.expand();
 
     // 3. Request fullscreen mode (graceful degradation if not supported)
-    if (typeof tg.requestFullscreen === 'function') {
+    const hadRequestFullscreen = typeof tg.requestFullscreen === 'function';
+    if (hadRequestFullscreen) {
       try {
         tg.requestFullscreen();
       } catch {
@@ -449,6 +450,19 @@ export function useTelegramAuth(): UseTelegramAuthReturn {
         // This is non-critical — expand() already provides max height
       }
     }
+
+    // Диагностика «документ загрузился несколько раз за одно открытие»
+    // (21.12.2026): состояние полноэкранного режима в момент инициализации SDK.
+    // По логам документ уходит с экрана через 0,1-0,3 с после готовности, наш
+    // код при этом ни при чём (nav: [], attempt: 0) — остаётся выяснить, какой
+    // из вызовов SDK (ready/expand/requestFullscreen) это запускает.
+    reportScreenState({
+      reason: 'tg-init',
+      isFullscreen: Boolean(tg.isFullscreen),
+      hasRequestFullscreen: hadRequestFullscreen,
+      expanded: Boolean(tg.isExpanded),
+      version: (tg as unknown as { version?: string }).version ?? null,
+    });
 
     // 4. Initialize state from current values (only if actually changed)
     // В4: initData восстанавливается из sessionStorage, если SDK его не дал
@@ -515,6 +529,9 @@ export function useTelegramAuth(): UseTelegramAuthReturn {
     // 6. Subscribe to fullscreen changes
     const handleFullscreen = () => {
       const newFullscreen = tgRef.current?.isFullscreen || false;
+      // Момент смены полноэкранного режима: по нему видно, совпадает ли он с
+      // уходом документа с экрана.
+      reportScreenState({ reason: 'tg-fullscreen', isFullscreen: newFullscreen });
       if (newFullscreen !== prevIsFullscreenRef.current) {
         prevIsFullscreenRef.current = newFullscreen;
         setIsFullscreen(newFullscreen);
@@ -522,6 +539,7 @@ export function useTelegramAuth(): UseTelegramAuthReturn {
     };
     tg.onEvent('fullscreen', handleFullscreen);
     const handleFullscreenFailed = () => {
+      reportScreenState({ reason: 'tg-fullscreen-failed' });
       if (prevIsFullscreenRef.current !== false) {
         prevIsFullscreenRef.current = false;
         setIsFullscreen(false);
