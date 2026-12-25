@@ -27,7 +27,10 @@ import { useQueryClient } from '@tanstack/react-query';
 import { BOARD_COUNTS_QUERY_KEY } from '@/lib/api/boardCounts';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
-import { useSearchActive } from '@/components/shared/SearchActiveContext';
+import {
+  useResetSearchOnRouteChange,
+  useSearchActive,
+} from '@/components/shared/SearchActiveContext';
 
 /**
  * Насколько вьюпорт должен сжаться, чтобы считать это открытой клавиатурой.
@@ -41,6 +44,7 @@ export function AiTaskCreator() {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const { searchActive, searchFocused } = useSearchActive();
+  useResetSearchOnRouteChange();
 
   // Клавиатура открыта — Telegram сжал видимую область. Порог отсекает
   // случаи, когда вьюпорт уменьшился не из-за клавиатуры (свернутая

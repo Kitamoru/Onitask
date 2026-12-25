@@ -1,6 +1,7 @@
 'use client';
 
-import { useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { usePathname } from 'next/navigation';
 
 /**
  * Состояние активного поиска — общий стор, а не React-контекст.
@@ -49,6 +50,29 @@ function subscribe(listener: () => void): () => void {
 
 function getSnapshot(): SearchActiveState {
   return state;
+}
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+/**
+ * Сброс поиска при смене маршрута ДО отрисовки нового экрана.
+ *
+ * ФАКТ: при переходе из поиска «Стола» (/boards) на /flowboard стор ещё хранит
+ * searchActive=true (старая страница размонтируется только в коммите), и
+ * FlowBoard первый кадр рисуется со скрытыми «Статусами задач», а после
+ * cleanup старого TaskSearch они появляются — экран дёргается. Layout-эффект
+ * сбрасывает состояние до paint, поэтому первый кадр уже правильный.
+ */
+export function useResetSearchOnRouteChange(): void {
+  const pathname = usePathname();
+  const previous = useRef(pathname);
+  useIsomorphicLayoutEffect(() => {
+    if (previous.current === pathname) return;
+    previous.current = pathname;
+    setSearchActive(false);
+    setSearchFocused(false);
+  }, [pathname]);
 }
 
 export interface SearchActiveContextValue extends SearchActiveState {

@@ -77,9 +77,15 @@ import { BoardDataErrorBanner } from '@/components/flowboard/BoardDataErrorBanne
 import { boardDataErrorText } from '@/lib/boardDataError';
 import { useSubtaskMutations } from '@/components/flowboard/useSubtaskMutations';
 
+// На клиенте layout-эффект выполняется ДО первой отрисовки кадра; на сервере
+// безопасно деградирует в useEffect. Нужен, чтобы сброс скролла/view-режима не
+// происходил после paint (иначе FlowBoard видимо дёргается при переходе).
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? React.useLayoutEffect : useEffect;
+
 // Сброс скролла при переходе на страницу
 function useScrollReset() {
-  useEffect(() => { window.scrollTo(0, 0); }, []);
+  useIsomorphicLayoutEffect(() => { window.scrollTo(0, 0); }, []);
 }
 
 function tasksToWorkerTaskList(tasks: TaskEntity[]): string[] {
@@ -164,9 +170,10 @@ function FlowBoardPageContent() {
     markPerf('route:flowboard');
   }, [authLoading]);
 
-  // Запомненный вид доски (localStorage) — читаем после монтирования: на
-  // сервере localStorage нет, и первый рендер обязан совпасть с гидратацией.
-  useEffect(() => {
+  // Запомненный вид доски (localStorage) — читаем на клиенте до paint: на
+  // сервере localStorage нет (SSR-ветка useEffect — no-op), поэтому гидратация
+  // не расходится, а переключения FlowBoard→Stream после первого кадра нет.
+  useIsomorphicLayoutEffect(() => {
     setPreferredStream(getPreferredView() === 'stream');
   }, []);
 
