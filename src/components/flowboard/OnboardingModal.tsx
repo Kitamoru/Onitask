@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { CreateDeskForm, type CreateDeskFormValue } from '@/components/desk-create';
 import { useData } from '@/contexts/DataContext';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 interface OnboardingModalProps {
   /** Callback when board is created successfully */
@@ -23,12 +24,6 @@ export function OnboardingModal({ onSuccess, onClose }: OnboardingModalProps) {
   const { loadBoardsData } = useData();
   const { refresh } = useTelegramAuth();
 
-  function getTelegramInitData(): string {
-    if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-      return (window as any).Telegram.WebApp.initData;
-    }
-    return '';
-  }
 
   function labelDays(n: number): string {
     const mod10 = n % 10;
@@ -52,7 +47,7 @@ export function OnboardingModal({ onSuccess, onClose }: OnboardingModalProps) {
       const spValues = [1, 2, 3, 5, 8];
 
       const payload: Record<string, unknown> = {
-        init_data: getTelegramInitData(),
+        init_data: getCurrentInitData(),
         name: value.name,
         slug: value.slug.toLowerCase().replace(/[^a-z0-9_-]/g, ''),
 

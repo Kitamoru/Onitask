@@ -266,8 +266,10 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     // Бюджет инцидента исчерпан.
     if (c.attempts >= MAX) return false;
     // Уже перезагружались ради этой серверной сборки, а клиент всё ещё не
-    // на ней: документ отдаёт тот же кэш, повтор ничего не изменит.
-    if (g && server && g === server && g !== embedded) return false;
+    // на ней: документ отдаёт тот же кэш, повтор ничего не изменит. Гард
+    // действует и пока серверная сборка неизвестна; другая серверная сборка
+    // (новый деплой) гард не блокирует.
+    if (g && g !== embedded && (!server || g === server)) return false;
     return true;
   }
   // Переход по URL. location.reload() НЕ меняет адрес ⇒ счётчик попыток
@@ -289,7 +291,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     // видно, что документ перезагрузился сам.
     report("reload", { cause: cause || "unknown", forBuild: forBuild || null, nextAttempt: c.attempts + 1 });
     var next = { attempts: c.attempts + 1, lastAt: Date.now() };
-    var newGuard = forBuild || g;
+    var newGuard = forBuild || (server && server !== BUILD ? server : g);
     var u;
     try { u = new URL(href()); } catch (e) { return false; }
     u.searchParams.set(FRESH, String(next.lastAt) + "." + String(next.attempts));
@@ -369,6 +371,47 @@ export function buildReloadBootstrapScript(buildSha: string): string {
   function isChunkText(text) {
     return CHUNK_RE.test(text || "");
   }
+  // Ошибка загрузки чанка: сначала выясняем, разошлась ли сборка.
+  //
+  // Раньше любой сбой загрузки /_next/static/chunks/* сразу перезагружал
+  // страницу. При нестабильном мобильном интернете это выжигало бюджет из
+  // 3 попыток за секунды и заканчивалось экраном «Не удалось загрузить
+  // приложение». Теперь перезагружаемся ТОЛЬКО при подтверждённом
+  // расхождении серверной сборки с вшитой в документ.
+  var chunkFailureHandled = false;
+  function resolveChunkFailure(server, cause) {
+    if (server && server !== BUILD) {
+      if (!reload(server, cause)) showFallback(cause);
+      return;
+    }
+    report("chunk-no-reload", { cause: cause, server: server || null });
+    showFallback(cause);
+  }
+  function handleChunkFailure(cause) {
+    if (chunkFailureHandled) return;
+    chunkFailureHandled = true;
+    var known = state().serverBuild;
+    if (known) {
+      resolveChunkFailure(known, cause);
+      return;
+    }
+    if (!BUILD || BUILD === "dev" || BUILD === "local") {
+      resolveChunkFailure(null, cause);
+      return;
+    }
+    try {
+      fetch("/api/build", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (d) {
+          var server = d && d.build ? d.build : null;
+          if (server) state().serverBuild = server;
+          resolveChunkFailure(server, cause);
+        })
+        .catch(function () { resolveChunkFailure(null, cause); });
+    } catch (e) {
+      resolveChunkFailure(null, cause);
+    }
+  }
   // Чанк не загрузился: событие 'error' на самом <script>.
   // Ловим ТОЛЬКО JS-чанки: 404 картинки или шрифта перезагрузку не требует
   // (документ и бандл тут ни при чём).
@@ -378,7 +421,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     var src = t.src || t.href || "";
     if (src.indexOf("/_next/static/chunks/") !== -1) {
       report("chunk", { src: src });
-      if (!reload(null, "chunk")) showFallback("chunk");
+      handleChunkFailure("chunk");
     }
   }
   // Ошибка при динамическом импорте (Next.js: TypeError, текст про chunk).
@@ -387,7 +430,7 @@ export function buildReloadBootstrapScript(buildSha: string): string {
     var text = (r && (r.name || "")) + " " + (r && (r.message || ""));
     if (isChunkText(text)) {
       report("rejection", { text: text.slice(0, 200) });
-      if (!reload(null, "rejection")) showFallback("rejection");
+      handleChunkFailure("rejection");
     }
   }
   window.addEventListener("error", onResourceError, true);

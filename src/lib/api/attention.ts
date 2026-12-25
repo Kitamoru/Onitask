@@ -3,6 +3,7 @@ import type {
   AttentionKind,
   AttentionPage,
 } from '@/types/attention';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 /**
  * Клиент очереди «Требует внимания» (ONIT-82 / ONIT-89).
@@ -11,12 +12,6 @@ import type {
  * (роут очереди читает тело, роут действия — заголовок либо тело).
  */
 
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
 
 /** Тексты для служебных кодов ответа — пользователю показываем понятное. */
 const ATTENTION_ERROR_TEXTS: Record<string, string> = {
@@ -42,7 +37,7 @@ export interface AttentionQueueParams {
 }
 
 export async function getAttentionQueue(params: AttentionQueueParams): Promise<AttentionPage> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   const response = await fetch('/api/attention/queue', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-init-data': initData },
@@ -84,7 +79,7 @@ export interface AttentionActionResult {
 export async function runAttentionAction(
   params: AttentionActionParams,
 ): Promise<AttentionActionResult> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   const response = await fetch('/api/attention/queue/action', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-init-data': initData },

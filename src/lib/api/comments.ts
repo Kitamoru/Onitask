@@ -18,16 +18,9 @@ import type {
   TaskFeedResult,
   CreateCommentResult,
 } from '@/types/comments';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/** Get Telegram initData from window for API auth (same as flow.ts) */
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
 
 // ─── Feed ────────────────────────────────────────────────────────────────────
 
@@ -44,7 +37,7 @@ export async function getTaskFeed(
   cursor?: { createdAt: string; itemId: string } | null,
 ): Promise<TaskFeedResult> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
     if (!initData) {
       return { items: [], hasMore: false, error: 'Не авторизован' };
     }
@@ -108,7 +101,7 @@ export async function createComment(
   text: string,
 ): Promise<CreateCommentResult> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch(`/api/tasks/${taskId}/comments`, {
       method: 'POST',

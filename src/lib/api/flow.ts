@@ -20,16 +20,9 @@ import type {
   ReviewActionResponse,
 } from '@/types/flowboard';
 import { resolveFullId } from '@/lib/realtime/tasks';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-/** Get Telegram initData from window for API auth */
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
 
 // ─── Tasks ───────────────────────────────────────────────────────────────────
 
@@ -102,7 +95,7 @@ function mapTaskRow(row: any): TaskEntity {
  */
 export async function getTasks(): Promise<{ tasks: TaskEntity[]; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
     if (!initData) {
       return { tasks: [], error: 'Не авторизован' };
     }
@@ -137,7 +130,7 @@ export async function patchTask(
   payload: PatchTaskRequest,
 ): Promise<PatchTaskResponse> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch(`/api/tasks/${taskId}`, {
       method: 'PATCH',
@@ -166,7 +159,7 @@ export async function deleteTask(
   taskId: string,
 ): Promise<{ success: boolean; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch(`/api/tasks/${taskId}`, {
       method: 'DELETE',
@@ -192,7 +185,7 @@ export async function revokeWorkerAccess(
   workerId: string,
 ): Promise<{ success: boolean; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch(`/api/workers/${workerId}/revoke`, {
       method: 'POST',
@@ -223,7 +216,7 @@ export async function saveWorkerAccess(
   body: { preset?: 'admin' | 'member'; role_title?: string | null },
 ): Promise<{ success: boolean; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch(`/api/workers/${workerId}/access`, {
       method: 'PATCH',
@@ -253,7 +246,7 @@ export async function transferWorkspaceOwnership(
   toWorkerId: string,
 ): Promise<{ success: boolean; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch(`/api/workspaces/${workspaceId}/transfer-ownership`, {
       method: 'POST',
@@ -280,7 +273,7 @@ export async function leaveWorkspace(
   workspaceId: string,
 ): Promise<{ success: boolean; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch(`/api/workspaces/${workspaceId}/leave`, {
       method: 'POST',
@@ -316,7 +309,7 @@ export interface TaskAttachment {
  * Throwing-контракт для useQuery: ошибка сети/сервера — исключение.
  */
 export async function getTaskAttachments(taskId: string): Promise<TaskAttachment[]> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   const res = await fetch(`/api/tasks/${taskId}/attachments`, {
     method: 'GET',
     headers: { 'x-init-data': initData },
@@ -337,7 +330,7 @@ export async function signTaskAttachment(
   taskId: string,
   attachmentId: string,
 ): Promise<string> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   const res = await fetch(`/api/tasks/${taskId}/attachments/${attachmentId}`, {
     method: 'POST',
     headers: { 'x-init-data': initData },
@@ -355,7 +348,7 @@ export async function uploadTaskAttachments(
   files: File[],
 ): Promise<{ attachments: TaskAttachment[]; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
     const formData = new FormData();
     for (const f of files) formData.append('files', f);
     formData.append('init_data', initData);
@@ -383,7 +376,7 @@ export async function getLatestTaskSubmission(
   taskId: string,
 ): Promise<{ submission: LatestTaskSubmission | null; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
     const res = await fetch(`/api/tasks/${taskId}/submissions`, {
       method: 'GET',
       headers: { 'x-init-data': initData },
@@ -410,7 +403,7 @@ export async function submitTask(
   payload: SubmitTaskRequest,
 ): Promise<SubmitTaskResponse | { error: string }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch(`/api/tasks/${taskId}/submit`, {
       method: 'POST',
@@ -436,7 +429,7 @@ export async function reviewTask(
   taskId: string,
   payload: ReviewActionRequest,
 ): Promise<ReviewActionResponse | { error: string }> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
 
   const res = await fetch(`/api/tasks/${taskId}/review`, {
     method: 'POST',
@@ -457,7 +450,7 @@ export async function deleteTaskAttachment(
   attachmentId: string,
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
     const res = await fetch(`/api/tasks/${taskId}/attachments/${attachmentId}`, {
       method: 'DELETE',
       headers: { 'x-init-data': initData },
@@ -487,7 +480,7 @@ export async function createTask(payload: {
   metadata?: Record<string, unknown>;
 }): Promise<{ task: TaskEntity | null; error: string | null }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
 
     const res = await fetch('/api/tasks', {
       method: 'POST',
@@ -520,7 +513,7 @@ export async function getFlowMetrics(workspaceId?: string): Promise<{
   error: string | null;
 }> {
   try {
-    const initData = getTelegramInitData();
+    const initData = getCurrentInitData();
     if (!initData) {
       return {
         metrics: {

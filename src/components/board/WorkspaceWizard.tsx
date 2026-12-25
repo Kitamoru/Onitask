@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CreateDeskForm, type CreateDeskFormValue } from '@/components/desk-create';
 import { generateTaskPrefix } from '../../../lib/workspace';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 /**
  * WorkspaceWizard — Initial screen for creating a new workspace.
@@ -25,12 +26,6 @@ export function WorkspaceWizard({ onSuccess }: WorkspaceWizardProps) {
   const [error, setError] = useState<string | undefined>(undefined);
   const router = useRouter();
 
-  function getTelegramInitData(): string {
-    if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-      return (window as any).Telegram.WebApp.initData;
-    }
-    return '';
-  }
 
   function labelDays(n: number): string {
     const mod10 = n % 10;
@@ -56,7 +51,7 @@ export function WorkspaceWizard({ onSuccess }: WorkspaceWizardProps) {
       const spValues = [1, 2, 3, 5, 8];
 
       const payload: Record<string, unknown> = {
-        init_data: getTelegramInitData(),
+        init_data: getCurrentInitData(),
         name: value.name,
         slug: value.slug.toLowerCase().replace(/[^a-z0-9_-]/g, ''),
         task_prefix: prefixResult.prefix,

@@ -11,6 +11,7 @@ import { buildReloadBootstrapScript } from "@/lib/reloadBootstrap";
 import { BUILD_SHA } from "@/lib/buildInfo";
 import { TelegramThemeProvider } from "@/components/shared/TelegramThemeProvider";
 import { TelegramProvider } from "@/components/shared/TelegramProvider";
+import { TelegramAuthProvider } from "@/hooks/useTelegramAuth";
 import { AuthLoader } from "@/components/shared/AuthLoader";
 import { DataProvider } from "@/contexts/DataContext";
 import { QueryProviders } from "./providers";
@@ -89,17 +90,19 @@ export default function RootLayout({
           {/* Префетч очереди «Требует внимания» живёт на страницах (/boards,
               /flowboard): он нужен рядом с виджетом, а в layout тянул бы
               лишний тяжёлый запрос ко всем экранам подряд. */}
-          <TelegramProvider>
-            <TelegramThemeProvider>
-              <DataProvider>
-                <AuthLoader>
-                  {children}
-                </AuthLoader>
+          <TelegramAuthProvider>
+            <TelegramProvider>
+              <TelegramThemeProvider>
+                <DataProvider>
+                  <AuthLoader>
+                    {children}
+                  </AuthLoader>
 
-                <AiTaskCreator />
-              </DataProvider>
-            </TelegramThemeProvider>
-          </TelegramProvider>
+                  <AiTaskCreator />
+                </DataProvider>
+              </TelegramThemeProvider>
+            </TelegramProvider>
+          </TelegramAuthProvider>
         </QueryProviders>
       </body>
     </html>

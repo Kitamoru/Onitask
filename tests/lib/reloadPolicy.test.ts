@@ -349,12 +349,16 @@ function createSandbox(opts: SandboxOptions = {}): Sandbox {
   }
 
   function loadDocument(): void {
-    // Новый документ: состояние окна и флаг запуска скрипта обнуляются.
+    // Новый документ: состояние окна и флаг запуска скрипта обнуляются,
+    // старые слушатели и таймеры вместе с документом исчезают.
     delete win[RELOAD_BOOT_FLAG];
     win[RELOAD_STATE_KEY] = {
       initiated: opts.initiated ?? false,
       serverBuild: opts.knownServerBuild ?? null,
     };
+    for (const key of Object.keys(listeners)) listeners[key] = [];
+    timeouts.length = 0;
+    intervals.length = 0;
     runScript();
   }
 
@@ -429,18 +433,19 @@ describe('inline-скрипт восстановления (реально ис�
     expect(sandbox.navigations()).toBe(0);
   });
 
-  it('ошибка загрузки чанка (событие error на script) вызывает перезагрузку', () => {
-    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+  it('ошибка загрузки чанка при разошедшейся сборке вызывает перезагрузку', () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222', knownServerBuild: 'bbb222' });
     sandbox.loadDocument();
 
     sandbox.fire('error', chunkScriptError());
 
     expect(sandbox.calls.replaced.length).toBe(1);
     expect(new URL(sandbox.calls.replaced[0]).searchParams.get(FRESH_PARAM)).toBeTruthy();
+    expect(new URL(sandbox.calls.replaced[0]).searchParams.get(BUILD_PARAM)).toBe('bbb222');
   });
 
-  it('ошибка загрузки чанка (unhandledrejection) вызывает перезагрузку', () => {
-    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+  it('ошибка загрузки чанка (unhandledrejection) при разошедшейся сборке вызывает перезагрузку', () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222', knownServerBuild: 'bbb222' });
     sandbox.loadDocument();
 
     sandbox.fire('unhandledrejection', {
@@ -448,6 +453,29 @@ describe('inline-скрипт восстановления (реально ис�
     });
 
     expect(sandbox.calls.replaced.length).toBe(1);
+  });
+
+  it('ошибка загрузки чанка при совпавшей сборке НЕ перезагружает документ', () => {
+    // Сетевой сбой на чанке при той же сборке — не деплой. Раньше он
+    // запускал перезагрузку и выжигал бюджет; теперь только отчёт/экран.
+    const sandbox = createSandbox({ serverBuild: EMBEDDED, knownServerBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    sandbox.fire('error', chunkScriptError());
+
+    expect(sandbox.navigations()).toBe(0);
+    expect(sandbox.reports().some((r) => r.reason === 'chunk-no-reload')).toBe(true);
+  });
+
+  it('ошибка чанка до ответа /api/build: сборка совпала — перезагрузки нет', async () => {
+    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    sandbox.loadDocument();
+
+    sandbox.fire('error', chunkScriptError());
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(sandbox.navigations()).toBe(0);
+    expect(sandbox.reports().some((r) => r.reason === 'chunk-no-reload')).toBe(true);
   });
 
   it('ошибка НЕ про чанк (404 картинки) перезагрузку не вызывает', () => {
@@ -462,7 +490,7 @@ describe('inline-скрипт восстановления (реально ис�
   });
 
   it('серия ошибок чанка в одном документе даёт ОДНУ перезагрузку', () => {
-    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    const sandbox = createSandbox({ serverBuild: 'bbb222', knownServerBuild: 'bbb222' });
     sandbox.loadDocument();
 
     for (let i = 0; i < RELOAD_MAX_ATTEMPTS + 5; i += 1) {
@@ -492,20 +520,25 @@ describe('inline-скрипт восстановления (реально ис�
 
     for (let doc = 0; doc < RELOAD_MAX_ATTEMPTS; doc += 1) {
       sandbox.loadDocument();
-      sandbox.fire('error', chunkScriptError());
+      // Сторож не ставит гард по сборке — проверяем именно бюджет попыток.
+      sandbox.fireWatchdog();
     }
     const navigationsDuringBudget = sandbox.navigations();
 
     // Следующий документ: бюджет исчерпан — перезагрузки нет.
     sandbox.loadDocument();
-    sandbox.fire('error', chunkScriptError());
+    sandbox.fireWatchdog();
 
     expect(navigationsDuringBudget).toBe(RELOAD_MAX_ATTEMPTS);
     expect(sandbox.navigations()).toBe(RELOAD_MAX_ATTEMPTS);
   });
 
   it('без хранилища счётчик остаётся в URL (иначе бюджет пропал бы)', () => {
-    const sandbox = createSandbox({ serverBuild: EMBEDDED, storageBroken: true });
+    const sandbox = createSandbox({
+      serverBuild: 'bbb222',
+      knownServerBuild: 'bbb222',
+      storageBroken: true,
+    });
     sandbox.loadDocument();
     sandbox.fire('error', chunkScriptError());
 
@@ -816,17 +849,25 @@ describe('паритет inline-скрипта и React-пути', () => {
   }[] = [
     {
       name: 'чистая сессия',
-      opts: { serverBuild: EMBEDDED },
+      opts: { serverBuild: 'bbb222', knownServerBuild: 'bbb222' },
       embedded: EMBEDDED,
     },
     {
       name: 'осталась одна попытка',
-      opts: { serverBuild: EMBEDDED, storage: { [RELOAD_COUNT_KEY]: '2' } },
+      opts: {
+        serverBuild: 'bbb222',
+        knownServerBuild: 'bbb222',
+        storage: { [RELOAD_COUNT_KEY]: '2' },
+      },
       embedded: EMBEDDED,
     },
     {
       name: 'бюджет исчерпан',
-      opts: { serverBuild: EMBEDDED, storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) } },
+      opts: {
+        serverBuild: 'bbb222',
+        knownServerBuild: 'bbb222',
+        storage: { [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) },
+      },
       embedded: EMBEDDED,
     },
     {
@@ -841,20 +882,24 @@ describe('паритет inline-скрипта и React-пути', () => {
     {
       name: 'гард уже неактивен (клиент на нужной сборке)',
       opts: {
-        serverBuild: 'bbb222',
-        knownServerBuild: 'bbb222',
+        serverBuild: 'ccc333',
+        knownServerBuild: 'ccc333',
         storage: { [RELOAD_FOR_BUILD_KEY]: 'bbb222' },
       },
       embedded: 'bbb222',
     },
     {
       name: 'перезагрузка уже инициирована в документе',
-      opts: { serverBuild: EMBEDDED, initiated: true },
+      opts: { serverBuild: 'bbb222', knownServerBuild: 'bbb222', initiated: true },
       embedded: EMBEDDED,
     },
     {
       name: 'испорченный параметр _r в адресе',
-      opts: { serverBuild: EMBEDDED, href: 'https://onitask.vercel.app/boards?_r=abc' },
+      opts: {
+        serverBuild: 'bbb222',
+        knownServerBuild: 'bbb222',
+        href: 'https://onitask.vercel.app/boards?_r=abc',
+      },
       embedded: EMBEDDED,
     },
   ];
@@ -893,7 +938,8 @@ describe('доработки по ревью v2 (D-1, D-5, D-7, D-8)', () => {
     // reload() не меняет адрес ⇒ счётчик попыток в следующий документ не
     // поедет ⇒ без хранилища бюджет потерялся бы и вышла бы петля.
     const sandbox = createSandbox({
-      serverBuild: EMBEDDED,
+      serverBuild: 'bbb222',
+      knownServerBuild: 'bbb222',
       navigateFails: true,
       reloadAllowed: true,
     });
@@ -966,7 +1012,8 @@ describe('доработки по ревью v2 (D-1, D-5, D-7, D-8)', () => {
     // из адресной строки — без хранилища счётчик тогда обнулился бы, и лимит
     // «3 попытки» перестал бы быть пределом. Состояние окна его переживает.
     const sandbox = createSandbox({
-      serverBuild: EMBEDDED,
+      serverBuild: 'bbb222',
+      knownServerBuild: 'bbb222',
       storageBroken: true,
       href: 'https://onitask.vercel.app/boards?_r=1000.1',
     });
@@ -1132,6 +1179,7 @@ describe('гард по сборке: срок жизни и снятие', () =
     // URL («_r»). Гард обязан истечь по нему, а не жить вечно.
     const sandbox = createSandbox({
       serverBuild: 'bbb222',
+      knownServerBuild: 'bbb222',
       storageBroken: true,
       href: 'https://onitask.vercel.app/flowboard?_r=' + (Date.now() - RELOAD_GUARD_TTL_MS - 1000) + '.1&_rb=bbb222',
     });
@@ -1177,7 +1225,7 @@ describe('отчёт клиента на сервер', () => {
   });
 
   it('об ошибке загрузки чанка скрипт тоже сообщает', () => {
-    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+    const sandbox = createSandbox({ serverBuild: 'bbb222', knownServerBuild: 'bbb222' });
     sandbox.loadDocument();
     const before = sandbox.fetches().filter((f) => f.url === '/api/debug/boot').length;
 
@@ -1398,8 +1446,8 @@ describe('отчёт о причине перезагрузки', () => {
     expect(sandbox.calls.replaced.length).toBe(1);
   });
 
-  it('ошибка загрузки чанка: причина chunk', () => {
-    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+  it('ошибка загрузки чанка при разошедшейся сборке: причина chunk', () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222', knownServerBuild: 'bbb222' });
     sandbox.loadDocument();
 
     sandbox.fire('error', chunkScriptError());
@@ -1408,8 +1456,8 @@ describe('отчёт о причине перезагрузки', () => {
     expect(reload?.cause).toBe('chunk');
   });
 
-  it('ошибка динамического импорта: причина rejection', () => {
-    const sandbox = createSandbox({ serverBuild: EMBEDDED });
+  it('ошибка динамического импорта при разошедшейся сборке: причина rejection', () => {
+    const sandbox = createSandbox({ serverBuild: 'bbb222', knownServerBuild: 'bbb222' });
     sandbox.loadDocument();
 
     sandbox.fire('unhandledrejection', {
@@ -1557,7 +1605,7 @@ describe('запасной экран вместо чёрного', () => {
     onclick?: () => void;
   }
 
-  function runWithDom(storage: Record<string, string> = {}) {
+  function runWithDom(storage: Record<string, string> = {}, serverBuild: string = EMBEDDED) {
     const replaced: string[] = [];
     const appended: DomNode[] = [];
     const listeners: Record<string, ((e: unknown) => void)[]> = {};
@@ -1616,7 +1664,7 @@ describe('запасной экран вместо чёрного', () => {
       },
     };
 
-    const fetchMock = async () => ({ ok: true, json: async () => ({ build: EMBEDDED }) });
+    const fetchMock = async () => ({ ok: true, json: async () => ({ build: serverBuild }) });
     const script = buildReloadBootstrapScript(EMBEDDED);
     // eslint-disable-next-line no-new-func
     const fn = new Function(
@@ -1636,10 +1684,11 @@ describe('запасной экран вместо чёрного', () => {
     };
   }
 
-  it('бюджет исчерпан + ошибка чанка: на экране сообщение и кнопка', () => {
-    const env = runWithDom({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) });
+  it('бюджет исчерпан + ошибка чанка: на экране сообщение и кнопка', async () => {
+    const env = runWithDom({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) }, 'bbb222');
 
     env.fire('error', chunkScriptError());
+    await new Promise((r) => setTimeout(r, 0));
 
     expect(env.replaced.length).toBe(0);
     expect(env.appended.length).toBe(1);
@@ -1649,9 +1698,10 @@ describe('запасной экран вместо чёрного', () => {
     expect(box.children[2].textContent).toBe('Перезагрузить');
   });
 
-  it('кнопка запасного экрана перезагружает документ вручную (бюджет не мешает)', () => {
-    const env = runWithDom({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) });
+  it('кнопка запасного экрана перезагружает документ вручную (бюджет не мешает)', async () => {
+    const env = runWithDom({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) }, 'bbb222');
     env.fire('error', chunkScriptError());
+    await new Promise((r) => setTimeout(r, 0));
 
     env.appended[0].children[2].onclick?.();
 
@@ -1659,12 +1709,13 @@ describe('запасной экран вместо чёрного', () => {
     expect(new URL(env.replaced[0]).searchParams.get(FRESH_PARAM)).toBeTruthy();
   });
 
-  it('живой документ запасной экран не показывает', () => {
+  it('живой документ запасной экран не показывает', async () => {
     const env = runWithDom({ [RELOAD_COUNT_KEY]: String(RELOAD_MAX_ATTEMPTS) });
     // Приложение смонтировалось: ломать нечего, живой экран не перекрываем.
     env.win[RELOAD_APP_MOUNTED_FLAG] = true;
 
     env.fire('error', chunkScriptError());
+    await new Promise((r) => setTimeout(r, 0));
 
     expect(env.appended.length).toBe(0);
   });

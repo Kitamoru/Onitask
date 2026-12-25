@@ -2,6 +2,7 @@
 
 import React from 'react';
 import { GlobalLoader } from './GlobalLoader';
+import { useGlobalLoaderVisible } from './GlobalLoaderContext';
 
 /**
  * Экран загрузки доски — ТОТ ЖЕ полноэкранный оверлей, что и глобальный.
@@ -16,5 +17,11 @@ import { GlobalLoader } from './GlobalLoader';
  * не появится.
  */
 export function BoardLoadingScreen() {
+  // Пока AuthLoader уже показывает глобальный оверлей, второй не нужен:
+  // иначе в DOM два полноэкранных загрузчика одновременно (двойной кадр
+  // при снятии и лишний ререндер). Когда оверлей снят (safety-fallback или
+  // повтор загрузки после застревания) — показываем свой.
+  const authOverlayVisible = useGlobalLoaderVisible();
+  if (authOverlayVisible) return null;
   return <GlobalLoader ready={false} />;
 }

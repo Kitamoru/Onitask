@@ -4,6 +4,7 @@ import React from 'react';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
 import { GlobalLoader } from './GlobalLoader';
+import { GlobalLoaderVisibleContext } from './GlobalLoaderContext';
 import { markPerf, reportPerf } from '@/lib/perf/timings';
 import { decideAppReady, markAppMounted, markAppReady } from '@/lib/reloadPolicy';
 
@@ -100,7 +101,9 @@ export function AuthLoader({ children }: AuthLoaderProps) {
   return (
     <>
       <GlobalLoader ready={!visible} />
-      {children}
+      <GlobalLoaderVisibleContext.Provider value={visible}>
+        {children}
+      </GlobalLoaderVisibleContext.Provider>
     </>
   );
 }

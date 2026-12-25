@@ -16,6 +16,7 @@ import {
   type StoryPointReferenceTasks,
   type StoryPointDoneTask,
 } from '@/lib/storyPoints';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 // Сброс скролла при переходе на страницу
 function useScrollReset() {
@@ -31,12 +32,6 @@ function useScrollReset() {
  * /board/[slug]/edit — устаревший алиас, редиректит на ?edit=1.
  */
 
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
 
 export default function BoardDetailPage() {
   useScrollReset();
@@ -92,7 +87,7 @@ export default function BoardDetailPage() {
         const res = await fetch('/api/workspaces/my-data', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ init_data: getTelegramInitData() }),
+          body: JSON.stringify({ init_data: getCurrentInitData() }),
         });
 
         if (!res.ok) {
@@ -122,7 +117,7 @@ export default function BoardDetailPage() {
         const settingsRes = await fetch(`/api/workspaces/${ws.id}/settings`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ init_data: getTelegramInitData() }),
+          body: JSON.stringify({ init_data: getCurrentInitData() }),
         });
 
         let settingsData: any = null;
@@ -146,7 +141,7 @@ export default function BoardDetailPage() {
             method: 'GET',
             headers: {
               'Content-Type': 'application/json',
-              'x-telegram-init-data': getTelegramInitData(),
+              'x-telegram-init-data': getCurrentInitData(),
             },
           });
           if (!docsRes.ok) {
@@ -175,7 +170,7 @@ export default function BoardDetailPage() {
         let availableColleagues: ColleagueItem[] = [];
         try {
           const collRes = await fetch(
-            `/api/workspaces/colleagues?init_data=${encodeURIComponent(getTelegramInitData())}&workspace_id=${ws.id}`,
+            `/api/workspaces/colleagues?init_data=${encodeURIComponent(getCurrentInitData())}&workspace_id=${ws.id}`,
           );
           if (collRes.ok) {
             const collJson = await collRes.json();

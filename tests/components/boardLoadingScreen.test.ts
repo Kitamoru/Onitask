@@ -10,6 +10,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { BoardLoadingScreen } from '../../src/components/shared/BoardLoadingScreen';
 import { GlobalLoader } from '../../src/components/shared/GlobalLoader';
+import { GlobalLoaderVisibleContext } from '../../src/components/shared/GlobalLoaderContext';
 
 describe('экран загрузки доски', () => {
   it('выглядит точно так же, как глобальный оверлей', () => {
@@ -32,5 +33,29 @@ describe('экран загрузки доски', () => {
 
     expect(html).not.toContain('Онитаск');
     expect(html).not.toContain('Загрузка доски');
+  });
+
+  it('не рисует второй оверлей, пока AuthLoader уже показывает глобальный', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        GlobalLoaderVisibleContext.Provider,
+        { value: true },
+        React.createElement(BoardLoadingScreen),
+      ),
+    );
+
+    expect(html).toBe('');
+  });
+
+  it('после снятия глобального оверлея снова показывает загрузчик', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(
+        GlobalLoaderVisibleContext.Provider,
+        { value: false },
+        React.createElement(BoardLoadingScreen),
+      ),
+    );
+
+    expect(html).toContain('z-[9999]');
   });
 });

@@ -6,6 +6,7 @@ import {
   fetchBoardCounts,
   type BoardCountsData,
 } from '@/lib/api/boardCounts';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 /**
  * useBoardCounts — BOARD-AGG: серверные агрегаты для /boards через React Query.
@@ -20,10 +21,7 @@ export function useBoardCounts(enabled: boolean) {
   return useQuery<BoardCountsData>({
     queryKey: BOARD_COUNTS_QUERY_KEY,
     queryFn: async () => {
-      const initData =
-        typeof window !== 'undefined'
-          ? ((window as any).Telegram?.WebApp?.initData as string) || ''
-          : '';
+      const initData = getCurrentInitData();
       if (!initData) throw new Error('no_init_data');
       return fetchBoardCounts(initData);
     },

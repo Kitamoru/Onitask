@@ -10,13 +10,8 @@
  */
 
 import type { TaskEntity } from '@/types/flowboard';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
 
 async function requestJson<T>(url: string, init: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -56,7 +51,7 @@ export async function getSubtasks(taskId: string): Promise<SubtasksResponse> {
     `/api/tasks/${taskId}/subtasks`,
     {
       method: 'GET',
-      headers: { 'x-init-data': getTelegramInitData() },
+      headers: { 'x-init-data': getCurrentInitData() },
       cache: 'no-store',
     },
   );
@@ -71,7 +66,7 @@ export async function createSubtask(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-init-data': getTelegramInitData(),
+      'x-init-data': getCurrentInitData(),
     },
     body: JSON.stringify({
       title: input.title,

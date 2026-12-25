@@ -4,13 +4,8 @@ import type {
   TaskRelationDirection,
   TaskRelationsResponse,
 } from '@/types/taskRelations';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
 
 async function requestJson<T>(url: string, init: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -26,7 +21,7 @@ export async function getTaskRelations(taskId: string): Promise<TaskRelationsRes
     `/api/tasks/${taskId}/relations`,
     {
       method: 'GET',
-      headers: { 'x-init-data': getTelegramInitData() },
+      headers: { 'x-init-data': getCurrentInitData() },
       cache: 'no-store',
     },
   );
@@ -45,7 +40,7 @@ export async function createTaskRelation(
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-init-data': getTelegramInitData(),
+      'x-init-data': getCurrentInitData(),
     },
     body: JSON.stringify({ related_task_id: relatedTaskId, direction }),
   });
@@ -59,7 +54,7 @@ export async function deleteTaskRelation(
     `/api/tasks/${taskId}/relations/${relationId}`,
     {
       method: 'DELETE',
-      headers: { 'x-init-data': getTelegramInitData() },
+      headers: { 'x-init-data': getCurrentInitData() },
     },
   );
 }

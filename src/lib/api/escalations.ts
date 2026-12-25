@@ -4,13 +4,8 @@ import type {
   RetryEscalationResponse,
 } from '@/types/escalations';
 import { escalationReasonLabel, escalationSummary } from '@/lib/escalations';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
 
 function getErrorMessage(payload: unknown, fallback: string): string {
   if (typeof payload === 'object' && payload !== null && 'error' in payload) {
@@ -24,7 +19,7 @@ export async function retryEscalation(
   taskId: string,
   answer?: string,
 ): Promise<RetryEscalationResponse> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   const response = await fetch(
     `/api/tasks/${encodeURIComponent(taskId)}/escalations/retry`,
     {
@@ -48,7 +43,7 @@ export async function handoffEscalation(
   taskId: string,
   targetWorkerId: string,
 ): Promise<HandoffEscalationResponse> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   const response = await fetch(
     `/api/tasks/${encodeURIComponent(taskId)}/escalations/handoff`,
     {
@@ -66,7 +61,7 @@ export async function handoffEscalation(
 
 /** Активные люди доски — кандидаты для передачи задачи. */
 export async function getHandoffTargets(workspaceId: string): Promise<HandoffTarget[]> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   const response = await fetch(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/members`,
     { headers: { 'x-init-data': initData } },

@@ -4,6 +4,7 @@ import {
   searchTasksLexical,
   searchTasksSemantic,
 } from '@/lib/api/search';
+import { INIT_DATA_STORAGE_KEY, resetInitDataCache } from '@/lib/telegramInitData';
 
 /**
  * Клиентский кеш смыслового канала.
@@ -16,6 +17,7 @@ import {
 const fetchMock = vi.fn();
 
 beforeEach(() => {
+  resetInitDataCache();
   clearSemanticSearchCache();
   fetchMock.mockReset();
   fetchMock.mockResolvedValue({
@@ -70,5 +72,27 @@ describe('searchTasksLexical', () => {
     await expect(searchTasksLexical({ scope: 'all', query: 'x' })).rejects.toThrow(
       'not_a_member',
     );
+  });
+
+  it('SDK пуст после перезагрузки — поиск шлёт сохранённый initData, а не пустую строку', async () => {
+    const storage: Record<string, string> = { [INIT_DATA_STORAGE_KEY]: 'tgAuth=saved' };
+    vi.stubGlobal('window', {
+      sessionStorage: {
+        getItem: (key: string) => storage[key] ?? null,
+        setItem: (key: string, value: string) => {
+          storage[key] = value;
+        },
+        removeItem: (key: string) => {
+          delete storage[key];
+        },
+      },
+      Telegram: { WebApp: { initData: '' } },
+    });
+
+    await searchTasksLexical({ scope: 'workspace', workspaceId: 'ws-1', query: 'поиск' });
+
+    const request = fetchMock.mock.calls[0]?.[1] as RequestInit;
+    expect((request.headers as Record<string, string>)['x-init-data']).toBe('tgAuth=saved');
+    expect(JSON.parse(String(request.body)).init_data).toBe('tgAuth=saved');
   });
 });

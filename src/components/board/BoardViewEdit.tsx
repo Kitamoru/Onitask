@@ -27,6 +27,7 @@ import {
   type StoryPointReferenceTasks,
   type StoryPointDoneTask,
 } from "@/lib/storyPoints";
+import { getCurrentInitData } from "@/lib/telegramInitData";
 
 export interface BoardViewEditInitialData {
   name: string;
@@ -151,12 +152,6 @@ export function BoardViewEdit({
 
   const canSubmit = name.trim().length > 0;
 
-  function getTelegramInitData(): string {
-    if (typeof window !== "undefined") {
-      return (window as any).Telegram?.WebApp?.initData || "";
-    }
-    return "";
-  }
 
   /** Вход в редактирование — мгновенное переключение, без навигации/перезагрузки/скролла. */
   const enterEdit = () => {
@@ -182,7 +177,7 @@ export function BoardViewEdit({
       const res = await fetch(`/api/workspaces/${workspaceId}/documents`, {
         method: 'POST',
         headers: {
-          'x-telegram-init-data': getTelegramInitData(),
+          'x-telegram-init-data': getCurrentInitData(),
         },
         body: formData,
       });
@@ -197,7 +192,7 @@ export function BoardViewEdit({
       const docsRes = await fetch(`/api/workspaces/${workspaceId}/documents`, {
         method: 'GET',
         headers: {
-          'x-telegram-init-data': getTelegramInitData(),
+          'x-telegram-init-data': getCurrentInitData(),
         },
       });
 
@@ -230,7 +225,7 @@ export function BoardViewEdit({
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          init_data: getTelegramInitData(),
+          init_data: getCurrentInitData(),
           workspace_id: workspaceId,
         }),
       });
@@ -266,7 +261,7 @@ export function BoardViewEdit({
       const res = await fetch(`/api/workspaces/${workspaceId}/documents/${documentId}`, {
         method: 'DELETE',
         headers: {
-          'x-telegram-init-data': getTelegramInitData(),
+          'x-telegram-init-data': getCurrentInitData(),
         },
       });
 
@@ -297,7 +292,7 @@ export function BoardViewEdit({
       const res = await fetch(`/api/workspaces/${workspaceId}/telegram-chats/${chatId}`, {
         method: 'DELETE',
         headers: {
-          'x-telegram-init-data': getTelegramInitData(),
+          'x-telegram-init-data': getCurrentInitData(),
         },
       });
 
@@ -330,7 +325,7 @@ export function BoardViewEdit({
         throw new Error('Не удалось загрузить документы');
       }
 
-      const initData = getTelegramInitData();
+      const initData = getCurrentInitData();
 
       const res = await fetch('/api/workspaces', {
         method: 'PUT',

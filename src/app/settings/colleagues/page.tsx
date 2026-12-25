@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
 import type { ColleaguesView } from '@/lib/colleaguesView';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 /**
  * «Мои коллеги» — зеркало ростера бота, только чтение.
@@ -83,12 +84,7 @@ function ColleaguesContent() {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const initData =
-      typeof window !== 'undefined'
-        ? (
-            window as unknown as { Telegram?: { WebApp?: { initData?: string } } }
-          ).Telegram?.WebApp?.initData
-        : undefined;
+    const initData = getCurrentInitData();
     if (!initData) {
       setFailed(true);
       return;

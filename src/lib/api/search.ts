@@ -1,5 +1,6 @@
 import type { SearchHit, SearchMode, SearchScope } from '@/types/search';
 import { normalizeSearchQuery } from '@/lib/search';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 /**
  * Клиент поиска по задачам (ONIT-105).
@@ -16,12 +17,6 @@ const SEMANTIC_CACHE_TTL_MS = 60_000;
 
 const semanticCache = new Map<string, { items: SearchHit[]; expiresAt: number }>();
 
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
 
 function getErrorMessage(payload: unknown, fallback: string): string {
   if (typeof payload === 'object' && payload !== null && 'error' in payload) {
@@ -40,7 +35,7 @@ export interface SearchParams {
 }
 
 async function callSearch(mode: SearchMode, params: SearchParams): Promise<SearchHit[]> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   const response = await fetch('/api/search', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-init-data': initData },

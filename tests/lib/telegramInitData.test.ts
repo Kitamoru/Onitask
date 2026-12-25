@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   INIT_DATA_STORAGE_KEY,
   clearStoredInitData,
+  getCurrentInitData,
   loadInitData,
   resetInitDataCache,
   resolveInitData,
@@ -9,14 +10,16 @@ import {
 } from '../../src/lib/telegramInitData';
 
 /** sessionStorage в памяти + подмена окна. */
-function stubWindow(storage: Record<string, string> | null) {
+function stubWindow(storage: Record<string, string> | null, sdkInitData?: string) {
   const g = globalThis as unknown as { window?: unknown };
   const previous = g.window;
+  const telegram = sdkInitData === undefined ? undefined : { WebApp: { initData: sdkInitData } };
   if (storage === null) {
     g.window = {
       get sessionStorage(): never {
         throw new Error('storage blocked');
       },
+      ...(telegram ? { Telegram: telegram } : {}),
     };
   } else {
     g.window = {
@@ -29,6 +32,7 @@ function stubWindow(storage: Record<string, string> | null) {
           delete storage[key];
         },
       },
+      ...(telegram ? { Telegram: telegram } : {}),
     };
   }
   return {
@@ -113,6 +117,55 @@ describe('initData Telegram между документами (В4)', () => {
       expect(resolveInitData('')).toBe('tgAuth=abc');
     } finally {
       w.restore();
+    }
+  });
+});
+
+describe('getCurrentInitData для всех API-клиентов', () => {
+  beforeEach(() => {
+    resetInitDataCache();
+    clearStoredInitData();
+  });
+
+  it('SDK пуст после перезагрузки документа — возвращается сохранённый initData', () => {
+    const storage: Record<string, string> = { [INIT_DATA_STORAGE_KEY]: 'tgAuth=saved' };
+    const w = stubWindow(storage, '');
+    try {
+      expect(getCurrentInitData()).toBe('tgAuth=saved');
+    } finally {
+      w.restore();
+    }
+  });
+
+  it('SDK дал значение — оно возвращается и сохраняется для следующего документа', () => {
+    const storage: Record<string, string> = {};
+    const w = stubWindow(storage, 'tgAuth=fresh');
+    try {
+      expect(getCurrentInitData()).toBe('tgAuth=fresh');
+      expect(storage[INIT_DATA_STORAGE_KEY]).toBe('tgAuth=fresh');
+    } finally {
+      w.restore();
+    }
+  });
+
+  it('нет SDK и нет сохранённого — пустая строка, без исключения', () => {
+    const storage: Record<string, string> = {};
+    const w = stubWindow(storage);
+    try {
+      expect(getCurrentInitData()).toBe('');
+    } finally {
+      w.restore();
+    }
+  });
+
+  it('вне браузера (window нет) возвращает пустую строку', () => {
+    const g = globalThis as unknown as { window?: unknown };
+    const previous = g.window;
+    delete g.window;
+    try {
+      expect(getCurrentInitData()).toBe('');
+    } finally {
+      if (previous !== undefined) g.window = previous;
     }
   });
 });

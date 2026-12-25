@@ -121,9 +121,11 @@ function FlowBoardPageContent() {
   // Когда переключение запросили: защёлка живёт недолго, иначе неудача
   // (например, таймаут initData) оставила бы ?workspace_id= в адресе навсегда.
   const requestedWorkspaceSwitchAtRef = useRef(0);
-  // Задача, открытая по start_param, не исчезает из адреса (в URL её нет) —
-  // без этого флага эффект открывал бы её снова при каждом обновлении доски.
-  const appliedLaunchTaskRef = useRef<string | null>(null);
+  // Ключ уже открытой задачи из URL/start_param: после открытия адрес чистится
+  // через history.replaceState (без RSC-навигации), поэтому useSearchParams
+  // может ещё ненадолго хранить старые параметры — ref не даёт открыть задачу
+  // повторно при каждом обновлении списка задач.
+  const appliedOpenTaskRef = useRef<string | null>(null);
   // Маршрут календаря применяем один раз.
   const appliedLaunchRouteRef = useRef<string | null>(null);
 
@@ -291,7 +293,13 @@ function FlowBoardPageContent() {
   }, [authData?.workspaces, authLoading, dataError, requestedWorkspaceId, router, searchParams, setActiveWorkspace, state.activeWorkspaceId, pathname]);
 
   useEffect(() => {
-    if ((!openTaskIdParam && !openTaskParam) || !firstLoadDone || dataError) return;
+    const openTaskKey = openTaskIdParam
+      ? `id:${openTaskIdParam}`
+      : openTaskParam
+        ? `full:${openTaskParam}`
+        : null;
+    if (!openTaskKey || !firstLoadDone || dataError) return;
+    if (appliedOpenTaskRef.current === openTaskKey) return;
 
     const task = openTaskIdParam
       ? tasks.find((item) => item.id === openTaskIdParam)
@@ -299,14 +307,9 @@ function FlowBoardPageContent() {
         || (item.workspace_prefix && item.task_number
           ? `${item.workspace_prefix}-${item.task_number}`
           : null) === openTaskParam);
-
     if (!task) return;
-    // Задача из start_param уже открыта — повторно не открываем.
-    if (launch?.kind === 'task') {
-      const launchTaskKey = openTaskIdParam ?? null;
-      if (appliedLaunchTaskRef.current === launchTaskKey) return;
-      appliedLaunchTaskRef.current = launchTaskKey;
-    }
+
+    appliedOpenTaskRef.current = openTaskKey;
     setSelectedTask(task);
     setTaskSheetHistory([]);
     setOpenTaskTab(taskTabParam === 'comments' ? 'comments' : 'general');
@@ -318,12 +321,21 @@ function FlowBoardPageContent() {
     params.delete('tab');
     params.delete('source');
     const cleanQuery = params.toString();
-    // Адрес чистим, только если он изменился (при входе по start_param в URL
-    // ничего нет — лишний replace стоил бы RSC-запроса).
-    if (cleanQuery !== searchParams.toString()) {
-      router.replace(withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`), { scroll: false });
+    // Адрес чистим, только если он изменился. Чистим через native history API:
+    // router.replace на тот же маршрут запускал ещё одну RSC-навигацию и
+    // Suspense-перекадровку сразу после открытия задачи.
+    if (cleanQuery !== searchParams.toString() && typeof window !== 'undefined') {
+      try {
+        window.history.replaceState(
+          window.history.state ?? null,
+          '',
+          withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`),
+        );
+      } catch {
+        /* history API недоступен — задача уже открыта, адрес не критичен */
+      }
     }
-  }, [openTaskIdParam, openTaskParam, openSubtaskIdParam, taskTabParam, firstLoadDone, dataError, tasks, searchParams, router, pathname, launch]);
+  }, [openTaskIdParam, openTaskParam, openSubtaskIdParam, taskTabParam, firstLoadDone, dataError, tasks, searchParams, pathname]);
 
   const sprintEnabled = metrics?.sprintEnabled ?? false;
   const sprint = useMemo<SprintInfo | undefined>(() => metrics?.sprint ?? undefined, [metrics]);
@@ -476,6 +488,14 @@ function FlowBoardPageContent() {
     setHighlightedSubtaskId(null);
     setSelectedTask(task);
   }, [tasks]);
+
+  /** Открыть задачу без навигации, если она уже на активной доске. */
+  const openTaskOnBoard = useCallback((taskId: string, workspaceId: string | null | undefined): boolean => {
+    if (!workspaceId || workspaceId !== state.activeWorkspaceId) return false;
+    if (!state.tasks.items.some((task) => task.id === taskId)) return false;
+    handleTaskTap(taskId);
+    return true;
+  }, [handleTaskTap, state.activeWorkspaceId, state.tasks.items]);
 
   const handleRelatedTaskOpen = useCallback((taskId: string) => {
     const target = tasks.find((task) => task.id === taskId);
@@ -1087,6 +1107,15 @@ function FlowBoardPageContent() {
               onActiveChange={setSearchActive}
               onFocusChange={setSearchFocused}
               onOpenTask={(hit) => {
+                // Поиск на Flow Board ищет по активной доске: задача уже в сторе,
+                // открываем её напрямую. Раньше здесь был router.replace с
+                // open_task_id + второй replace для очистки адреса — две
+                // RSC-навигации и мигание на каждом переходе из поиска.
+                if (openTaskOnBoard(hit.id, hit.workspace_id)) return;
+                if (hit.workspace_id === state.activeWorkspaceId) {
+                  void loadBoardsData(hit.workspace_id, { partial: true, force: true });
+                  return;
+                }
                 void openTask({
                   taskId: hit.id,
                   workspaceId: hit.workspace_id,
@@ -1133,6 +1162,7 @@ function FlowBoardPageContent() {
         workspaceId={state.activeWorkspaceId ?? undefined}
         onOpenTask={(item) => {
           if (!item.task_id) return;
+          if (openTaskOnBoard(item.task_id, item.workspace_id)) return;
           void openTask({
             taskId: item.task_id,
             workspaceId: item.workspace_id,
@@ -1354,6 +1384,7 @@ function FlowBoardPageContent() {
           onSaved={() => refreshMetrics({ force: true })}
           onOpenTask={(taskId) => {
             setSelectedAgent(null);
+            if (openTaskOnBoard(taskId, state.activeWorkspaceId)) return;
             void openTask({ taskId, workspaceId: state.activeWorkspaceId!, source: 'agent_sheet' });
           }}
         />
@@ -1370,7 +1401,7 @@ export default function FlowBoardPage() {
   // useSearchParams must be wrapped in a Suspense boundary to allow static
   // prerendering of this route (and the global /404 / _not-found pages).
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<BoardLoadingScreen />}>
       <FlowBoardPageContent />
     </Suspense>
   );

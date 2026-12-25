@@ -6,6 +6,7 @@
  * initData в заголовке `x-init-data`. Секрет агента наружу не возвращается —
  * только `secret_hint` (INV-19).
  */
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 export interface AgentConnector {
   id: string;
@@ -40,19 +41,11 @@ export interface AgentsApiResult<T> {
   message: string | null;
 }
 
-/** Get Telegram initData from window for API auth (same as flow.ts). */
-function getTelegramInitData(): string {
-  if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-    return (window as any).Telegram.WebApp.initData;
-  }
-  return '';
-}
-
 async function request<T>(
   url: string,
   init: { method: string; body?: unknown },
 ): Promise<AgentsApiResult<T>> {
-  const initData = getTelegramInitData();
+  const initData = getCurrentInitData();
   if (!initData) {
     return { data: null, error: 'unauthorized', message: 'Нет данных Telegram — откройте из бота.' };
   }

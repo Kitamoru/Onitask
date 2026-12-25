@@ -332,7 +332,10 @@ export function decideReload(args: {
   // перезагружались: если клиент уже на ней — восстановление состоялось и
   // гард больше не нужен (иначе он заблокировал бы перезагрузку при
   // следующем сбое уже на свежей сборке).
-  if (guard && server && guard === server && guard !== embedded) {
+  // Гард активен и пока серверная сборка неизвестна (после перезагрузки под
+  // ту же сборку клиент всё ещё на старом бандле). Если сервер уже сообщил
+  // ДРУГУЮ сборку — это новый деплой, гард его не блокирует.
+  if (guard && guard !== embedded && (!server || guard === server)) {
     return { allow: false, reason: 'same-build', attempts };
   }
   return { allow: true, reason: 'ok', attempts };

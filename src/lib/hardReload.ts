@@ -164,7 +164,11 @@ function performReload(now: number, opts: { force: boolean; forBuild?: string | 
   if (!decision.allow && !opts.force) return false;
 
   const next: ReloadCounter = { attempts: plan.counter.attempts + 1, lastAt: now };
-  const newGuard = opts.forBuild ?? plan.guard;
+  // Если известна серверная сборка, отличная от вшитой, — это деплой:
+  // запоминаем её в гарде (как inline-скрипт), чтобы не перезагружаться
+  // повторно под ту же сборку.
+  const serverGuard = plan.serverBuild && plan.serverBuild !== BUILD_SHA ? plan.serverBuild : null;
+  const newGuard = opts.forBuild !== undefined ? opts.forBuild : (serverGuard ?? plan.guard);
   const url = buildFreshUrl(currentHref(), now, next.attempts, newGuard);
 
   const state = getReloadWindowState(window);

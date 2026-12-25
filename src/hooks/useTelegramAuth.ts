@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useState, useCallback, useRef, useMemo } from 'react';
+import { createContext, createElement, useContext, useEffect, useState, useCallback, useRef, useMemo, type ReactNode } from 'react';
 import type { InitResponse } from '../../types/api';
 import { markPerf } from '@/lib/perf/timings';
 import { waitForTelegramWebApp } from '@/lib/telegramSdk';
 import { loadInitData, resolveInitData, saveInitData } from '@/lib/telegramInitData';
-import { authWaitMs, planAuthRequest } from '@/lib/authBootstrap';
+import { authWaitMs, canFallbackToCachedAuth, planAuthRequest } from '@/lib/authBootstrap';
+import { clearAuthCache, loadAuthCache, saveAuthCache } from '@/lib/authCache';
 import { reportScreenState } from '@/lib/screenReport';
 import { initTelegramSdkOnce } from '@/lib/telegramSdkInit';
 import { BUILD_SHA } from '@/lib/buildInfo';
@@ -86,23 +87,10 @@ type EventName =
   | 'secureValueDataDeleted';
 
 // ── Auth helpers ───────────────────────────────────────────────────────────
-
-const STORAGE_KEY = 'onitask_auth';
-
-function loadFromStorage(): InitResponse | null {
-  if (typeof window === 'undefined') return null;
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEY);
-    return raw ? JSON.parse(raw) : null;
-  } catch {
-    return null;
-  }
-}
-
-function saveToStorage(data: InitResponse): void {
-  if (typeof window === 'undefined') return;
-  sessionStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-}
+//
+// Кэш ответа /api/init живёт в src/lib/authCache.ts: с TTL и без одноразовых
+// полей (launch_context/launch_error), которые относятся только к текущему
+// документу.
 
 // ── Stable empty defaults for SSR-safe initial render ──────────────────────
 
@@ -126,6 +114,21 @@ type InitOutcome = { ok: true; data: InitResponse } | { ok: false; error: string
 
 let initInFlight: Promise<InitOutcome> | null = null;
 
+class InitRequestError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'InitRequestError';
+    this.status = status;
+  }
+}
+
+/** Временный сбой сети/сервера — повод откатиться на кэш; 4xx — нет. */
+function isTransientInitError(err: unknown): boolean {
+  if (err instanceof InitRequestError) return err.status >= 500;
+  return true;
+}
+
 async function requestInit(useCache: boolean): Promise<InitOutcome> {
   markPerf('init:start');
 
@@ -138,8 +141,11 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
   // срабатывало ТОЛЬКО если SDK УЖЕ появился. Не появился — ждали 5 с и
   // отдавали sdk_unavailable, хотя сохранённый initData и кэш авторизации
   // были на месте.
+  // 25.12.2026 (P0): сеть — основной путь, кэш — только fallback при
+  // временном сбое. Cache-first применял старый launch_context на всех
+  // следующих запусках и не обновлял роли/доски до конца сессии.
   const storedInitData = loadInitData();
-  const cachedAuth = loadFromStorage();
+  const cachedAuth = loadAuthCache();
   const waitMs = authWaitMs(!!storedInitData);
   const tg = await waitForTelegramWebApp(waitMs);
   const startParam = tg?.initDataUnsafe?.start_param || '';
@@ -154,9 +160,6 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
     sdkPresent: !!tg,
     sdkInitData: tg ? tg.initData : null,
     storedInitData,
-    hasCachedAuth: !!cachedAuth,
-    startParam,
-    allowCache: useCache,
   });
 
   if (plan.action === 'fail') {
@@ -173,22 +176,6 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
       tgVersion,
     });
     return { ok: false, error: plan.reason };
-  }
-
-  if (plan.action === 'use-cache') {
-    reportScreenState({
-      reason: 'auth-outcome',
-      build: BUILD_SHA,
-      outcome: 'cached-auth',
-      source: 'cache',
-      sdkPresent: !!tg,
-      sdkWaitMs: waitMs,
-      hadStoredInitData: !!storedInitData,
-      tgInitDataLen,
-      tgUnsafeUserId,
-      tgVersion,
-    });
-    return { ok: true, data: cachedAuth as InitResponse };
   }
 
   const initData = plan.initData;
@@ -219,19 +206,46 @@ async function requestInit(useCache: boolean): Promise<InitOutcome> {
     if (!res.ok) {
       const errData = await res.json().catch(() => ({ error: res.statusText }));
       const errorMsg = errData.error || errData.message || 'init_failed';
+      // 401/403 — недействительный initData: старый кэш только повредит.
+      if (res.status === 401 || res.status === 403) clearAuthCache();
       // Prefix with HTTP status code for client-side error differentiation (fixes #7)
-      throw new Error(`${res.status}:${errorMsg}`);
+      throw new InitRequestError(res.status, `${res.status}:${errorMsg}`);
     }
 
     const json = await res.json();
     if (!json.success) {
-      throw new Error(json.error || 'init_failed');
+      throw new InitRequestError(res.status, json.error || 'init_failed');
     }
 
     const data = json.data as InitResponse;
-    saveToStorage(data);
+    saveAuthCache(data);
     return { ok: true, data };
   } catch (err) {
+    // Сеть/5xx: для обычного запуска без deep link можно отдать валидный кэш
+    // (он без launch_context и с TTL). Для deep link и force — только ошибка.
+    if (
+      isTransientInitError(err) &&
+      canFallbackToCachedAuth({
+        allowCache: useCache,
+        hasCachedAuth: !!cachedAuth,
+        startParam,
+      })
+    ) {
+      reportScreenState({
+        reason: 'auth-outcome',
+        build: BUILD_SHA,
+        outcome: 'cached-auth-fallback',
+        source: 'cache',
+        sdkPresent: !!tg,
+        sdkWaitMs: waitMs,
+        hadStoredInitData: !!storedInitData,
+        tgInitDataLen,
+        tgUnsafeUserId,
+        tgVersion,
+        error: err instanceof Error ? err.message : 'init_error',
+      });
+      return { ok: true, data: cachedAuth as InitResponse };
+    }
     return { ok: false, error: err instanceof Error ? err.message : 'init_error' };
   }
 }
@@ -320,7 +334,7 @@ export interface UseTelegramAuthReturn {
   refresh: () => Promise<void>;
 }
 
-export function useTelegramAuth(): UseTelegramAuthReturn {
+function useTelegramAuthValue(): UseTelegramAuthReturn {
   // ── State from useTelegram ────────────────────────────────────────────
   const [isExpanded, setIsExpanded] = useState(false);
   const [viewportHeight, setViewportHeight] = useState(0);
@@ -637,4 +651,28 @@ export function useTelegramAuth(): UseTelegramAuthReturn {
   }), [ready, expand, requestFullscreen, exitFullscreen, close, isExpanded, viewportHeight,
     viewportStableHeight, isFullscreen, mainButton, backButton, initData, initDataUnsafe,
     triggerHaptic, onEvent, offEvent, isAvailable, isLoading, error, stableData, isTWA, refreshAuth]);
+}
+
+// ── Single shared auth state ──────────────────────────────────────────────
+//
+// Раньше useTelegramAuth() вызывали 5 независимых компонентов — у каждого было
+// своё состояние isLoading/data. refresh() после онбординга обновлял только
+// вызвавший экземпляр, а DataProvider оставался со старым authData до
+// перезагрузки документа. Теперь значение создаётся один раз в провайдере и
+// раздаётся через контекст; все экраны видят один и тот же authData/initData.
+
+const TelegramAuthContext = createContext<UseTelegramAuthReturn | null>(null);
+
+export function TelegramAuthProvider({ children }: { children: ReactNode }) {
+  const value = useTelegramAuthValue();
+  // Файл .ts (не .tsx), поэтому без JSX.
+  return createElement(TelegramAuthContext.Provider, { value }, children);
+}
+
+export function useTelegramAuth(): UseTelegramAuthReturn {
+  const value = useContext(TelegramAuthContext);
+  if (!value) {
+    throw new Error('useTelegramAuth must be used within TelegramAuthProvider');
+  }
+  return value;
 }

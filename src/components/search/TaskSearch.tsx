@@ -105,48 +105,58 @@ export function TaskSearch({
       return;
     }
 
-    const controller = new AbortController();
-    setLexical(null);
-    setSemantic(null);
+    // Не сбрасываем прежние результаты при каждом вводе символа — иначе
+    // выдача мигает (пусто → скелетон → результаты). Новые ответы заменят
+    // старые, а loading-состояния покажут, что запрос идёт.
+    const semanticEnabled = shouldRunSemantic(query);
     setError(null);
-    setLexicalLoading(true);
-    setSemanticLoading(false);
+    if (!semanticEnabled) setSemantic(null);
 
+    const controller = new AbortController();
     const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const hits = await searchTasksLexical({
-            scope,
-            workspaceId,
-            query,
-            signal: controller.signal,
-          });
+      setLexicalLoading(true);
+      setSemanticLoading(semanticEnabled);
+
+      // Лексика и смысл идут параллельно: смысл больше не ждёт завершения
+      // лексики (раньше выдача приходила двумя волнами и позже).
+      const lexicalRequest = searchTasksLexical({
+        scope,
+        workspaceId,
+        query,
+        signal: controller.signal,
+      }).then(
+        (hits) => {
           if (!controller.signal.aborted) setLexical(hits);
-        } catch (err) {
+        },
+        (err) => {
           if (!controller.signal.aborted) {
             setError(err instanceof Error ? err.message : 'Не удалось выполнить поиск');
           }
-        } finally {
-          if (!controller.signal.aborted) setLexicalLoading(false);
-        }
+        },
+      ).finally(() => {
+        if (!controller.signal.aborted) setLexicalLoading(false);
+      });
 
-        if (controller.signal.aborted || !shouldRunSemantic(query)) return;
-
-        setSemanticLoading(true);
-        try {
-          const hits = await searchTasksSemantic({
+      const semanticRequest = semanticEnabled
+        ? searchTasksSemantic({
             scope,
             workspaceId,
             query,
             signal: controller.signal,
-          });
-          if (!controller.signal.aborted) setSemantic(hits);
-        } catch {
-          // Смысл — дополнение к лексике: его сбой выдачу не ломает.
-        } finally {
-          if (!controller.signal.aborted) setSemanticLoading(false);
-        }
-      })();
+          }).then(
+            (hits) => {
+              if (!controller.signal.aborted) setSemantic(hits);
+            },
+            () => {
+              // Смысл — дополнение к лексике: его сбой выдачу не ломает.
+              if (!controller.signal.aborted) setSemantic([]);
+            },
+          ).finally(() => {
+            if (!controller.signal.aborted) setSemanticLoading(false);
+          })
+        : Promise.resolve();
+
+      void Promise.all([lexicalRequest, semanticRequest]);
     }, SEARCH_DEBOUNCE_MS);
 
     return () => {
@@ -324,7 +334,7 @@ export function TaskSearch({
                 Похожие по смыслу
               </p>
 
-              {semanticLoading &&
+              {semanticLoading && semanticHits.length === 0 &&
                 [1, 2, 3].map((i) => (
                   <div
                     key={i}

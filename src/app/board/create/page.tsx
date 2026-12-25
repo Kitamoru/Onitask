@@ -8,6 +8,7 @@ import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
 import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 /**
  * Create Board page — renders the desk/create design from Figma.
@@ -49,7 +50,7 @@ export default function CreateBoardPage() {
 
     async function loadColleagues() {
       try {
-        const initData = getTelegramInitData();
+        const initData = getCurrentInitData();
         const url = `/api/workspaces/colleagues?init_data=${encodeURIComponent(initData)}`;
         const res = await fetch(url);
         if (!res.ok) {
@@ -75,12 +76,6 @@ export default function CreateBoardPage() {
 
   // This page is accessible to all authenticated users for creating boards.
 
-  function getTelegramInitData(): string {
-    if (typeof window !== 'undefined' && (window as any).Telegram?.WebApp?.initData) {
-      return (window as any).Telegram.WebApp.initData;
-    }
-    return '';
-  }
 
   /**
    * Upload files to the workspace documents endpoint.
@@ -96,7 +91,7 @@ export default function CreateBoardPage() {
     const res = await fetch(`/api/workspaces/${workspaceId}/documents`, {
       method: 'POST',
       headers: {
-        'x-telegram-init-data': getTelegramInitData(),
+        'x-telegram-init-data': getCurrentInitData(),
       },
       body: formData,
     });
@@ -145,7 +140,7 @@ export default function CreateBoardPage() {
       const spValues = [1, 2, 3, 5, 8];
 
       const payload: Record<string, unknown> = {
-        init_data: getTelegramInitData(),
+        init_data: getCurrentInitData(),
         name: value.name,
         slug: value.slug.toLowerCase().replace(/[^a-z0-9_-]/g, ''),
 

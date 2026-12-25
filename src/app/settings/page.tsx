@@ -7,6 +7,7 @@ import { BottomSheet } from '@/components/ui/BottomSheet';
 import { useTelegramContext } from '@/components/shared/TelegramProvider';
 import { markPerf, reportPerf } from '@/lib/perf/timings';
 import { USER_STATUSES, formatUserStatus } from '@/lib/userStatuses';
+import { getCurrentInitData } from '@/lib/telegramInitData';
 
 /**
  * Settings page — Figma node 65:14537 "settings".
@@ -319,10 +320,7 @@ function SettingsContent() {
   const [statusSaving, setStatusSaving] = useState(false);
 
   useEffect(() => {
-    const initData =
-      typeof window !== 'undefined'
-        ? (window as unknown as { Telegram?: { WebApp?: { initData?: string } } }).Telegram?.WebApp?.initData
-        : undefined;
+    const initData = getCurrentInitData();
     if (!initData) return;
     let cancelled = false;
     void (async () => {
@@ -350,8 +348,7 @@ function SettingsContent() {
     setStatusPickerOpen(false);
     setStatusSaving(true);
     try {
-      const initData =
-        (window as unknown as { Telegram?: { WebApp?: { initData?: string } } }).Telegram?.WebApp?.initData ?? '';
+      const initData = getCurrentInitData();
       const res = await fetch('/api/profile/status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

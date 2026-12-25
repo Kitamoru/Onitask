@@ -83,3 +83,22 @@ export function resolveInitData(sdkInitData: string | null | undefined): string 
   if (cachedInitData === null) cachedInitData = loadInitData();
   return cachedInitData || '';
 }
+
+
+/**
+ * Текущий initData для клиентских запросов к API.
+ *
+ * ЕДИНАЯ точка чтения для всех API-клиентов и страниц. Раньше каждый модуль
+ * читал window.Telegram.WebApp.initData напрямую: после перезагрузки документа
+ * (фрагмент #tgWebAppData потерян, SDK пуст) доска работала на восстановленном
+ * значении, а поиск/комментарии/подзадачи получали пустую строку и сервер
+ * отвечал 400 missing_init_data. Теперь все идут через один helper:
+ * значение SDK (свежее) -> кэш в памяти -> sessionStorage.
+ */
+export function getCurrentInitData(): string {
+  if (typeof window === 'undefined') return '';
+  const sdkInitData = (
+    window as unknown as { Telegram?: { WebApp?: { initData?: string } } }
+  ).Telegram?.WebApp?.initData;
+  return resolveInitData(typeof sdkInitData === 'string' ? sdkInitData : '');
+}
