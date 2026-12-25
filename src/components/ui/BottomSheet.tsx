@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState, useCallback, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { dismissKeyboard } from '@/lib/telegramKeyboard';
 
 /** Pull past this distance (or 15% of height, whichever is smaller) to dismiss */
 const CLOSE_SWIPE_THRESHOLD = 120;
@@ -34,20 +35,6 @@ export const SHEET_CONTENT_MAX_HEIGHT = `calc(var(--sheet-max-h, 100dvh) - ${SHE
 
 /** Ref-count открытых BottomSheet для блокировки скролла body (см. useEffect ниже) */
 let bodyScrollLockCount = 0;
-
-/**
- * Синхронно убирает клавиатуру ДО закрытия шторки. iOS-особенность: когда
- * фокусированный элемент удаляется из DOM / уходит с экрана, WKWebView НЕ
- * закрывает клавиатуру — поэтому снимаем фокус и дёргаем официальный
- * Telegram.WebApp.hideKeyboard() (надёжно независимо от состояния фокуса).
- */
-const dismissKeyboard = () => {
-  const ae = document.activeElement as HTMLElement | null;
-  if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) ae.blur();
-  (
-    window as unknown as { Telegram?: { WebApp?: { hideKeyboard?: () => void } } }
-  ).Telegram?.WebApp?.hideKeyboard?.();
-};
 
 /**
  * BottomSheet — slide-up panel with backdrop overlay.

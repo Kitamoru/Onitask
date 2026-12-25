@@ -13,6 +13,7 @@ import {
   shouldRunSemantic,
 } from '@/lib/search';
 import { taskColumnLabel } from '@/lib/taskColumns';
+import { dismissKeyboardThen } from '@/lib/telegramKeyboard';
 import type { SearchHit, SearchScope } from '@/types/search';
 
 export interface TaskSearchProps {
@@ -209,7 +210,12 @@ export function TaskSearch({
       >
         <button
           type="button"
-          onClick={() => onOpenTask(hit)}
+          onClick={() => {
+            // Сначала закрываем клавиатуру и ждём стабилизации viewport:
+            // иначе шторка открывается при клавиатуре и прыгает по высоте,
+            // когда Telegram её закрывает (первый клик из поиска).
+            dismissKeyboardThen(() => onOpenTask(hit));
+          }}
           className="flex w-full flex-col gap-1 p-3 text-left"
         >
           <span className="flex items-center justify-between gap-2">
