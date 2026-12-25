@@ -1183,6 +1183,7 @@ function FlowBoardPageContent() {
               workspaceId={state.activeWorkspaceId ?? undefined}
               onActiveChange={setSearchActive}
               onFocusChange={setSearchFocused}
+              waitForKeyboardClose
               onOpenTask={(hit) => {
                 // Поиск на Flow Board ищет по активной доске: задача уже в сторе,
                 // открываем её напрямую. Раньше здесь был router.replace с

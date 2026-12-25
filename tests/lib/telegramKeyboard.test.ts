@@ -1,24 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { dismissKeyboard, dismissKeyboardThen } from '../../src/lib/telegramKeyboard';
 
-function setupEnv(opts: { viewportHeight: number; viewportStableHeight: number }) {
+function setupEnv(opts: {
+  viewportHeight: number;
+  viewportStableHeight: number;
+  platform?: string;
+}) {
   const previousWindow = (globalThis as { window?: unknown }).window;
   const previousDocument = (globalThis as { document?: unknown }).document;
-  const listeners = new Map<string, () => void>();
   const tg = {
+    platform: opts.platform,
     viewportHeight: opts.viewportHeight,
     viewportStableHeight: opts.viewportStableHeight,
     hideKeyboard: vi.fn(),
-    onEvent: (name: string, cb: () => void) => listeners.set(name, cb),
-    offEvent: (name: string) => listeners.delete(name),
   };
   const input = { tagName: 'INPUT', blur: vi.fn() };
-  (globalThis as { window?: unknown }).window = { Telegram: { WebApp: tg } };
+  (globalThis as { window?: unknown }).window = {
+    innerHeight: 800,
+    Telegram: { WebApp: tg },
+  };
   (globalThis as { document?: unknown }).document = { activeElement: input };
   return {
     tg,
     input,
-    listeners,
     restore() {
       if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window;
       else (globalThis as { window?: unknown }).window = previousWindow;
@@ -55,7 +59,8 @@ describe('telegramKeyboard', () => {
     }
   });
 
-  it('при открытой клавиатуре ждёт закрытия viewport, затем открывает задачу', () => {
+  it('при открытой клавиатуре ждёт минимум закрытия и стабильный viewport', () => {
+    vi.useFakeTimers();
     const env = setupEnv({ viewportHeight: 480, viewportStableHeight: 800 });
     try {
       const cb = vi.fn();
@@ -63,12 +68,46 @@ describe('telegramKeyboard', () => {
       expect(env.tg.hideKeyboard).toHaveBeenCalledTimes(1);
       expect(cb).not.toHaveBeenCalled();
 
-      // Клавиатура закрылась — Telegram прислал финальный viewportHeight.
+      // Telegram уже отдал финальную высоту, но визуально клавиатура ещё
+      // закрывается — раньше 240 мс шторка не должна открываться.
       env.tg.viewportHeight = 800;
-      env.listeners.get('viewportChanged')?.();
+      vi.advanceTimersByTime(200);
+      expect(cb).not.toHaveBeenCalled();
 
+      vi.advanceTimersByTime(100);
       expect(cb).toHaveBeenCalledTimes(1);
-      expect(env.listeners.has('viewportChanged')).toBe(false);
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('на мобильном фокус в поле считается открытой клавиатурой даже без разницы высот', () => {
+    vi.useFakeTimers();
+    const env = setupEnv({
+      viewportHeight: 800,
+      viewportStableHeight: 800,
+      platform: 'ios',
+    });
+    try {
+      const cb = vi.fn();
+      dismissKeyboardThen(cb);
+      vi.advanceTimersByTime(200);
+      expect(cb).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(80);
+      expect(cb).toHaveBeenCalledTimes(1);
+    } finally {
+      env.restore();
+    }
+  });
+
+  it('если клиент не сообщает закрытие viewport — срабатывает верхний таймаут', () => {
+    vi.useFakeTimers();
+    const env = setupEnv({ viewportHeight: 480, viewportStableHeight: 800 });
+    try {
+      const cb = vi.fn();
+      dismissKeyboardThen(cb);
+      vi.advanceTimersByTime(500);
+      expect(cb).toHaveBeenCalledTimes(1);
     } finally {
       env.restore();
     }

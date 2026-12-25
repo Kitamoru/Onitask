@@ -13,7 +13,7 @@ import {
   shouldRunSemantic,
 } from '@/lib/search';
 import { taskColumnLabel } from '@/lib/taskColumns';
-import { dismissKeyboardThen } from '@/lib/telegramKeyboard';
+import { dismissKeyboard, dismissKeyboardThen } from '@/lib/telegramKeyboard';
 import type { SearchHit, SearchScope } from '@/types/search';
 
 export interface TaskSearchProps {
@@ -32,6 +32,12 @@ export interface TaskSearchProps {
    * пока открыта клавиатура, меню перекрывает выдачу.
    */
   onFocusChange?: (focused: boolean) => void;
+  /**
+   * Открытие задачи не уводит с экрана (FlowBoard): нужно дождаться реального
+   * закрытия клавиатуры, иначе шторка стартует во время её анимации.
+   * На «Столе» клик уводит на другой маршрут — там ждать незачем.
+   */
+  waitForKeyboardClose?: boolean;
 }
 
 /**
@@ -55,6 +61,7 @@ export function TaskSearch({
   onOpenTask,
   onActiveChange,
   onFocusChange,
+  waitForKeyboardClose = false,
 }: TaskSearchProps) {
   const [value, setValue] = useState('');
   const [focused, setFocused] = useState(false);
@@ -211,10 +218,16 @@ export function TaskSearch({
         <button
           type="button"
           onClick={() => {
-            // Сначала закрываем клавиатуру и ждём стабилизации viewport:
-            // иначе шторка открывается при клавиатуре и прыгает по высоте,
-            // когда Telegram её закрывает (первый клик из поиска).
-            dismissKeyboardThen(() => onOpenTask(hit));
+            if (waitForKeyboardClose) {
+              // FlowBoard: шторка откроется поверх этого же экрана — ждём,
+              // пока клавиатура реально закроется и viewport стабилизируется.
+              dismissKeyboardThen(() => onOpenTask(hit));
+            } else {
+              // «Стол»: клик уводит на другой маршрут, клавиатура закроется
+              // при размонтировании поля — задерживать переход не нужно.
+              dismissKeyboard();
+              onOpenTask(hit);
+            }
           }}
           className="flex w-full flex-col gap-1 p-3 text-left"
         >

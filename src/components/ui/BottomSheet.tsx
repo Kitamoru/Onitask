@@ -1,8 +1,16 @@
 'use client';
 
-import { useEffect, useRef, useState, useCallback, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useCallback,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { dismissKeyboard } from '@/lib/telegramKeyboard';
+import { traceKeyboard } from '@/lib/keyboardTrace';
 
 /** Pull past this distance (or 15% of height, whichever is smaller) to dismiss */
 const CLOSE_SWIPE_THRESHOLD = 120;
@@ -14,6 +22,11 @@ const MAX_DRAG_RATIO = 0.6;
 const FLING_VELOCITY = 0.5;
 /** Telegram-style easing for the settle/return animation (matches SwipeableTaskCard) */
 const SETTLE_EASING = 'cubic-bezier(0.25, 0.46, 0.45, 0.94)';
+/** Длительность входной анимации: на это время высота панели фиксируется. */
+const SHEET_OPEN_LOCK_MS = 320;
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 /**
  * Высота «хрома» панели над контентом: drag handle = pt-2 + h-1 + pb-2 = 20px.
@@ -93,7 +106,7 @@ export function BottomSheet({
   // итоге либо отстаёт, либо продолжает ехать после того, как клавиатура
   // встала. При правильном max-height сфокусированное поле докручивает сам
   // браузер (нативный scroll-into-view) — ручной ensureVisible не нужен.
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     // Подписываемся только пока шторка открыта. Раньше слушали и закрытые
     // шторки (а их на FlowBoard смонтировано больше десятка, keepMounted) — на
     // каждом кадре анимации клавиатуры каждый экземпляр писал CSS-переменную в
@@ -120,16 +133,44 @@ export function BottomSheet({
     const el = sheetRef.current;
     if (!tg || !el) return;
 
+    let openingLocked = true;
+    const setHeight = () => {
+      const h =
+        typeof tg.viewportHeight === 'number' && tg.viewportHeight > 0
+          ? tg.viewportHeight
+          : window.innerHeight;
+      el.style.setProperty('--sheet-viewport-height', `${h}px`);
+    };
     const applyHeight = (e?: { isStateStable?: boolean }) => {
       // Промежуточные кадры анимации клавиатуры не пересчитываем: Telegram
       // присылает финальное значение отдельным стабильным событием, а
       // пере-лейаут тяжёлой шторки на каждом кадре — это и есть лаг.
       if (e && e.isStateStable === false) return;
-      el.style.setProperty('--sheet-viewport-height', `${tg.viewportHeight}px`);
+      // На время входной анимации высоту фиксируем: шторка должна въезжать
+      // только transform'ом, без смены max-height посреди анимации.
+      if (openingLocked) return;
+      setHeight();
     };
-    applyHeight();
+    // Layout-эффект: выставляем высоту ДО первого кадра (без fallback 100vh,
+    // который раньше применялся только в useEffect уже после paint).
+    setHeight();
+    traceKeyboard('sheet:open', {
+      vh: tg.viewportHeight,
+      vv:
+        typeof window !== 'undefined' && window.visualViewport
+          ? window.visualViewport.height
+          : null,
+    });
     tg.onEvent?.('viewportChanged', applyHeight);
-    return () => tg.offEvent?.('viewportChanged', applyHeight);
+    const unlockTimer = setTimeout(() => {
+      openingLocked = false;
+      setHeight();
+      traceKeyboard('sheet:open:settled', { vh: tg.viewportHeight });
+    }, SHEET_OPEN_LOCK_MS);
+    return () => {
+      clearTimeout(unlockTimer);
+      tg.offEvent?.('viewportChanged', applyHeight);
+    };
     // Зависимость от open: (1) Telegram-мост может загрузиться позже первого
     // маунта шторки — пересматриваем подписку при каждом открытии; (2) высота
     // обновляется по факту, если клавиатура изменилась, пока шторка была закрыта.
@@ -138,7 +179,9 @@ export function BottomSheet({
   // --- Начальный фокус (a11y): модальный оверлей должен получать фокус ---
   useEffect(() => {
     if (!open) return;
-    const id = requestAnimationFrame(() => sheetRef.current?.focus());
+    const id = requestAnimationFrame(() =>
+      sheetRef.current?.focus({ preventScroll: true }),
+    );
     return () => cancelAnimationFrame(id);
   }, [open]);
 
