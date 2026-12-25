@@ -13,7 +13,7 @@ import {
   shouldRunSemantic,
 } from '@/lib/search';
 import { taskColumnLabel } from '@/lib/taskColumns';
-import { dismissKeyboard, dismissKeyboardThen } from '@/lib/telegramKeyboard';
+import { dismissKeyboard } from '@/lib/telegramKeyboard';
 import type { SearchHit, SearchScope } from '@/types/search';
 
 export interface TaskSearchProps {
@@ -32,12 +32,6 @@ export interface TaskSearchProps {
    * пока открыта клавиатура, меню перекрывает выдачу.
    */
   onFocusChange?: (focused: boolean) => void;
-  /**
-   * Открытие задачи не уводит с экрана (FlowBoard): нужно дождаться реального
-   * закрытия клавиатуры, иначе шторка стартует во время её анимации.
-   * На «Столе» клик уводит на другой маршрут — там ждать незачем.
-   */
-  waitForKeyboardClose?: boolean;
 }
 
 /**
@@ -61,7 +55,6 @@ export function TaskSearch({
   onOpenTask,
   onActiveChange,
   onFocusChange,
-  waitForKeyboardClose = false,
 }: TaskSearchProps) {
   const [value, setValue] = useState('');
   const [focused, setFocused] = useState(false);
@@ -218,16 +211,12 @@ export function TaskSearch({
         <button
           type="button"
           onClick={() => {
-            if (waitForKeyboardClose) {
-              // FlowBoard: шторка откроется поверх этого же экрана — ждём,
-              // пока клавиатура реально закроется и viewport стабилизируется.
-              dismissKeyboardThen(() => onOpenTask(hit));
-            } else {
-              // «Стол»: клик уводит на другой маршрут, клавиатура закроется
-              // при размонтировании поля — задерживать переход не нужно.
-              dismissKeyboard();
-              onOpenTask(hit);
-            }
+            // Клавиатуру снимаем синхронно, но открытие не откладываем:
+            // задержка 240–480 мс воспринималась как лаг. Высота шторки при
+            // этом больше не зависит от анимации клавиатуры — BottomSheet
+            // стартует с полной высоты и не дорастает после её закрытия.
+            dismissKeyboard();
+            onOpenTask(hit);
           }}
           className="flex w-full flex-col gap-1 p-3 text-left"
         >

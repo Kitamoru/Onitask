@@ -1,28 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { dismissKeyboard, dismissKeyboardThen } from '../../src/lib/telegramKeyboard';
+import { dismissKeyboard } from '../../src/lib/telegramKeyboard';
 
-function setupEnv(opts: {
-  viewportHeight: number;
-  viewportStableHeight: number;
-  platform?: string;
+function setupEnv(active: unknown, tg: unknown = {
+  hideKeyboard: vi.fn(),
 }) {
   const previousWindow = (globalThis as { window?: unknown }).window;
   const previousDocument = (globalThis as { document?: unknown }).document;
-  const tg = {
-    platform: opts.platform,
-    viewportHeight: opts.viewportHeight,
-    viewportStableHeight: opts.viewportStableHeight,
-    hideKeyboard: vi.fn(),
-  };
-  const input = { tagName: 'INPUT', blur: vi.fn() };
   (globalThis as { window?: unknown }).window = {
     innerHeight: 800,
     Telegram: { WebApp: tg },
   };
-  (globalThis as { document?: unknown }).document = { activeElement: input };
+  (globalThis as { document?: unknown }).document = { activeElement: active };
   return {
     tg,
-    input,
     restore() {
       if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window;
       else (globalThis as { window?: unknown }).window = previousWindow;
@@ -33,83 +23,76 @@ function setupEnv(opts: {
 }
 
 afterEach(() => {
-  vi.useRealTimers();
+  vi.restoreAllMocks();
 });
 
 describe('telegramKeyboard', () => {
   it('dismissKeyboard снимает фокус с поля и вызывает hideKeyboard', () => {
-    const env = setupEnv({ viewportHeight: 800, viewportStableHeight: 800 });
+    const input = { tagName: 'INPUT', blur: vi.fn() };
+    const env = setupEnv(input);
     try {
       dismissKeyboard();
-      expect(env.input.blur).toHaveBeenCalledTimes(1);
-      expect(env.tg.hideKeyboard).toHaveBeenCalledTimes(1);
+      expect(input.blur).toHaveBeenCalledTimes(1);
+      expect((env.tg as { hideKeyboard: ReturnType<typeof vi.fn> }).hideKeyboard).toHaveBeenCalledTimes(1);
     } finally {
       env.restore();
     }
   });
 
-  it('без открытой клавиатуры dismissKeyboardThen вызывает callback сразу', () => {
-    const env = setupEnv({ viewportHeight: 800, viewportStableHeight: 800 });
+  it('dismissKeyboard снимает фокус с contenteditable', () => {
+    const editable = { tagName: 'DIV', isContentEditable: true, blur: vi.fn() };
+    const env = setupEnv(editable);
     try {
-      const cb = vi.fn();
-      dismissKeyboardThen(cb);
-      expect(cb).toHaveBeenCalledTimes(1);
+      dismissKeyboard();
+      expect(editable.blur).toHaveBeenCalledTimes(1);
     } finally {
       env.restore();
     }
   });
 
-  it('при открытой клавиатуре ждёт минимум закрытия и стабильный viewport', () => {
-    vi.useFakeTimers();
-    const env = setupEnv({ viewportHeight: 480, viewportStableHeight: 800 });
+  it('не трогает фокус на кнопке, но всё равно просит Telegram скрыть клавиатуру', () => {
+    const button = { tagName: 'BUTTON', blur: vi.fn() };
+    const env = setupEnv(button);
     try {
-      const cb = vi.fn();
-      dismissKeyboardThen(cb);
-      expect(env.tg.hideKeyboard).toHaveBeenCalledTimes(1);
-      expect(cb).not.toHaveBeenCalled();
-
-      // Telegram уже отдал финальную высоту, но визуально клавиатура ещё
-      // закрывается — раньше 240 мс шторка не должна открываться.
-      env.tg.viewportHeight = 800;
-      vi.advanceTimersByTime(200);
-      expect(cb).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(100);
-      expect(cb).toHaveBeenCalledTimes(1);
+      dismissKeyboard();
+      expect(button.blur).not.toHaveBeenCalled();
+      expect((env.tg as { hideKeyboard: ReturnType<typeof vi.fn> }).hideKeyboard).toHaveBeenCalledTimes(1);
     } finally {
       env.restore();
     }
   });
 
-  it('на мобильном фокус в поле считается открытой клавиатурой даже без разницы высот', () => {
-    vi.useFakeTimers();
-    const env = setupEnv({
-      viewportHeight: 800,
-      viewportStableHeight: 800,
-      platform: 'ios',
+  it('переживает исключение из blur/hideKeyboard', () => {
+    const input = {
+      tagName: 'INPUT',
+      blur: vi.fn(() => {
+        throw new Error('blur failed');
+      }),
+    };
+    const env = setupEnv(input, {
+      hideKeyboard: vi.fn(() => {
+        throw new Error('no tg');
+      }),
     });
     try {
-      const cb = vi.fn();
-      dismissKeyboardThen(cb);
-      vi.advanceTimersByTime(200);
-      expect(cb).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(80);
-      expect(cb).toHaveBeenCalledTimes(1);
+      expect(() => dismissKeyboard()).not.toThrow();
     } finally {
       env.restore();
     }
   });
 
-  it('если клиент не сообщает закрытие viewport — срабатывает верхний таймаут', () => {
-    vi.useFakeTimers();
-    const env = setupEnv({ viewportHeight: 480, viewportStableHeight: 800 });
+  it('работает вне Telegram (нет window.Telegram)', () => {
+    const input = { tagName: 'TEXTAREA', blur: vi.fn() };
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    const previousDocument = (globalThis as { document?: unknown }).document;
+    (globalThis as { window?: unknown }).window = { innerHeight: 800 };
+    (globalThis as { document?: unknown }).document = { activeElement: input };
     try {
-      const cb = vi.fn();
-      dismissKeyboardThen(cb);
-      vi.advanceTimersByTime(500);
-      expect(cb).toHaveBeenCalledTimes(1);
+      expect(() => dismissKeyboard()).not.toThrow();
+      expect(input.blur).toHaveBeenCalledTimes(1);
     } finally {
-      env.restore();
+      (globalThis as { window?: unknown }).window = previousWindow;
+      (globalThis as { document?: unknown }).document = previousDocument;
     }
   });
 });

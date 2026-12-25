@@ -26,20 +26,17 @@ import { TaskCreatorSheet } from '@/components/ai/TaskCreatorSheet';
 import { useQueryClient } from '@tanstack/react-query';
 import { BOARD_COUNTS_QUERY_KEY } from '@/lib/api/boardCounts';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
+import { useTelegramViewport } from '@/hooks/useTelegramViewport';
+import { KEYBOARD_MIN_DELTA_PX } from '@/lib/sheetViewport';
 import { useData } from '@/contexts/DataContext';
 import {
   useResetSearchOnRouteChange,
   useSearchActive,
 } from '@/components/shared/SearchActiveContext';
 
-/**
- * Насколько вьюпорт должен сжаться, чтобы считать это открытой клавиатурой.
- * Сама клавиатура занимает 250–350px, а свёрнутая шапка Telegram — десятки.
- */
-const KEYBOARD_MIN_DELTA_PX = 120;
-
 export function AiTaskCreator() {
-  const { initData, viewportHeight, viewportStableHeight } = useTelegramAuth();
+  const { initData } = useTelegramAuth();
+  const { viewportHeight, viewportStableHeight } = useTelegramViewport();
   const { loadBoardsData, state } = useData();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);

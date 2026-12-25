@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useEffect, useState, useRef, ReactNode } from "react";
 import { initTelegramSdkOnce } from "@/lib/telegramSdkInit";
+import { updateTelegramViewport } from "@/lib/telegramViewport";
 
 /**
  * TelegramThemeProvider — Context provider for Telegram WebApp theme + viewport integration.
@@ -91,10 +92,32 @@ export function TelegramThemeProvider({ children }: { children: ReactNode }) {
     // Add tg-webapp class to html for CSS targeting
     htmlEl.classList.add('tg-webapp');
 
-    // Apply viewport CSS custom properties
+    // Apply viewport CSS custom properties.
+    //
+    // Только на стабильном кадре и только при реальном изменении значения:
+    // раньше каждый промежуточный кадр анимации клавиатуры переписывал
+    // переменные на <html>, инвалидируя стили всего документа (на FlowBoard
+    // это десятки карточек и смонтированных шторок) — отсюда лаг только с
+    // открытой клавиатурой. Геометрия для лёгких потребителей (AiTaskCreator,
+    // BottomSheet) уходит в отдельный стор, а не в React-контекст авторизации.
+    let lastViewportHeight = -1;
+    let lastViewportStableHeight = -1;
     const applyViewport = () => {
-      root.setProperty('--tg-viewport-height', `${tg.viewportHeight}px`);
-      root.setProperty('--tg-viewport-stable-height', `${tg.viewportStableHeight}px`);
+      const vh = tg.viewportHeight;
+      const stable = tg.viewportStableHeight;
+      if (vh !== lastViewportHeight) {
+        lastViewportHeight = vh;
+        root.setProperty('--tg-viewport-height', `${vh}px`);
+      }
+      if (stable !== lastViewportStableHeight) {
+        lastViewportStableHeight = stable;
+        root.setProperty('--tg-viewport-stable-height', `${stable}px`);
+      }
+      updateTelegramViewport({
+        viewportHeight: vh,
+        viewportStableHeight: stable,
+        width: window.innerWidth,
+      });
     };
 
     // Apply safe area CSS custom properties
@@ -147,7 +170,10 @@ export function TelegramThemeProvider({ children }: { children: ReactNode }) {
     };
 
     // Subscribe to viewport/safe area changes
-    const handleViewportChanged = () => {
+    const handleViewportChanged = (event?: { isStateStable?: boolean }) => {
+      // Промежуточные кадры анимации клавиатуры пропускаем: финальное
+      // значение приходит отдельным стабильным событием.
+      if (event && event.isStateStable === false) return;
       applyViewport();
     };
 

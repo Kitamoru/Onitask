@@ -280,10 +280,6 @@ export interface UseTelegramAuthReturn {
   close: () => void;
   /** Whether the app is currently expanded */
   isExpanded: boolean;
-  /** Current viewport height */
-  viewportHeight: number;
-  /** Stable viewport height (excluding animated parts) */
-  viewportStableHeight: number;
   /** Whether the app is in fullscreen mode */
   isFullscreen: boolean;
   /** MainButton (bottom button) helpers */
@@ -337,8 +333,6 @@ export interface UseTelegramAuthReturn {
 function useTelegramAuthValue(): UseTelegramAuthReturn {
   // ── State from useTelegram ────────────────────────────────────────────
   const [isExpanded, setIsExpanded] = useState(false);
-  const [viewportHeight, setViewportHeight] = useState(0);
-  const [viewportStableHeight, setViewportStableHeight] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isAvailable, setIsAvailable] = useState(false);
   const [initData, setInitData] = useState('');
@@ -352,8 +346,6 @@ function useTelegramAuthValue(): UseTelegramAuthReturn {
   const prevInitDataRef = useRef<string>('');
   const prevInitDataUnsafeRef = useRef<Record<string, unknown>>(EMPTY_UNSAFE);
   const prevIsExpandedRef = useRef<boolean>(false);
-  const prevViewportHeightRef = useRef<number>(0);
-  const prevViewportStableHeightRef = useRef<number>(0);
   const prevIsFullscreenRef = useRef<boolean>(false);
 
   // ── State from useAuth ────────────────────────────────────────────────
@@ -474,44 +466,25 @@ function useTelegramAuthValue(): UseTelegramAuthReturn {
       prevIsExpandedRef.current = tg.isExpanded;
       setIsExpanded(tg.isExpanded);
     }
-    if (tg.viewportHeight !== prevViewportHeightRef.current) {
-      prevViewportHeightRef.current = tg.viewportHeight;
-      setViewportHeight(tg.viewportHeight);
-    }
-    if (tg.viewportStableHeight !== prevViewportStableHeightRef.current) {
-      prevViewportStableHeightRef.current = tg.viewportStableHeight;
-      setViewportStableHeight(tg.viewportStableHeight);
-    }
     if ((tg.isFullscreen || false) !== prevIsFullscreenRef.current) {
       prevIsFullscreenRef.current = tg.isFullscreen || false;
       setIsFullscreen(tg.isFullscreen || false);
     }
 
     // 5. Subscribe to viewport changes.
-    // Пропускаем промежуточные кадры анимации клавиатуры (isStateStable=false):
-    // каждый viewportChanged сейчас делает setState → ре-рендер всего дерева
-    // посреди анимации → джиттер при фокусе на любом поле. Обновляем React-стейт
-    // только на финальном, стабильном кадре; CSS-переменные (--tg-viewport-*)
-    // живут отдельно в TelegramThemeProvider и обновляются на каждый кадр без
-    // ре-рендера.
+    // Высоты вьюпорта здесь больше не хранятся: раньше любое открытие или
+    // закрытие клавиатуры меняло value auth-контекста → ре-рендер всех его
+    // потребителей, включая DataProvider и всю FlowBoard. Геометрия теперь в
+    // отдельном сторе src/lib/telegramViewport.ts и читается только теми, кому
+    // она нужна (AiTaskCreator, BottomSheet). Здесь остался только isExpanded —
+    // он меняется редко и не во время анимации клавиатуры.
     const handleViewportChange = (e?: { isStateStable?: boolean }) => {
       if (e && e.isStateStable === false) return;
       if (tgRef.current) {
         const newExpanded = tgRef.current.isExpanded;
-        const newViewportHeight = tgRef.current.viewportHeight;
-        const newViewportStableHeight = tgRef.current.viewportStableHeight;
-
         if (newExpanded !== prevIsExpandedRef.current) {
           prevIsExpandedRef.current = newExpanded;
           setIsExpanded(newExpanded);
-        }
-        if (newViewportHeight !== prevViewportHeightRef.current) {
-          prevViewportHeightRef.current = newViewportHeight;
-          setViewportHeight(newViewportHeight);
-        }
-        if (newViewportStableHeight !== prevViewportStableHeightRef.current) {
-          prevViewportStableHeightRef.current = newViewportStableHeight;
-          setViewportStableHeight(newViewportStableHeight);
         }
       }
     };
@@ -543,7 +516,7 @@ function useTelegramAuthValue(): UseTelegramAuthReturn {
         tgRef.current.offEvent('fullscreenFailed', handleFullscreenFailed);
       }
     };
-  }, [sdkReady]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sdkReady]);
 
   // ── Callbacks ─────────────────────────────────────────────────────────
 
@@ -629,8 +602,6 @@ function useTelegramAuthValue(): UseTelegramAuthReturn {
     exitFullscreen,
     close,
     isExpanded,
-    viewportHeight,
-    viewportStableHeight,
     isFullscreen,
     mainButton,
     backButton,
@@ -648,8 +619,7 @@ function useTelegramAuthValue(): UseTelegramAuthReturn {
     data: stableData,
     isTWA,
     refresh: refreshAuth,
-  }), [ready, expand, requestFullscreen, exitFullscreen, close, isExpanded, viewportHeight,
-    viewportStableHeight, isFullscreen, mainButton, backButton, initData, initDataUnsafe,
+  }), [ready, expand, requestFullscreen, exitFullscreen, close, isExpanded, isFullscreen, mainButton, backButton, initData, initDataUnsafe,
     triggerHaptic, onEvent, offEvent, isAvailable, isLoading, error, stableData, isTWA, refreshAuth]);
 }
 

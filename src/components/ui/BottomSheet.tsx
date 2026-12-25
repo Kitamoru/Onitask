@@ -11,6 +11,12 @@ import {
 import { createPortal } from 'react-dom';
 import { dismissKeyboard } from '@/lib/telegramKeyboard';
 import { traceKeyboard } from '@/lib/keyboardTrace';
+import { getFullViewportHeight } from '@/lib/telegramViewport';
+import {
+  initialSheetHeight,
+  nextSheetHeight,
+  type ViewportMetrics,
+} from '@/lib/sheetViewport';
 
 /** Pull past this distance (or 15% of height, whichever is smaller) to dismiss */
 const CLOSE_SWIPE_THRESHOLD = 120;
@@ -22,8 +28,6 @@ const MAX_DRAG_RATIO = 0.6;
 const FLING_VELOCITY = 0.5;
 /** Telegram-style easing for the settle/return animation (matches SwipeableTaskCard) */
 const SETTLE_EASING = 'cubic-bezier(0.25, 0.46, 0.45, 0.94)';
-/** Длительность входной анимации: на это время высота панели фиксируется. */
-const SHEET_OPEN_LOCK_MS = 320;
 
 const useIsomorphicLayoutEffect =
   typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -107,17 +111,15 @@ export function BottomSheet({
   // встала. При правильном max-height сфокусированное поле докручивает сам
   // браузер (нативный scroll-into-view) — ручной ensureVisible не нужен.
   useIsomorphicLayoutEffect(() => {
-    // Подписываемся только пока шторка открыта. Раньше слушали и закрытые
-    // шторки (а их на FlowBoard смонтировано больше десятка, keepMounted) — на
-    // каждом кадре анимации клавиатуры каждый экземпляр писал CSS-переменную в
-    // скрытую панель и пересчитывал её layout. Это давало лаги при открытой
-    // клавиатуре именно на FlowBoard, где шторок много.
+    // Подписываемся только пока шторка открыта: закрытые экземпляры не должны
+    // пересчитывать layout на событиях вьюпорта (их на FlowBoard много).
     if (!open) return;
     const tg = (
       window as unknown as {
         Telegram?: {
           WebApp?: {
             viewportHeight: number;
+            viewportStableHeight: number;
             onEvent?: (
               name: string,
               cb: (e?: { isStateStable?: boolean }) => void,
@@ -131,49 +133,71 @@ export function BottomSheet({
       }
     )?.Telegram?.WebApp;
     const el = sheetRef.current;
-    if (!tg || !el) return;
+    if (!el) return;
 
-    let openingLocked = true;
-    const setHeight = () => {
-      const h =
-        typeof tg.viewportHeight === 'number' && tg.viewportHeight > 0
-          ? tg.viewportHeight
-          : window.innerHeight;
-      el.style.setProperty('--sheet-viewport-height', `${h}px`);
+    const readMetrics = (): ViewportMetrics => ({
+      viewportHeight:
+        typeof tg?.viewportHeight === 'number' ? tg.viewportHeight : 0,
+      viewportStableHeight:
+        typeof tg?.viewportStableHeight === 'number'
+          ? tg.viewportStableHeight
+          : 0,
+      fullHeight: getFullViewportHeight(),
+      innerHeight: window.innerHeight,
+    });
+
+    // Пишем только при реальном изменении: лишняя запись CSS-переменной в
+    // панель пересчитывает её layout.
+    let lastHeight = 0;
+    const applyHeightValue = (height: number) => {
+      if (!(height > 0) || height === lastHeight) return;
+      lastHeight = height;
+      el.style.setProperty('--sheet-viewport-height', `${height}px`);
     };
-    const applyHeight = (e?: { isStateStable?: boolean }) => {
-      // Промежуточные кадры анимации клавиатуры не пересчитываем: Telegram
-      // присылает финальное значение отдельным стабильным событием, а
-      // пере-лейаут тяжёлой шторки на каждом кадре — это и есть лаг.
-      if (e && e.isStateStable === false) return;
-      // На время входной анимации высоту фиксируем: шторка должна въезжать
-      // только transform'ом, без смены max-height посреди анимации.
-      if (openingLocked) return;
-      setHeight();
-    };
-    // Layout-эффект: выставляем высоту ДО первого кадра (без fallback 100vh,
-    // который раньше применялся только в useEffect уже после paint).
-    setHeight();
+
+    // Стартовая высота считается ДО анимации: если клавиатура ещё открыта
+    // (открытие из поиска), берём полную высоту без клавиатуры и ждём её
+    // закрытия, не меняя max-height посреди входной анимации. Раньше здесь был
+    // таймер на 320 мс — он истекал раньше, чем заканчивалась анимация
+    // клавиатуры, и шторка «дорастала» вторым движением.
+    const metricsAtOpen = readMetrics();
+    const plan = initialSheetHeight(metricsAtOpen);
+    let waitingForKeyboardClose = plan.waitingForKeyboardClose;
+    applyHeightValue(plan.height);
     traceKeyboard('sheet:open', {
-      vh: tg.viewportHeight,
+      vh: metricsAtOpen.viewportHeight,
+      stable: metricsAtOpen.viewportStableHeight,
+      full: metricsAtOpen.fullHeight,
+      height: plan.height,
+      waitingForKeyboardClose,
       vv:
         typeof window !== 'undefined' && window.visualViewport
           ? window.visualViewport.height
           : null,
     });
-    tg.onEvent?.('viewportChanged', applyHeight);
-    const unlockTimer = setTimeout(() => {
-      openingLocked = false;
-      setHeight();
-      traceKeyboard('sheet:open:settled', { vh: tg.viewportHeight });
-    }, SHEET_OPEN_LOCK_MS);
-    return () => {
-      clearTimeout(unlockTimer);
-      tg.offEvent?.('viewportChanged', applyHeight);
+
+    const handleViewportChanged = (e?: { isStateStable?: boolean }) => {
+      // Промежуточные кадры анимации клавиатуры пропускаем: финальное
+      // значение приходит стабильным событием.
+      if (e && e.isStateStable === false) return;
+      const m = readMetrics();
+      const next = nextSheetHeight(m, waitingForKeyboardClose);
+      waitingForKeyboardClose = next.waitingForKeyboardClose;
+      applyHeightValue(next.height);
+      traceKeyboard('sheet:viewport', {
+        vh: m.viewportHeight,
+        stable: m.viewportStableHeight,
+        full: m.fullHeight,
+        height: next.height,
+        waitingForKeyboardClose,
+      });
     };
-    // Зависимость от open: (1) Telegram-мост может загрузиться позже первого
-    // маунта шторки — пересматриваем подписку при каждом открытии; (2) высота
-    // обновляется по факту, если клавиатура изменилась, пока шторка была закрыта.
+    tg?.onEvent?.('viewportChanged', handleViewportChanged);
+    return () => {
+      tg?.offEvent?.('viewportChanged', handleViewportChanged);
+    };
+    // Зависимость от open: мост Telegram может загрузиться позже первого
+    // маунта шторки — пересматриваем подписку при каждом открытии.
   }, [open]);
 
   // --- Начальный фокус (a11y): модальный оверлей должен получать фокус ---
@@ -419,15 +443,45 @@ export function BottomSheet({
     setMounted(true);
   }, []);
 
+  // Ленивое монтирование: шторка, которую ещё ни разу не открывали, не
+  // создаёт портал в body. На FlowBoard постоянно висело больше десятка
+  // закрытых шторок с полным DOM (бэкдропы, панели, контент) — каждый
+  // ре-рендер страницы и каждый кадр клавиатуры пересчитывали их стили.
+  // После первого открытия шторка остаётся смонтированной (keepMounted),
+  // чтобы сохранять состояние и анимацию закрытия.
+  const everOpenedRef = useRef(open);
+  const [hasOpened, setHasOpened] = useState(open);
+  const [shown, setShown] = useState(open);
+  useEffect(() => {
+    if (!open) {
+      setShown(false);
+      return;
+    }
+    if (!everOpenedRef.current) {
+      // Первый кадр — закрытая позиция, следующий — открытая: иначе CSS
+      // transition не сработает и шторка появится без анимации.
+      everOpenedRef.current = true;
+      setHasOpened(true);
+      const id = requestAnimationFrame(() => setShown(true));
+      return () => cancelAnimationFrame(id);
+    }
+    setShown(true);
+  }, [open]);
+
   if (!mounted) return null;
+
+  // Ещё ни разу не открывали — портала нет вовсе.
+  if (!open && !hasOpened) return null;
 
   // При keepMounted=false полностью размонтируем, когда закрыто
   if (!open && !keepMounted) return null;
 
+  const visuallyOpen = open && shown;
+
   return createPortal(
     <div
       className={`fixed inset-0 flex items-end transition-opacity duration-300 ${
-        open ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        visuallyOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
       }`}
       style={{
         // 60 > BottomMenu (z-50): любая открытая шторка обязана перекрывать меню.
@@ -440,7 +494,7 @@ export function BottomSheet({
         // max-height панели сразу становится итоговым, без ride-канала и
         // без покадровых transform-обновлений.
       }}
-      aria-hidden={!open}
+      aria-hidden={!visuallyOpen}
     >
                         {/* Backdrop (Frosted Glass) */}
       {/*
@@ -465,7 +519,7 @@ export function BottomSheet({
       <div
         ref={sheetRef}
         role="dialog"
-        aria-modal={open}
+        aria-modal={visuallyOpen}
         tabIndex={-1}
         className={`relative w-full overflow-y-auto overscroll-contain ${
           isDragging ? '' : 'transition-transform duration-300'
@@ -510,7 +564,7 @@ export function BottomSheet({
             transitionDuration: isDragging ? '0ms' : '300ms',
             transitionTimingFunction: SETTLE_EASING,
             // Resting position driven by React state (low frequency)
-            '--sheet-y': open ? '0px' : '100%',
+            '--sheet-y': visuallyOpen ? '0px' : '100%',
             // Вертикальный пан отдан браузеру нативно (без JS-гонки с WebKit);
             // drag-to-close работает только в handle-зоне (у неё touch-action: none).
             touchAction: 'pan-y',

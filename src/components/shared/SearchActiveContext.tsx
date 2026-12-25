@@ -75,6 +75,22 @@ export function useResetSearchOnRouteChange(): void {
   }, [pathname]);
 }
 
+/**
+ * Только флаг «в поиске есть текст».
+ *
+ * FlowBoardPage нужен исключительно он: подписка на весь объект заставляла
+ * страницу перерисовываться на каждый focus/blur поля поиска, то есть ровно в
+ * момент анимации клавиатуры. Selector возвращает примитив — подписчик
+ * получает ре-рендер только при смене searchActive.
+ */
+export function useSearchActiveFlag(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.searchActive,
+    () => state.searchActive,
+  );
+}
+
 export interface SearchActiveContextValue extends SearchActiveState {
   setSearchActive: (active: boolean) => void;
   setSearchFocused: (focused: boolean) => void;

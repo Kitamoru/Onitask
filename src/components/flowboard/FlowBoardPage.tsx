@@ -6,7 +6,7 @@ import { FlowBoard, OnboardingModal, InviteModal, ColumnTasksSheet, TaskViewEdit
 import { AttentionPrefetch, AttentionQueueSheet, AttentionWidget } from '@/components/attention';
 import { TaskSearch } from '@/components/search';
 import { StreamView } from '@/components/stream';
-import { useSearchActive } from '@/components/shared/SearchActiveContext';
+import { setSearchActive, setSearchFocused, useSearchActiveFlag } from '@/components/shared/SearchActiveContext';
 import { BoardLoadingScreen } from '@/components/shared/BoardLoadingScreen';
 import { BoardStuckScreen } from '@/components/shared/BoardStuckScreen';
 import { reportScreenState } from '@/lib/screenReport';
@@ -212,8 +212,9 @@ function FlowBoardPageContent() {
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showAttentionQueue, setShowAttentionQueue] = useState(false);
   // ONIT-105: на время поиска колонки статусов скрываются, виджет внимания остаётся.
-  const { searchActive, setSearchActive, searchFocused, setSearchFocused } =
-    useSearchActive();
+  // Подписка только на searchActive: focus/blur поля поиска не перерисовывает
+  // всю страницу (и все её шторки) в момент анимации клавиатуры.
+  const searchActive = useSearchActiveFlag();
   // Stage 15: «Добавить агента» открывает форму коннектора (endpoint + key),
   // а не страницу MCP-ключей — см. AgentConnectorSheet.
   const [showAgentSheet, setShowAgentSheet] = useState(false);
@@ -1183,7 +1184,6 @@ function FlowBoardPageContent() {
               workspaceId={state.activeWorkspaceId ?? undefined}
               onActiveChange={setSearchActive}
               onFocusChange={setSearchFocused}
-              waitForKeyboardClose
               onOpenTask={(hit) => {
                 // Поиск на Flow Board ищет по активной доске: задача уже в сторе,
                 // открываем её напрямую. Раньше здесь был router.replace с
