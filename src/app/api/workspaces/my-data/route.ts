@@ -22,6 +22,7 @@ import {
   type EnrichedTask,
 } from '../../../../../lib/taskEnrichment';
 import { buildSprintsByWorkspace } from '../../../../lib/sprintSummary';
+import { computeSprintDays } from '../../../../lib/sprintDays';
 import {
   buildFlowMetrics,
   type FlowMetricsTask,
@@ -411,8 +412,7 @@ export async function POST(req: NextRequest) {
         topic: sprintsForMetrics[0].goal || '',
         startDate: sprintsForMetrics[0].start_date || '',
         endDate: sprintsForMetrics[0].end_date || '',
-        daysElapsed: 0,
-        totalDays: 7,
+        ...computeSprintDays(sprintsForMetrics[0].start_date, sprintsForMetrics[0].end_date),
         progress: 0,
         doneSP: 0,
         totalSP: sprintsForMetrics[0].capacity ?? 0,
@@ -543,8 +543,7 @@ function buildBundleBoardResponse(
               topic: sprintsForMetrics[0].goal || '',
               startDate: sprintsForMetrics[0].start_date || '',
               endDate: sprintsForMetrics[0].end_date || '',
-              daysElapsed: 0,
-              totalDays: 7,
+              ...computeSprintDays(sprintsForMetrics[0].start_date, sprintsForMetrics[0].end_date),
               progress: 0,
               doneSP: 0,
               totalSP: sprintsForMetrics[0].capacity ?? 0,

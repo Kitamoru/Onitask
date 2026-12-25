@@ -3,6 +3,7 @@
  * /api/workspaces/my-data (full load) and /api/workspaces/board-counts.
  */
 
+import { computeSprintDays } from './sprintDays';
 export type BoardSprintSummary = {
   name: string;
   topic: string;
@@ -40,30 +41,7 @@ export function buildSprintsByWorkspace(
   const result: Record<string, BoardSprintSummary> = {};
 
   for (const [wsId, sp] of byWs) {
-    const startDate = sp.start_date ? new Date(sp.start_date) : null;
-    const endDate = sp.end_date ? new Date(sp.end_date) : null;
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-
-    let daysElapsed = 0;
-    let totalDays = 7;
-
-    if (startDate && endDate) {
-      const start = new Date(startDate);
-      start.setHours(0, 0, 0, 0);
-      const end = new Date(endDate);
-      end.setHours(23, 59, 59, 999);
-      totalDays = Math.max(
-        1,
-        Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
-      );
-      if (today >= start) {
-        daysElapsed = Math.min(
-          totalDays,
-          Math.ceil((today.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)),
-        );
-      }
-    }
+    const { daysElapsed, totalDays } = computeSprintDays(sp.start_date, sp.end_date);
 
     result[wsId] = {
       name: sp.name || '',

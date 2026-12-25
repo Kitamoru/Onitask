@@ -18,6 +18,7 @@ import {
   type StuckTaskRow,
   getSprintTaskStats,
 } from '../../../../lib/server/flowMetrics';
+import { computeSprintDays } from '@/lib/sprintDays';
 import type { Database } from '../../../../../types/supabase';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
@@ -119,8 +120,7 @@ export async function POST(req: NextRequest) {
       topic: sprintRow.goal || '',
       startDate: sprintRow.start_date || '',
       endDate: sprintRow.end_date || '',
-      daysElapsed: 0,
-      totalDays: 7,
+      ...computeSprintDays(sprintRow.start_date, sprintRow.end_date),
       progress: 0,
       doneSP: 0,
       totalSP: sprintRow.capacity ?? 0,
