@@ -94,13 +94,25 @@ export function BottomSheet({
   // встала. При правильном max-height сфокусированное поле докручивает сам
   // браузер (нативный scroll-into-view) — ручной ensureVisible не нужен.
   useEffect(() => {
+    // Подписываемся только пока шторка открыта. Раньше слушали и закрытые
+    // шторки (а их на FlowBoard смонтировано больше десятка, keepMounted) — на
+    // каждом кадре анимации клавиатуры каждый экземпляр писал CSS-переменную в
+    // скрытую панель и пересчитывал её layout. Это давало лаги при открытой
+    // клавиатуре именно на FlowBoard, где шторок много.
+    if (!open) return;
     const tg = (
       window as unknown as {
         Telegram?: {
           WebApp?: {
             viewportHeight: number;
-            onEvent?: (name: string, cb: () => void) => void;
-            offEvent?: (name: string, cb: () => void) => void;
+            onEvent?: (
+              name: string,
+              cb: (e?: { isStateStable?: boolean }) => void,
+            ) => void;
+            offEvent?: (
+              name: string,
+              cb: (e?: { isStateStable?: boolean }) => void,
+            ) => void;
           };
         };
       }
@@ -108,7 +120,11 @@ export function BottomSheet({
     const el = sheetRef.current;
     if (!tg || !el) return;
 
-    const applyHeight = () => {
+    const applyHeight = (e?: { isStateStable?: boolean }) => {
+      // Промежуточные кадры анимации клавиатуры не пересчитываем: Telegram
+      // присылает финальное значение отдельным стабильным событием, а
+      // пере-лейаут тяжёлой шторки на каждом кадре — это и есть лаг.
+      if (e && e.isStateStable === false) return;
       el.style.setProperty('--sheet-viewport-height', `${tg.viewportHeight}px`);
     };
     applyHeight();
