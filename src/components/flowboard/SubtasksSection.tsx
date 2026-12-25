@@ -210,9 +210,10 @@ export function SubtasksSection({
 
   // Пустой блок в режиме просмотра не показываем: смотреть не на что, а
   // заголовок «Подзадачи» без содержимого только занимает место.
-  const hideEmptyBlock =
-    isView && subtasks.length === 0 && !subtasksQuery.isPending && !subtasksQuery.isError;
-  if (hideEmptyBlock) return null;
+  // В просмотре пустой блок не показываем — в том числе пока он грузится:
+  // временная строка «Загрузка подзадач…» исчезала бы после ответа и дёргала
+  // высоту шторки при первом открытии задачи.
+  if (isView && subtasks.length === 0 && !subtasksQuery.isError) return null;
 
   return (
     <section>

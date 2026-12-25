@@ -412,7 +412,10 @@ const FilesSection = memo(function FilesSection({
   // Пустая в просмотре — нет: заголовок «Файлы» без единого файла только шумит.
   // При ошибке загрузки НЕ прячем: текст ошибки рисуется внутри этой секции, и
   // условие выше проглотало бы его — список молча выглядел бы пустым.
-  if (isView && !attachmentsLoading && attachments.length === 0 && !attachmentsErrorText) {
+  // В просмотре не показываем временную секцию «Загрузка файлов…»: если файлов
+  // нет, она исчезает после ответа и шторка прыгает по высоте. Секция появится
+  // только когда файлы реально есть (или с ошибкой загрузки).
+  if (isView && (attachmentsLoading || attachments.length === 0) && !attachmentsErrorText) {
     return null;
   }
 
@@ -685,23 +688,14 @@ export function TaskViewEdit({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
 
-  // Sync on open / task change
-  useEffect(() => {
-    if (open) {
-      setInternalMode(mode);
-      setTab(initialTab);
-      setError(null);
-      setShowDeleteConfirm(false);
-      setAttachmentsError(null);
-    }
-  }, [open, mode, initialTab]);
-
-  useEffect(() => {
-    if (!open) return;
-    setMoveTargetColumn(task?.column ?? 'backlog');
-  }, [open, task?.column, task?.id]);
-
-  useEffect(() => {
+  // Синхронизация формы ДО отрисовки (React-паттерн «adjust state on prop
+  // change»): иначе при первом открытии задачи шторка успевает показать кадр
+  // с пустыми/старыми полями, а эффект заполняет их уже после paint — это и
+  // выглядит как рывок. setState во время рендера вызывает немедленный
+  // повторный рендер до коммита в DOM.
+  const [syncedTask, setSyncedTask] = useState<Partial<TaskEntity> | null | undefined>(task);
+  if (task !== syncedTask) {
+    setSyncedTask(task);
     if (task) {
       setTitle(task.title ?? '');
       setDescription(task.description ?? '');
@@ -717,7 +711,27 @@ export function TaskViewEdit({
       setLinks(taskLinks);
       setLinksEnabled(taskLinks.length > 0);
     }
-  }, [task]);
+  }
+  const [syncedOpen, setSyncedOpen] = useState(open);
+  const [syncedMode, setSyncedMode] = useState(mode);
+  const [syncedInitialTab, setSyncedInitialTab] = useState(initialTab);
+  if (open !== syncedOpen || mode !== syncedMode || initialTab !== syncedInitialTab) {
+    setSyncedOpen(open);
+    setSyncedMode(mode);
+    setSyncedInitialTab(initialTab);
+    if (open) {
+      setInternalMode(mode);
+      setTab(initialTab);
+      setError(null);
+      setShowDeleteConfirm(false);
+      setAttachmentsError(null);
+    }
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    setMoveTargetColumn(task?.column ?? 'backlog');
+  }, [open, task?.column, task?.id]);
 
   /* ---------- Stable callbacks ---------- */
 
@@ -1279,6 +1293,7 @@ export function TaskViewEdit({
                   onOpenTask={(taskId) => onOpenTask?.(taskId)}
                   onTaskStateChange={(state) => onTaskStateChange?.(state)}
                   editable={isEdit}
+                  isView={isView}
                 />
               )}
 

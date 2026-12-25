@@ -17,6 +17,8 @@ export interface RelatedTasksSectionProps {
   onTaskStateChange: (state: AffectedTaskState) => void;
   /** Relations can be added/removed only while the task is being edited. */
   editable: boolean;
+  /** Режим просмотра: не показываем заглушку загрузки, которая исчезнет у задачи без связей. */
+  isView?: boolean;
 }
 
 export function RelatedTasksSection({
@@ -25,6 +27,7 @@ export function RelatedTasksSection({
   onOpenTask,
   onTaskStateChange,
   editable,
+  isView = false,
 }: RelatedTasksSectionProps) {
   const queryClient = useQueryClient();
   const queryKey = useMemo(() => ['task-relations', task.id] as const, [task.id]);
@@ -159,6 +162,9 @@ export function RelatedTasksSection({
   // Блок целиком скрываем, когда связей нет: заголовок «Связанные задачи» без
   // содержимого — шум, он занимает место и обещает действие, которого нет.
   // Показываем во время загрузки, при ошибке и когда связи реально есть.
+  // В просмотре не показываем заглушку «Загрузка связей…»: у задач без связей
+  // она исчезает после ответа и шторка прыгает по высоте при первом открытии.
+  if (isView && relationsQuery.isPending) return null;
   if (!relationsQuery.isPending && !relationsQuery.isError && !hasRelations) {
     return null;
   }
