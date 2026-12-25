@@ -83,7 +83,10 @@ export const SEARCH_SOURCE_LABEL: Record<SearchResult['source'], string> = {
 };
 
 /** «ONIT-41» из префикса доски и номера; без префикса — только номер. */
-export function formatTaskNumber(taskNumber: number | null, prefix?: string | null): string {
-  if (taskNumber === null) return '';
+export function formatTaskNumber(
+  taskNumber: number | null | undefined,
+  prefix?: string | null,
+): string {
+  if (typeof taskNumber !== 'number' || !Number.isFinite(taskNumber)) return '';
   return prefix ? `${prefix}-${taskNumber}` : `#${taskNumber}`;
 }

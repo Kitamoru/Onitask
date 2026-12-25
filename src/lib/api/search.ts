@@ -34,6 +34,31 @@ export interface SearchParams {
   signal?: AbortSignal;
 }
 
+/**
+ * Привести элемент выдачи к безопасной форме. Сервер (особенно Edge
+ * task-search) может вернуть неполный объект: без id/workspace_id открыть
+ * задачу нельзя, а title обязан быть строкой — иначе падает подсветка.
+ */
+function normalizeSearchHit(raw: unknown): SearchHit | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const item = raw as Record<string, unknown>;
+  if (typeof item.id !== 'string' || !item.id) return null;
+  if (typeof item.workspace_id !== 'string' || !item.workspace_id) return null;
+  return {
+    ...(item as unknown as SearchHit),
+    id: item.id,
+    workspace_id: item.workspace_id,
+    title: typeof item.title === 'string' ? item.title : '',
+    task_number:
+      typeof item.task_number === 'number' && Number.isFinite(item.task_number)
+        ? item.task_number
+        : null,
+    column: typeof item.column === 'string' ? item.column : null,
+    priority: typeof item.priority === 'string' ? item.priority : null,
+    prefix: typeof item.prefix === 'string' ? item.prefix : null,
+  };
+}
+
 async function callSearch(mode: SearchMode, params: SearchParams): Promise<SearchHit[]> {
   const initData = getCurrentInitData();
   const response = await fetch('/api/search', {
@@ -54,7 +79,10 @@ async function callSearch(mode: SearchMode, params: SearchParams): Promise<Searc
     throw new Error(getErrorMessage(payload, 'Не удалось выполнить поиск'));
   }
   const items = (payload as { data?: { items?: unknown } })?.data?.items;
-  return Array.isArray(items) ? (items as SearchHit[]) : [];
+  if (!Array.isArray(items)) return [];
+  return items
+    .map(normalizeSearchHit)
+    .filter((hit): hit is SearchHit => hit !== null);
 }
 
 export function searchTasksLexical(params: SearchParams): Promise<SearchHit[]> {

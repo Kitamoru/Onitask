@@ -91,6 +91,8 @@ describe('formatTaskNumber', () => {
   it('без префикса — номер со знаком решётки', () => {
     expect(formatTaskNumber(41)).toBe('#41');
     expect(formatTaskNumber(null)).toBe('');
+    expect(formatTaskNumber(undefined)).toBe('');
+    expect(formatTaskNumber(Number.NaN)).toBe('');
     expect(formatTaskNumber(41, 'ONIT')).toBe('ONIT-41');
   });
 });

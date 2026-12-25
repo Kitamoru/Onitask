@@ -712,7 +712,8 @@ export function TaskViewEdit({
       setReviewerId(task.reviewer_id ?? null);
       // Внешние ссылки: инициализируем из metadata (как в настройках доски —
       // если ссылки есть, блок открыт включённым)
-      const taskLinks = (task.metadata?.external_links ?? []) as ExternalLink[];
+      const rawLinks = task.metadata?.external_links;
+      const taskLinks = Array.isArray(rawLinks) ? (rawLinks as ExternalLink[]) : [];
       setLinks(taskLinks);
       setLinksEnabled(taskLinks.length > 0);
     }

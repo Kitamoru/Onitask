@@ -55,6 +55,14 @@ import { getPreferredView, setPreferredView } from '@/lib/viewPreference';
 import { launchBoardParams, launchRoute } from '@/lib/launchTarget';
 import { markPerf } from '@/lib/perf/timings';
 import { withTelegramHash } from '@/lib/keepHash';
+import {
+  consumeTaskOpenIntent,
+  isLaunchTaskConsumed,
+  isLaunchWorkspaceConsumed,
+  markLaunchTaskConsumed,
+  markLaunchWorkspaceConsumed,
+  subscribeTaskOpenIntent,
+} from '@/lib/taskOpenIntent';
 import { TelegramAuthErrorScreen } from '@/components/shared/TelegramAuthErrorScreen';
 import { filterTasksForUser } from '@/lib/streamFilter';
 import { findActiveWorkspaceWorkerId } from '@/lib/activeWorkspaceWorker';
@@ -99,6 +107,7 @@ function FlowBoardPageContent() {
   // отдельном корневом экране. URL-параметры имеют приоритет: они явные.
   const launch = authData?.launch_context;
   const launchParams = launchBoardParams(launch);
+  const launchOpenTaskId = launchParams.open_task_id ?? null;
   const launchCalendarRoute = launchRoute(launch);
 
   // Вид доски: ?view=stream в адресе важнее запомненного. Запомненный вид лежит
@@ -108,13 +117,14 @@ function FlowBoardPageContent() {
   const [preferredStream, setPreferredStream] = useState(false);
   const isStreamView = view === 'stream' || (view === null && preferredStream);
 
-  const openTaskIdParam = searchParams.get('open_task_id') ?? launchParams.open_task_id;
-  const openTaskParam = searchParams.get('open_task');
+  const launchWorkspaceId = launchParams.workspace_id ?? null;
   // SUB-01: deep link на подзадачу. open_task_id при этом — id РОДИТЕЛЯ
   // (подзадачи на доске нет), а subtask_id помечает, что раскрыть внутри.
   const openSubtaskIdParam = searchParams.get('subtask_id') ?? launchParams.subtask_id;
   const taskTabParam = searchParams.get('tab') ?? launchParams.tab;
-  const requestedWorkspaceId = searchParams.get('workspace_id') ?? launchParams.workspace_id;
+  const workspaceFromUrl = searchParams.get('workspace_id');
+  const requestedWorkspaceId =
+    workspaceFromUrl ?? (isLaunchWorkspaceConsumed() ? undefined : launchWorkspaceId);
   // Какое переключение доски уже запрошено (Ш4б): без этого ref эффект ниже
   // перезапускал бы setActiveWorkspace на каждом изменении состояния.
   const requestedWorkspaceSwitchRef = useRef<string | null>(null);
@@ -126,6 +136,11 @@ function FlowBoardPageContent() {
   // может ещё ненадолго хранить старые параметры — ref не даёт открыть задачу
   // повторно при каждом обновлении списка задач.
   const appliedOpenTaskRef = useRef<string | null>(null);
+  // Был ли в этом монтировании забран intent из «Стола» (он важнее старого
+  // launch_context из deep link).
+  const pendingIntentTakenRef = useRef(false);
+  const launchOpenTaskIdRef = useRef<string | null>(null);
+  launchOpenTaskIdRef.current = launchOpenTaskId;
   // Маршрут календаря применяем один раз.
   const appliedLaunchRouteRef = useRef<string | null>(null);
 
@@ -230,8 +245,23 @@ function FlowBoardPageContent() {
   const resultTask = resultStep
     ? state.tasks.items.find((t) => t.id === resultStep.taskId) ?? null
     : null;
+  // Задача, которую надо открыть после перехода из «Стола» (intent, не URL).
+  const [pendingTaskOpen, setPendingTaskOpen] = useState<{
+    taskId: string;
+    tab?: 'general' | 'comments';
+  } | null>(null);
 
 
+
+  const openTaskSheet = useCallback(
+    (task: TaskEntity, opts?: { tab?: string | null; highlightSubtaskId?: string | null }) => {
+      setSelectedTask(task);
+      setTaskSheetHistory([]);
+      setOpenTaskTab(opts?.tab === 'comments' ? 'comments' : 'general');
+      setHighlightedSubtaskId(opts?.highlightSubtaskId ?? null);
+    },
+    [],
+  );
 
   const metrics = state.metrics.data;
   const tasks = state.tasks.items;
@@ -259,10 +289,36 @@ function FlowBoardPageContent() {
   // связанным задачам. Отрезать их на бэкенде значило бы отрезать их везде.
   const boardTasks = useMemo(() => tasks.filter((t) => !t.parent_task_id), [tasks]);
 
+  // Переход из поиска/очереди «Стола»: intent приходит из модуля (не из URL),
+  // поэтому нет query-параметров и очистки истории. Забираем один раз при
+  // монтировании и слушаем, если Flow Board уже открыт.
+  useEffect(() => {
+    const take = () => {
+      const intent = consumeTaskOpenIntent();
+      if (!intent) return;
+      pendingIntentTakenRef.current = true;
+      markLaunchTaskConsumed(launchOpenTaskIdRef.current);
+      markLaunchWorkspaceConsumed();
+      setPendingTaskOpen({ taskId: intent.taskId, tab: intent.tab });
+    };
+    take();
+    return subscribeTaskOpenIntent(take);
+  }, []);
+
   useEffect(() => {
     if (!requestedWorkspaceId || authLoading || dataError) return;
+    const isLaunchWorkspace = !workspaceFromUrl && launchWorkspaceId === requestedWorkspaceId;
+    // Задачу из поиска «Стола» открываем в её доске: deep link из запуска
+    // больше не должен перетягивать активную доску обратно.
+    if (isLaunchWorkspace && pendingIntentTakenRef.current) {
+      markLaunchWorkspaceConsumed();
+      return;
+    }
     const isMember = authData?.workspaces.some((workspace) => workspace.id === requestedWorkspaceId);
-    if (!isMember) return;
+    if (!isMember) {
+      if (isLaunchWorkspace) markLaunchWorkspaceConsumed();
+      return;
+    }
     // Ш4б: параметр workspace_id НЕ удаляем, пока переключение не подтверждено.
     // Раньше он стирался ДО setActiveWorkspace, а тот выходил без initData -
     // переход по deep-link терялся.
@@ -278,10 +334,12 @@ function FlowBoardPageContent() {
       ) {
         requestedWorkspaceSwitchRef.current = requestedWorkspaceId;
         requestedWorkspaceSwitchAtRef.current = Date.now();
+        if (isLaunchWorkspace) markLaunchWorkspaceConsumed();
         void setActiveWorkspace(requestedWorkspaceId);
       }
       return;
     }
+    if (isLaunchWorkspace) markLaunchWorkspaceConsumed();
     const params = new URLSearchParams(searchParams.toString());
     params.delete('workspace_id');
     const cleanQuery = params.toString();
@@ -290,30 +348,40 @@ function FlowBoardPageContent() {
     if (cleanQuery !== searchParams.toString()) {
       router.replace(withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`), { scroll: false });
     }
-  }, [authData?.workspaces, authLoading, dataError, requestedWorkspaceId, router, searchParams, setActiveWorkspace, state.activeWorkspaceId, pathname]);
+  }, [authData?.workspaces, authLoading, dataError, requestedWorkspaceId, router, searchParams, setActiveWorkspace, state.activeWorkspaceId, pathname, workspaceFromUrl, launchWorkspaceId]);
 
   useEffect(() => {
-    const openTaskKey = openTaskIdParam
-      ? `id:${openTaskIdParam}`
-      : openTaskParam
-        ? `full:${openTaskParam}`
+    const urlTaskId = searchParams.get('open_task_id');
+    const urlTaskParam = searchParams.get('open_task');
+    const fromUrl = Boolean(urlTaskId || urlTaskParam);
+    const launchTaskId = fromUrl ? null : launchOpenTaskId;
+    // Старый launch_context (deep link) не должен перебивать задачу из поиска
+    // «Стола» и не должен открываться повторно при каждом возврате на доску.
+    if (!fromUrl) {
+      if (pendingIntentTakenRef.current) return;
+      if (launchTaskId && isLaunchTaskConsumed(launchTaskId)) return;
+    }
+    const taskIdToOpen = fromUrl ? urlTaskId : launchTaskId;
+    const taskParamToOpen = fromUrl ? urlTaskParam : null;
+    const openTaskKey = taskIdToOpen
+      ? `id:${taskIdToOpen}`
+      : taskParamToOpen
+        ? `full:${taskParamToOpen}`
         : null;
     if (!openTaskKey || !firstLoadDone || dataError) return;
     if (appliedOpenTaskRef.current === openTaskKey) return;
 
-    const task = openTaskIdParam
-      ? tasks.find((item) => item.id === openTaskIdParam)
-      : tasks.find((item) => item.full_id === openTaskParam
+    const task = taskIdToOpen
+      ? tasks.find((item) => item.id === taskIdToOpen)
+      : tasks.find((item) => item.full_id === taskParamToOpen
         || (item.workspace_prefix && item.task_number
           ? `${item.workspace_prefix}-${item.task_number}`
-          : null) === openTaskParam);
+          : null) === taskParamToOpen);
     if (!task) return;
 
+    if (!fromUrl && launchTaskId) markLaunchTaskConsumed(launchTaskId);
     appliedOpenTaskRef.current = openTaskKey;
-    setSelectedTask(task);
-    setTaskSheetHistory([]);
-    setOpenTaskTab(taskTabParam === 'comments' ? 'comments' : 'general');
-    setHighlightedSubtaskId(openSubtaskIdParam ?? null);
+    openTaskSheet(task, { tab: taskTabParam, highlightSubtaskId: openSubtaskIdParam });
     const params = new URLSearchParams(searchParams.toString());
     params.delete('open_task');
     params.delete('open_task_id');
@@ -321,21 +389,23 @@ function FlowBoardPageContent() {
     params.delete('tab');
     params.delete('source');
     const cleanQuery = params.toString();
-    // Адрес чистим, только если он изменился. Чистим через native history API:
-    // router.replace на тот же маршрут запускал ещё одну RSC-навигацию и
-    // Suspense-перекадровку сразу после открытия задачи.
-    if (cleanQuery !== searchParams.toString() && typeof window !== 'undefined') {
-      try {
-        window.history.replaceState(
-          window.history.state ?? null,
-          '',
-          withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`),
-        );
-      } catch {
-        /* history API недоступен — задача уже открыта, адрес не критичен */
-      }
+    // Внешние ссылки с open_task_id (если остались) чистим обычным переходом:
+    // после P0/P1 внутренние переходы из «Стола» идут через intent.
+    if (cleanQuery !== searchParams.toString()) {
+      router.replace(withTelegramHash(`${pathname}${cleanQuery ? '?' + cleanQuery : ''}`), { scroll: false });
     }
-  }, [openTaskIdParam, openTaskParam, openSubtaskIdParam, taskTabParam, firstLoadDone, dataError, tasks, searchParams, pathname]);
+  }, [openSubtaskIdParam, taskTabParam, firstLoadDone, dataError, tasks, searchParams, router, pathname, openTaskSheet, launchOpenTaskId]);
+
+  // Отложенное открытие задачи из «Стола»: ждём, пока задачи активной доски
+  // окажутся в сторе (при смене доски загрузка уже awaited в openTask, но
+  // подстраховываемся на случай гонки с обновлением состояния).
+  useEffect(() => {
+    if (!pendingTaskOpen || !firstLoadDone || dataError) return;
+    const task = tasks.find((item) => item.id === pendingTaskOpen.taskId);
+    if (!task) return;
+    setPendingTaskOpen(null);
+    openTaskSheet(task, { tab: pendingTaskOpen.tab });
+  }, [pendingTaskOpen, firstLoadDone, dataError, tasks, openTaskSheet]);
 
   const sprintEnabled = metrics?.sprintEnabled ?? false;
   const sprint = useMemo<SprintInfo | undefined>(() => metrics?.sprint ?? undefined, [metrics]);
@@ -1076,8 +1146,8 @@ function FlowBoardPageContent() {
             storyPointValues: [1, 2, 3, 5, 8],
             hoursPerSp: {},
           }}
-          cognitiveWeight={metrics?.evaluation.cognitiveWeightEnabled ? (metrics.workers.find((worker) => worker.id === currentUserId)?.cognitive_load ?? 0) : 0}
-          loadStatus={metrics?.evaluation.cognitiveWeightEnabled && (metrics.workers.find((worker) => worker.id === currentUserId)?.cognitive_load ?? 0) >= 3 ? 'Перегружен' : 'Свободен'}
+          cognitiveWeight={metrics?.evaluation?.cognitiveWeightEnabled ? (metrics.workers.find((worker) => worker.id === currentUserId)?.cognitive_load ?? 0) : 0}
+          loadStatus={metrics?.evaluation?.cognitiveWeightEnabled && (metrics.workers.find((worker) => worker.id === currentUserId)?.cognitive_load ?? 0) >= 3 ? 'Перегружен' : 'Свободен'}
           loading={isSwitchingWorkspace}
           onRefresh={(options: { force?: boolean } | undefined) => refreshMetrics(options ?? { force: true })}
           onMoveTask={handleMoveTask}

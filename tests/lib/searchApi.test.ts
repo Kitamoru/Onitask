@@ -74,6 +74,40 @@ describe('searchTasksLexical', () => {
     );
   });
 
+  it('неполные элементы выдачи отбрасываются, а не роняют рендер', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        success: true,
+        data: {
+          items: [
+            {
+              id: 't-1',
+              workspace_id: 'ws-1',
+              title: null,
+              task_number: 'not-a-number',
+              column: null,
+              prefix: null,
+            },
+            { title: 'без id' },
+            null,
+          ],
+        },
+      }),
+    });
+
+    const hits = await searchTasksLexical({ scope: 'all', query: 'tool' });
+
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toMatchObject({
+      id: 't-1',
+      workspace_id: 'ws-1',
+      title: '',
+      task_number: null,
+      prefix: null,
+    });
+  });
+
   it('SDK пуст после перезагрузки — поиск шлёт сохранённый initData, а не пустую строку', async () => {
     const storage: Record<string, string> = { [INIT_DATA_STORAGE_KEY]: 'tgAuth=saved' };
     vi.stubGlobal('window', {

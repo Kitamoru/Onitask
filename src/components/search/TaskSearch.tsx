@@ -111,12 +111,13 @@ export function TaskSearch({
     const semanticEnabled = shouldRunSemantic(query);
     setError(null);
     if (!semanticEnabled) setSemantic(null);
+    // Loading включаем сразу, а не после дебаунса: иначе первые 400 мс при
+    // пустой выдаче показывается «Ничего не найдено», хотя запрос ещё не ушёл.
+    setLexicalLoading(true);
+    setSemanticLoading(semanticEnabled);
 
     const controller = new AbortController();
     const timer = setTimeout(() => {
-      setLexicalLoading(true);
-      setSemanticLoading(semanticEnabled);
-
       // Лексика и смысл идут параллельно: смысл больше не ждёт завершения
       // лексики (раньше выдача приходила двумя волнами и позже).
       const lexicalRequest = searchTasksLexical({
@@ -180,7 +181,8 @@ export function TaskSearch({
   const loading = lexicalLoading || semanticLoading;
 
   /** Подсветка вхождения запроса в тексте (прототип: <mark>). */
-  function hl(text: string, q: string) {
+  function hl(rawText: string | null | undefined, q: string) {
+    const text = typeof rawText === 'string' ? rawText : String(rawText ?? '');
     if (!q) return <>{text}</>;
     const i = text.toLowerCase().indexOf(q.toLowerCase());
     if (i < 0) return <>{text}</>;

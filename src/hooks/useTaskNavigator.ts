@@ -1,7 +1,8 @@
 import { useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useData } from '@/contexts/DataContext';
 import { withTelegramHash } from '@/lib/keepHash';
+import { requestTaskOpen } from '@/lib/taskOpenIntent';
 import type { TaskLaunchTab } from '@/lib/taskLaunch';
 
 export interface OpenTaskOptions {
@@ -14,6 +15,7 @@ export interface OpenTaskOptions {
 /** One task-opening path for queue cards, bot actions and future deep links. */
 export function useTaskNavigator() {
   const router = useRouter();
+  const pathname = usePathname();
   const { state, setActiveWorkspace, loadBoardsData } = useData();
 
   const openTask = useCallback(async ({
@@ -28,11 +30,16 @@ export function useTaskNavigator() {
       await loadBoardsData(workspaceId, { partial: true });
     }
 
-    const query = new URLSearchParams({ open_task_id: taskId });
-    if (tab === 'comments') query.set('tab', 'comments');
-    if (source) query.set('source', source);
-    router.replace(withTelegramHash(`/flowboard?${query.toString()}`), { scroll: false });
-  }, [loadBoardsData, router, setActiveWorkspace, state.activeWorkspaceId, state.tasks.items]);
+    // Намерение открыть задачу передаём через модульный intent, а не через
+    // query-параметр: переход из поиска «Стола» больше не зависит от
+    // open_task_id в адресе и очистки URL в Telegram WebView.
+    void source;
+    requestTaskOpen({ taskId, tab });
+    const onFlowBoard = pathname === '/flowboard' || pathname === '/';
+    if (!onFlowBoard) {
+      router.replace(withTelegramHash('/flowboard'), { scroll: false });
+    }
+  }, [loadBoardsData, pathname, router, setActiveWorkspace, state.activeWorkspaceId, state.tasks.items]);
 
   return { openTask };
 }
