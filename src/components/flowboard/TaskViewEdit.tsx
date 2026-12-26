@@ -72,6 +72,7 @@ import { getTaskPermission } from '@/lib/taskPermissions';
 import { isReviewBypassBlocked, REVIEW_BYPASS_BLOCKED } from '@/lib/reviewDecision';
 import { ReviewDecisionBlock } from './ReviewDecisionBlock';
 import { TaskCommentsPanel } from './TaskCommentsPanel';
+import { addTaskTags, normalizeTaskTags } from '@core/taskTags';
 import { ExternalLinksCard, type ExternalLink } from '@/components/desk-create/ExternalLinksCard';
 import { RelatedTasksSection } from './RelatedTasksSection';
 import { SubtasksSection } from './SubtasksSection';
@@ -199,6 +200,69 @@ const KeyContextSection = memo(function KeyContextSection({
           disabled={isView}
         />
       </div>
+    </section>
+  );
+});
+
+const TagsSection = memo(function TagsSection({
+  tags,
+  isView,
+  onChange,
+}: {
+  tags: string[];
+  isView: boolean;
+  onChange: (tags: string[]) => void;
+}) {
+  const [draft, setDraft] = useState('');
+
+  const commit = () => {
+    if (!draft.trim()) return;
+    onChange(addTaskTags(tags, draft));
+    setDraft('');
+  };
+
+  return (
+    <section>
+      <SectionHeader title="Теги" />
+      <div className="flex flex-wrap items-center gap-2">
+        {tags.map((tag) => (
+          <span
+            key={tag}
+            className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[12px] text-text"
+          >
+            #{tag}
+            {!isView && (
+              <button
+                type="button"
+                aria-label={`Удалить тег ${tag}`}
+                onClick={() => onChange(tags.filter((t) => t !== tag))}
+                className="text-[14px] leading-none text-text-muted"
+              >
+                ×
+              </button>
+            )}
+          </span>
+        ))}
+        {tags.length === 0 && isView && (
+          <span className="text-[13px] text-text-muted">Без тегов</span>
+        )}
+      </div>
+      {!isView && (
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ',') {
+              e.preventDefault();
+              commit();
+            }
+          }}
+          onBlur={commit}
+          placeholder="Добавить тег и Enter"
+          maxLength={64}
+          className="mt-2 w-full rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-[14px] text-text outline-none placeholder:text-text-muted"
+        />
+      )}
     </section>
   );
 });
@@ -636,6 +700,7 @@ export function TaskViewEdit({
   const [deadline, setDeadline] = useState<Date | null>(
     task?.deadline ? new Date(task.deadline) : null,
   );
+  const [tags, setTags] = useState<string[]>(normalizeTaskTags(task?.tags ?? []));
   const [linksEnabled, setLinksEnabled] = useState(false);
   const [links, setLinks] = useState<ExternalLink[]>([]);
 
@@ -702,6 +767,7 @@ export function TaskViewEdit({
       setStoryPoints(task.story_points ?? 1);
       setCognitiveWeight(task.cognitive_weight ?? 1);
       setDeadline(task.deadline ? new Date(task.deadline) : null);
+      setTags(normalizeTaskTags(task.tags ?? []));
       setAssignedTo(task.assigned_to ?? null);
       setReviewerId(task.reviewer_id ?? null);
       // Внешние ссылки: инициализируем из metadata (как в настройках доски —
@@ -928,6 +994,7 @@ export function TaskViewEdit({
           story_points: evaluation.storyPointsEnabled && storyPoints !== task?.story_points ? storyPoints : undefined,
           cognitive_weight: evaluation.cognitiveWeightEnabled ? cognitiveWeight : undefined,
           deadline: deadline ? deadline.toISOString() : undefined,
+          tags,
           metadata,
         });
         if (result.error) {
@@ -959,6 +1026,7 @@ export function TaskViewEdit({
           story_points: evaluation.storyPointsEnabled && storyPoints !== task?.story_points ? storyPoints : undefined,
           cognitive_weight: evaluation.cognitiveWeightEnabled ? cognitiveWeight : undefined,
           deadline: deadlinePatch,
+          tags,
           metadata,
         };
         if (assignedTo !== task.assigned_to) {
@@ -988,6 +1056,7 @@ export function TaskViewEdit({
     evaluation.storyPointsEnabled,
     evaluation.cognitiveWeightEnabled,
     deadline,
+    tags,
     linksEnabled,
     links,
     isNew,
@@ -1219,6 +1288,7 @@ export function TaskViewEdit({
                   id: w.id,
                   avatarUrl: w.avatarUrl,
                   displayName: w.displayName,
+                  type: w.type,
                 }))}
                 currentUserId={currentUserId}
               />
@@ -1236,6 +1306,8 @@ export function TaskViewEdit({
                 onDescriptionChange={handleDescriptionChange}
                 onOpenDate={handleOpenDate}
               />
+
+              <TagsSection tags={tags} isView={isView} onChange={setTags} />
 
               <CostSection
                 storyPoints={storyPoints}

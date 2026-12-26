@@ -80,6 +80,7 @@ export const SEARCH_SOURCE_LABEL: Record<SearchResult['source'], string> = {
   trgm: 'По названию',
   fts: 'По словоформе',
   semantic: 'По смыслу',
+  filter: 'По фильтру',
 };
 
 /** «ONIT-41» из префикса доски и номера; без префикса — только номер. */

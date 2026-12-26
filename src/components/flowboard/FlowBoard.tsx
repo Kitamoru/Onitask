@@ -7,6 +7,7 @@ import { SprintCard } from '@/components/sprint/SprintCard';
 import { SprintCreateSheet } from '@/components/sprint/SprintCreateSheet';
 import { SprintEditSheet } from '@/components/sprint/SprintEditSheet';
 import { SprintViewSheet } from '@/components/sprint/SprintViewSheet';
+import { SprintCloseWizard } from '@/components/sprint/SprintCloseWizard';
 import type { SprintFormValue, SprintStats } from '@/components/sprint/types';
 import { formatDateRange, computeDaysLeft, toISODate } from '@/lib/date';
 import { getUserStatus } from '@/lib/userStatuses';
@@ -139,6 +140,8 @@ export interface FlowBoardProps {
   initData?: string;
   /** Current workspace ID — used to create sprints in the correct workspace */
   workspaceId?: string;
+  /** Роль текущего участника в воркспейсе (owner/admin/member/viewer) */
+  currentUserRole?: string | null;
   /** Called when a task status card (column) is clicked — opens task bottom sheet */
     onColumnClick?: (column: string, label: string, accentColor: string) => void;
   /** Called when the worker bottom sheet should open. */
@@ -672,6 +675,7 @@ export function FlowBoard({
   onRefresh,
   initData,
   workspaceId,
+  currentUserRole,
   evaluation,
   onColumnClick,
   onWorkerClick,
@@ -682,7 +686,14 @@ export function FlowBoard({
   const [createOpen, setCreateOpen] = useState(false);
   const [viewOpen, setViewOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
+  const [closeWizardOpen, setCloseWizardOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // AC-06-3: если роль неизвестна (старые вызовы/тесты) — не скрываем кнопку,
+  // но реальный API всё равно проверит owner/admin. member/viewer — скрываем.
+  const canCompleteSprint =
+    currentUserRole == null ||
+    currentUserRole === 'owner' ||
+    currentUserRole === 'admin';
 
   const handleSprintClick = useCallback(() => {
     if (sprint) {
@@ -786,29 +797,11 @@ export function FlowBoard({
     }
   }, [sprint, onRefresh, authBody, isSubmitting]);
 
-  const handleComplete = useCallback(async () => {
+  const handleComplete = useCallback(() => {
     if (!sprint) return;
-    if (!confirm('Завершить спринт?')) return;
-    if (isSubmitting) return;
-    setIsSubmitting(true);
-    try {
-      const res = await fetch(`/api/sprints/${sprint.id}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: authBody({}),
-      });
-      const result = await res.json();
-      if (!res.ok) throw new Error(result.error);
-      // Fire-and-forget refresh — close sheet immediately without waiting
-      void onRefresh?.({ force: true });
-      setViewOpen(false);
-    } catch (err) {
-      console.error('Failed to delete sprint:', err);
-      alert(err instanceof Error ? err.message : 'Не удалось удалить спринт');
-    } finally {
-      setIsSubmitting(false);
-    }
-  }, [sprint, onRefresh, authBody, isSubmitting]);
+    setViewOpen(false);
+    setCloseWizardOpen(true);
+  }, [sprint]);
 
   const handleCreateNew = useCallback(() => {
     setViewOpen(false);
@@ -1028,6 +1021,23 @@ export function FlowBoard({
                 }}
                 onComplete={handleComplete}
                 onActivate={handleActivate}
+                canComplete={canCompleteSprint}
+              />
+
+              <SprintCloseWizard
+                open={closeWizardOpen}
+                onClose={() => setCloseWizardOpen(false)}
+                sprint={{
+                  id: sprint.id,
+                  name: sprint.name,
+                  startDate: sprint.startDate,
+                  endDate: sprint.endDate,
+                }}
+                workspaceId={workspaceId}
+                onCompleted={() => {
+                  setCloseWizardOpen(false);
+                  void onRefresh?.({ force: true });
+                }}
               />
 
               <SprintEditSheet

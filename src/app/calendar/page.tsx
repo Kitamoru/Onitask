@@ -8,7 +8,8 @@ import { MonthView } from '@/components/calendar/MonthView';
 import { WeekStrip } from '@/components/calendar/WeekStrip';
 import { EventDetailSheet } from '@/components/calendar/EventDetailSheet';
 import { CalendarConnectionSheet } from '@/components/calendar/CalendarConnectionSheet';
-import { getCalendarEvents, getCalendarConnections, syncCalendar } from '@/lib/api/calendar';
+import { getCalendarEvents, getCalendarConnections, syncCalendar, setEventRecurrence } from '@/lib/api/calendar';
+import { recurrenceRuleForOption, type RecurrenceOption } from '@core/calendarRecurrence';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
 import { groupEventsByDate, calendarAccountColor } from '@/lib/calendar';
@@ -485,6 +486,28 @@ function CalendarContent() {
     }
   }
 
+  async function handleRecurrenceUpdate(event: CalendarEvent, option: RecurrenceOption) {
+    const result = await setEventRecurrence(event.id, option, initData);
+    if (!result.success) {
+      console.error('Failed to update recurrence:', result.error);
+      throw new Error('Не удалось изменить регулярность события');
+    }
+    await loadData();
+    // Смена частоты у вхождения перестраивает всю серию: само вхождение
+    // могло быть удалено, поэтому карточку закрываем.
+    if (option !== 'none' && event.recurrence_master_id) {
+      setSelectedEvent(null);
+      return;
+    }
+    setSelectedEvent((prev) => {
+      if (!prev || prev.id !== event.id) return prev;
+      if (option === 'none') {
+        return { ...prev, recurrence_rule: null, recurrence_master_id: null };
+      }
+      return { ...prev, recurrence_rule: recurrenceRuleForOption(option) };
+    });
+  }
+
   async function handleReminderUpdate(eventId: string, minutes: number | null) {
     try {
       const { updateReminderSettings } = await import('@/lib/api/calendar');
@@ -778,6 +801,7 @@ function CalendarContent() {
         event={selectedEvent}
         onClose={() => setSelectedEvent(null)}
         onEditReminder={handleReminderUpdate}
+        onEditRecurrence={handleRecurrenceUpdate}
       />
 
       <CalendarConnectionSheet

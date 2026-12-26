@@ -934,6 +934,9 @@ export type Database = {
           participants: Json | null
           profile_id: string | null
           provider: string
+          recurrence_master_id: string | null
+          recurrence_rule: string | null
+          recurrence_until: string | null
           reminder_minutes_before: number | null
           remote_event_id: string
           source_event_id: string | null
@@ -956,6 +959,9 @@ export type Database = {
           participants?: Json | null
           profile_id?: string | null
           provider: string
+          recurrence_master_id?: string | null
+          recurrence_rule?: string | null
+          recurrence_until?: string | null
           reminder_minutes_before?: number | null
           remote_event_id: string
           source_event_id?: string | null
@@ -977,6 +983,9 @@ export type Database = {
           participants?: Json | null
           profile_id?: string | null
           provider?: string
+          recurrence_master_id?: string | null
+          recurrence_rule?: string | null
+          recurrence_until?: string | null
           reminder_minutes_before?: number | null
           remote_event_id?: string
           source_event_id?: string | null
@@ -1777,6 +1786,7 @@ export type Database = {
           deleted_at: string | null
           edited_at: string | null
           id: string
+          mentions: string[]
           parent_id: string | null
           ref_task_id: string | null
           source: string
@@ -1794,6 +1804,7 @@ export type Database = {
           deleted_at?: string | null
           edited_at?: string | null
           id?: string
+          mentions?: string[]
           parent_id?: string | null
           ref_task_id?: string | null
           source?: string
@@ -1810,6 +1821,7 @@ export type Database = {
           deleted_at?: string | null
           edited_at?: string | null
           id?: string
+          mentions?: string[]
           parent_id?: string | null
           ref_task_id?: string | null
           source?: string

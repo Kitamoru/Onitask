@@ -9,8 +9,8 @@ export type SearchScope = 'workspace' | 'all';
 
 export type SearchMode = 'lexical' | 'semantic';
 
-/** Канал, которым найдена задача. `semantic` — «по смыслу». */
-export type SearchChannel = 'exact' | 'trgm' | 'fts' | 'semantic';
+/** Канал, которым найдена задача. `semantic` — «по смыслу», `filter` — выборка по фильтрам без текста. */
+export type SearchChannel = 'exact' | 'trgm' | 'fts' | 'semantic' | 'filter';
 
 export interface SearchHit {
   id: string;

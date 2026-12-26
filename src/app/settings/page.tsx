@@ -8,6 +8,8 @@ import { useTelegramContext } from '@/components/shared/TelegramProvider';
 import { markPerf, reportPerf } from '@/lib/perf/timings';
 import { USER_STATUSES, formatUserStatus } from '@/lib/userStatuses';
 import { getCurrentInitData } from '@/lib/telegramInitData';
+import { useData } from '@/contexts/DataContext';
+import { TasksImportExportSheet } from '@/components/settings/TasksImportExportSheet';
 
 /**
  * Settings page — Figma node 65:14537 "settings".
@@ -310,6 +312,11 @@ function SettingsContent() {
   const router = useRouter();
 
   const { user } = useTelegramContext();
+  const { state } = useData();
+  // Активное пространство: ?workspace_id= → стор активной доски → первая доска.
+  const effectiveWorkspaceId =
+    workspaceId || state.activeWorkspaceId || state.workspaces.items[0]?.id || '';
+  const [importExportOpen, setImportExportOpen] = useState(false);
 
   const username = typeof user?.username === 'string' ? '@' + user.username : '@kitamoru';
   const telegramPhotoUrl = typeof user?.photo_url === 'string' ? user.photo_url : undefined;
@@ -424,6 +431,10 @@ function SettingsContent() {
           <div className="flex flex-col gap-2">
             <ActionButton label="Подключение MCP" onClick={handleMcpClick} />
             <ActionButton label="Мои коллеги" onClick={handleColleaguesClick} />
+            <ActionButton
+              label="Импорт и экспорт"
+              onClick={() => setImportExportOpen(true)}
+            />
           </div>
         </div>
 
@@ -526,6 +537,12 @@ function SettingsContent() {
         </button>
       </div>
     </BottomSheet>
+
+    <TasksImportExportSheet
+      open={importExportOpen}
+      onClose={() => setImportExportOpen(false)}
+      workspaceId={effectiveWorkspaceId || undefined}
+    />
     </>
   );
 }

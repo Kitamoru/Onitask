@@ -18,6 +18,7 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../../lib/supabase';
+import { normalizeTaskTags } from '@core/taskTags';
 import {
   deleteTaskCascade,
   type CascadeClient,
@@ -96,7 +97,11 @@ export async function PATCH(
     if (value === undefined) continue;
     // Явный null в NOT NULL-колонке — отбрасываем (прежнее поведение).
     if (value === null && !NULLABLE_PATCH_FIELDS.has(field)) continue;
-    update[field as keyof TasksRow] = value;
+    if (field === 'tags') {
+      update.tags = normalizeTaskTags(value);
+    } else {
+      update[field as keyof TasksRow] = value;
+    }
   }
 
     // Auto-set moved_to_column_at when column changes

@@ -13,6 +13,7 @@
  *   get_events       → { init_data, profile_id, start_date?, end_date?, provider?, limit? }
  *   get_connections  → { init_data, profile_id }
  *   update_reminder  → { init_data, event_id, reminder_minutes }
+ *   set_recurrence   → { init_data, event_id, option: 'none'|'daily'|'weekly'|'biweekly' }
  *   upsert_event     → { init_data, profile_id, event_data }
  *   delete_event     → { init_data, event_id }
  */
@@ -21,6 +22,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../../lib/supabase';
 import { authenticateRequest } from '../../../../../lib/api-auth';
 import { deleteCalendarEvent } from '../../../../lib/bot/calendarEvents';
+import { setEventRecurrenceOption, topUpProfileRecurrences } from '../../../../../lib/server/calendarRecurrence';
+import { isRecurrenceOption } from '../../../../../lib/calendarRecurrence';
 import type { Database } from '../../../../../types/supabase';
 
 type CalendarEventRow = Database['public']['Tables']['calendar_events']['Row'];
@@ -50,7 +53,7 @@ export async function POST(req: NextRequest) {
   try {
     switch (action) {
       case 'get_events': {
-        const { profile_id, start_date, end_date, provider, limit = 200 } = body as {
+        const { profile_id, start_date, end_date, provider, limit = 1000 } = body as {
           profile_id?: string;
           start_date?: string;
           end_date?: string;
@@ -63,6 +66,10 @@ export async function POST(req: NextRequest) {
         if (targetProfile !== auth.profileId) {
           return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
         }
+
+        // 191: скользящий горизонт серий — догенерируем недостающие вхождения
+        // (best-effort: ошибки не ломают выдачу календаря).
+        await topUpProfileRecurrences(supabase as any, targetProfile);
 
         let query = supabase
           .from('calendar_events')
@@ -83,7 +90,38 @@ export async function POST(req: NextRequest) {
         if (error) {
           return NextResponse.json({ success: false, error: 'database_error', details: error }, { status: 500 });
         }
-        return NextResponse.json({ success: true, data });
+
+        // 191: вхождение не хранит правило у себя — подставляем правило мастера,
+        // чтобы карточка показывала текущую частоту (daily/weekly/biweekly).
+        const rows = data ?? [];
+        const masterIds = Array.from(
+          new Set(
+            rows
+              .map((row) => row.recurrence_master_id)
+              .filter((id): id is string => Boolean(id)),
+          ),
+        );
+        let enriched: Array<Record<string, unknown>> = rows as unknown as Array<Record<string, unknown>>;
+        if (masterIds.length > 0) {
+          const { data: masterRows } = await supabase
+            .from('calendar_events')
+            .select('id, recurrence_rule')
+            .in('id', masterIds);
+          const ruleByMaster = new Map<string, string | null>(
+            ((masterRows ?? []) as Array<{ id: string; recurrence_rule: string | null }>).map((m) => [
+              m.id,
+              m.recurrence_rule,
+            ]),
+          );
+          enriched = rows.map((row) => {
+            if (!row.recurrence_master_id) return row as unknown as Record<string, unknown>;
+            return {
+              ...row,
+              recurrence_rule: ruleByMaster.get(row.recurrence_master_id) ?? null,
+            } as unknown as Record<string, unknown>;
+          });
+        }
+        return NextResponse.json({ success: true, data: enriched });
       }
 
       case 'get_connections': {
@@ -142,7 +180,7 @@ export async function POST(req: NextRequest) {
         // Verify the event belongs to the authenticated profile
         const { data: event } = await supabase
           .from('calendar_events')
-          .select('profile_id')
+          .select('profile_id, recurrence_rule, recurrence_master_id')
           .eq('id', event_id)
           .maybeSingle();
 
@@ -150,6 +188,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
         }
 
+        const masterId = event.recurrence_master_id || (event.recurrence_rule ? event_id : null);
         const { error } = await supabase
           .from('calendar_events')
           .update({ reminder_minutes_before: reminder_minutes ?? null })
@@ -157,6 +196,26 @@ export async function POST(req: NextRequest) {
 
         if (error) {
           return NextResponse.json({ success: false, error: 'database_error', details: error }, { status: 500 });
+        }
+
+        // 191: напоминание серии применяется ко всем её вхождениям и мастеру.
+        if (masterId) {
+          const { error: childrenError } = await supabase
+            .from('calendar_events')
+            .update({ reminder_minutes_before: reminder_minutes ?? null })
+            .eq('recurrence_master_id', masterId);
+          if (childrenError) {
+            return NextResponse.json({ success: false, error: 'database_error', details: childrenError }, { status: 500 });
+          }
+          if (masterId !== event_id) {
+            const { error: masterError } = await supabase
+              .from('calendar_events')
+              .update({ reminder_minutes_before: reminder_minutes ?? null })
+              .eq('id', masterId);
+            if (masterError) {
+              return NextResponse.json({ success: false, error: 'database_error', details: masterError }, { status: 500 });
+            }
+          }
         }
         return NextResponse.json({ success: true });
       }
@@ -228,6 +287,31 @@ export async function POST(req: NextRequest) {
           );
         }
         return NextResponse.json({ success: true });
+      }
+
+      case 'set_recurrence': {
+        const { event_id, option } = body as { event_id?: string; option?: unknown };
+        if (!event_id || !isRecurrenceOption(option)) {
+          return NextResponse.json({ success: false, error: 'invalid_params' }, { status: 400 });
+        }
+
+        const { data: event } = await supabase
+          .from('calendar_events')
+          .select('*')
+          .eq('id', event_id)
+          .maybeSingle();
+
+        if (!event || event.profile_id !== auth.profileId) {
+          return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
+        }
+
+        try {
+          const result = await setEventRecurrenceOption(supabase as any, event as any, option);
+          return NextResponse.json({ success: true, data: result });
+        } catch (err) {
+          console.error('[calendar/data] set_recurrence failed:', err);
+          return NextResponse.json({ success: false, error: 'recurrence_failed' }, { status: 500 });
+        }
       }
 
       default:

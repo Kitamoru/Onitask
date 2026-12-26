@@ -17,11 +17,19 @@
 import React, { useEffect, useState } from 'react';
 import type { CalendarEvent } from '@/types/calendar';
 import { BottomSheet } from '@/components/ui/BottomSheet';
+import {
+  RECURRENCE_OPTIONS,
+  recurrenceOptionLabel,
+  resolveRecurrenceOption,
+  type RecurrenceOption,
+} from '@core/calendarRecurrence';
 
 interface EventDetailSheetProps {
   event: CalendarEvent | null;
   onClose: () => void;
   onEditReminder: (eventId: string, minutes: number | null) => Promise<void>;
+  /** 191: выбрать вариант повторения: none | daily | weekly | biweekly. */
+  onEditRecurrence?: (event: CalendarEvent, option: RecurrenceOption) => Promise<void>;
 }
 
 const REMINDER_OPTIONS: { value: number | null; label: string }[] = [
@@ -166,17 +174,28 @@ function Description({ text }: { text: string }) {
   );
 }
 
-export function EventDetailSheet({ event, onClose, onEditReminder }: EventDetailSheetProps) {
+export function EventDetailSheet({
+  event,
+  onClose,
+  onEditReminder,
+  onEditRecurrence,
+}: EventDetailSheetProps) {
   const [editingReminder, setEditingReminder] = useState(false);
   const [reminderValue, setReminderValue] = useState<number | null>(null);
   const [saving, setSaving] = useState(false);
+  const [recurrenceOpen, setRecurrenceOpen] = useState(false);
+  const [savingRecurrence, setSavingRecurrence] = useState(false);
+  const [recurrenceError, setRecurrenceError] = useState<string | null>(null);
 
   // BottomSheet keeps children mounted, so a new event has to re-seed the form
   // or the previous event's reminder would be offered for this one.
   useEffect(() => {
     setEditingReminder(false);
     setReminderValue(event?.reminder_minutes_before ?? null);
-  }, [event?.id, event?.reminder_minutes_before]);
+    setRecurrenceOpen(false);
+    setSavingRecurrence(false);
+    setRecurrenceError(null);
+  }, [event?.id, event?.reminder_minutes_before, event?.recurrence_rule, event?.recurrence_master_id]);
 
   // Hooks above run unconditionally, so returning null here is safe.
   if (!event) return null;
@@ -193,6 +212,30 @@ export function EventDetailSheet({ event, onClose, onEditReminder }: EventDetail
 
   const reminderLabel = (minutes: number | null) =>
     REMINDER_OPTIONS.find((o) => o.value === minutes)?.label ?? 'Без напоминания';
+
+  const currentOption: RecurrenceOption = resolveRecurrenceOption(
+    event.recurrence_rule ?? (event.recurrence_master_id ? 'FREQ=WEEKLY' : null)
+  );
+
+  const handleSelectRecurrence = async (option: RecurrenceOption) => {
+    if (option === currentOption) {
+      setRecurrenceOpen(false);
+      return;
+    }
+    if (!onEditRecurrence || savingRecurrence) return;
+    setSavingRecurrence(true);
+    setRecurrenceError(null);
+    try {
+      await onEditRecurrence(event, option);
+      setRecurrenceOpen(false);
+    } catch (err) {
+      setRecurrenceError(
+        err instanceof Error ? err.message : 'Не удалось изменить регулярность события'
+      );
+    } finally {
+      setSavingRecurrence(false);
+    }
+  };
 
   return (
     <BottomSheet open onClose={onClose}>
@@ -304,6 +347,78 @@ export function EventDetailSheet({ event, onClose, onEditReminder }: EventDetail
             </div>
           )}
         </div>
+
+        {/* 191: регулярные события — раскрывающийся список вариантов */}
+        <div className="rounded-md" style={{ backgroundColor: 'var(--color-bg-surface)' }}>
+          <button
+            type="button"
+            onClick={() => setRecurrenceOpen((v) => !v)}
+            aria-expanded={recurrenceOpen}
+            aria-controls="event-recurrence-options"
+            aria-label="Регулярные события"
+            disabled={!onEditRecurrence || savingRecurrence}
+            className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left disabled:opacity-50"
+          >
+            <span className="text-body-md shrink-0" style={{ color: 'var(--color-text-muted)' }}>
+              Регулярные события
+            </span>
+            <span
+              className="flex items-center gap-2 text-body-md font-medium"
+              style={{ color: 'var(--color-accent-amber)' }}
+            >
+              {savingRecurrence ? '…' : recurrenceOptionLabel(currentOption)}
+              <span
+                aria-hidden="true"
+                className="inline-block transition-transform"
+                style={{
+                  transform: recurrenceOpen ? 'rotate(90deg)' : 'rotate(0deg)',
+                  color: 'var(--color-text-muted)',
+                  fontSize: 12,
+                }}
+              >
+                ›
+              </span>
+            </span>
+          </button>
+
+          {recurrenceOpen && (
+            <div
+              id="event-recurrence-options"
+              role="listbox"
+              aria-label="Вариант повторения"
+              className="border-t px-2 py-1.5"
+              style={{ borderColor: 'var(--color-line)' }}
+            >
+              {RECURRENCE_OPTIONS.map((option) => {
+                const selected = option === currentOption;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    disabled={savingRecurrence}
+                    onClick={() => void handleSelectRecurrence(option)}
+                    className="flex w-full items-center justify-between rounded px-2 py-2 text-left text-body-md transition-opacity active:opacity-70 disabled:opacity-50"
+                    style={{
+                      color: selected
+                        ? 'var(--color-accent-amber)'
+                        : 'var(--color-text-primary)',
+                    }}
+                  >
+                    <span>{recurrenceOptionLabel(option)}</span>
+                    {selected && <span aria-hidden="true">✓</span>}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {recurrenceError && (
+          <p className="text-xs" style={{ color: 'var(--color-error)' }}>
+            {recurrenceError}
+          </p>
+        )}
       </div>
     </BottomSheet>
   );

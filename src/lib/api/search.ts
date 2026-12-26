@@ -1,4 +1,5 @@
 import type { SearchHit, SearchMode, SearchScope } from '@/types/search';
+import type { TaskFilters } from '@core/taskFilters';
 import { normalizeSearchQuery } from '@/lib/search';
 import { getCurrentInitData } from '@/lib/telegramInitData';
 
@@ -30,6 +31,8 @@ export interface SearchParams {
   scope: SearchScope;
   workspaceId?: string;
   query: string;
+  /** Фильтры задач (190); можно без query — тогда mode='lexical' вернёт выборку по фильтрам. */
+  filters?: TaskFilters;
   limit?: number;
   signal?: AbortSignal;
 }
@@ -60,6 +63,7 @@ function normalizeSearchHit(raw: unknown): SearchHit | null {
 }
 
 async function callSearch(mode: SearchMode, params: SearchParams): Promise<SearchHit[]> {
+  if (mode === 'semantic' && !normalizeSearchQuery(params.query)) return [];
   const initData = getCurrentInitData();
   const response = await fetch('/api/search', {
     method: 'POST',
@@ -70,6 +74,7 @@ async function callSearch(mode: SearchMode, params: SearchParams): Promise<Searc
       mode,
       ...(params.scope === 'workspace' ? { workspace_id: params.workspaceId } : {}),
       query: params.query,
+      ...(params.filters ? { filters: params.filters } : {}),
       limit: params.limit ?? 20,
     }),
     signal: params.signal,
@@ -95,6 +100,7 @@ function semanticCacheKey(params: SearchParams): string {
     params.scope,
     params.scope === 'workspace' ? params.workspaceId ?? '' : 'all',
     normalizeSearchQuery(params.query),
+    JSON.stringify(params.filters ?? {}),
   ].join('|');
 }
 

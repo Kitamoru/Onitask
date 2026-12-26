@@ -472,3 +472,44 @@ export function flowDeepLink(workspaceHandle: string): string {
 export function taskCommentsDeepLink(fullId: string): string {
   return miniAppDeepLink(`task_${fullId}_comments`);
 }
+
+// ============================================================================
+// 188: Уведомление о новом комментарии / @упоминании
+// ============================================================================
+
+export type CommentNotifyData = {
+  fullId: string;
+  title: string;
+  authorName: string;
+  excerpt: string;
+  isMention: boolean;
+  commentCount?: number;
+};
+
+/** Deep-link сразу на вкладку «Комментарии» (подзадача — свой namespace). */
+export function commentNotifyDeepLink(fullId: string): string {
+  return fullId.includes('-SUB-') ? subtaskCommentsDeepLink(fullId) : taskCommentsDeepLink(fullId);
+}
+
+export function buildCommentNotifyCard(data: CommentNotifyData): {
+  text: string;
+  replyMarkup: { inline_keyboard: Array<Array<{ text: string; url?: string }>> };
+} {
+  const heading = data.isMention
+    ? `💬 Упоминание в задаче <b>${escapeHtml(data.fullId)}</b>`
+    : `💬 Новый комментарий в задаче <b>${escapeHtml(data.fullId)}</b>`;
+  const count =
+    data.commentCount && data.commentCount > 1
+      ? `\nВсего новых комментариев по задаче: ${data.commentCount}.`
+      : '';
+  const text =
+    `${heading}\n\n${escapeHtml(data.title)}\n\n<b>${escapeHtml(data.authorName)}</b>:\n` +
+    `<blockquote>${escapeHtml(data.excerpt)}</blockquote>${count}`;
+
+  return {
+    text,
+    replyMarkup: {
+      inline_keyboard: [[{ text: 'Открыть комментарии', url: commentNotifyDeepLink(data.fullId) }]],
+    },
+  };
+}

@@ -38,6 +38,15 @@ import { formatFeedTime } from '@/lib/date';
 import { TextArea } from '@/components/ui/desk-ui';
 import { isReviewDecision, isResultArtifact, isSubtaskArtifact } from '@/lib/reviewDecision';
 import { scrollFeedToLatest } from '@/lib/commentsScroll';
+import {
+  activeMentionIds,
+  applyMention,
+  filterMentionCandidates,
+  getMentionQuery,
+  splitMentionSegments,
+  type ActiveMentionQuery,
+  type MentionWorker,
+} from '@/lib/mentions';
 import type { CommentsPage, FeedPageCursor, TaskFeedItem } from '@/types/comments';
 
 /** Column keys → ru labels (match TaskForm / board column names) */
@@ -141,8 +150,13 @@ function CommentSkeleton() {
 export interface TaskCommentsPanelProps {
   /** Task UUID */
   taskId: string;
-  /** Workspace workers (for avatar resolution of comment authors) */
-  workers: { id: string; avatarUrl?: string; displayName?: string }[];
+  /** Workspace workers (аватары авторов + кандидаты для @упоминаний) */
+  workers: {
+    id: string;
+    avatarUrl?: string;
+    displayName?: string;
+    type?: 'human' | 'agent';
+  }[];
   /** Current user's worker ID — own comments render avatar on the right */
   currentUserId?: string;
 }
@@ -151,7 +165,21 @@ export function TaskCommentsPanel({ taskId, workers, currentUserId }: TaskCommen
   const [sendError, setSendError] = useState<string | null>(null);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [mentionQuery, setMentionQuery] = useState<ActiveMentionQuery | null>(null);
+  const [selectedMentions, setSelectedMentions] = useState<MentionWorker[]>([]);
   const feedScrollRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+
+  // Кандидаты для @упоминаний: только люди с непустым display_name.
+  const mentionWorkers = useMemo<MentionWorker[]>(() => {
+    return workers
+      .filter((w) => w.type !== 'agent' && (w.displayName ?? '').trim().length > 0)
+      .map((w) => ({ id: w.id, displayName: w.displayName as string }));
+  }, [workers]);
+  const mentionCandidates = useMemo(() => {
+    if (!mentionQuery) return [];
+    return filterMentionCandidates(mentionWorkers, mentionQuery.query, currentUserId);
+  }, [mentionQuery, mentionWorkers, currentUserId]);
 
   // ── Feed: useInfiniteQuery (FILE-12) ──────────────────────────────────────
   // Второй гарантийный потребитель React Query (ADR-2026-09-11). Кэш =
@@ -282,10 +310,47 @@ export function TaskCommentsPanel({ taskId, workers, currentUserId }: TaskCommen
     };
   }, [taskId, queryClient, feedKey, mutateFeed]);
 
+  // ── @Упоминания ─────────────────────────────────────────────────────────────
+  const handleTextChange = useCallback((value: string) => {
+    setText(value);
+    const caret = composerRef.current?.selectionStart ?? value.length;
+    setMentionQuery(getMentionQuery(value, caret));
+  }, []);
+
+  const handleCaretMove = useCallback(() => {
+    const el = composerRef.current;
+    if (!el) return;
+    setMentionQuery(getMentionQuery(el.value, el.selectionStart ?? el.value.length));
+  }, []);
+
+  const pickMention = useCallback(
+    (worker: MentionWorker) => {
+      if (!mentionQuery) return;
+      const baseText = composerRef.current?.value ?? text;
+      const res = applyMention(baseText, mentionQuery, worker.displayName);
+      setText(res.text);
+      setSelectedMentions((prev) =>
+        prev.some((m) => m.id === worker.id) ? prev : [...prev, worker],
+      );
+      setMentionQuery(null);
+      requestAnimationFrame(() => {
+        const node = composerRef.current;
+        if (!node) return;
+        node.focus();
+        node.setSelectionRange(res.caret, res.caret);
+      });
+    },
+    [mentionQuery, text],
+  );
+
   // ── Submit ─────────────────────────────────────────────────────────────────
   const handleSubmit = useCallback(async () => {
     const trimmed = text.trim();
     if (!trimmed || sending) return;
+
+    // В уведомления уходят только выбранные из списка и всё ещё присутствующие
+    // в тексте '@Имя' (свободно набранный '@' без выбора не упоминание).
+    const mentionIds = activeMentionIds(text, selectedMentions);
 
     setSending(true);
     setSendError(null);
@@ -304,12 +369,13 @@ export function TaskCommentsPanel({ taskId, workers, currentUserId }: TaskCommen
       body: trimmed,
       created_at: new Date().toISOString(),
       edited_at: null,
-      payload: { pending: true },
+      payload: { pending: true, mentions: mentionIds },
     };
     prependFeedItem(pendingItem);
     setText('');
+    setMentionQuery(null);
 
-    const res = await createComment(taskId, trimmed);
+    const res = await createComment(taskId, trimmed, mentionIds);
     if (res.error || !res.item) {
       // Roll back the optimistic row
       removeFeedItem((i) => i.item_id === tempId);
@@ -318,14 +384,34 @@ export function TaskCommentsPanel({ taskId, workers, currentUserId }: TaskCommen
     } else {
       // Replace the temp row with the server row (dedupe against broadcast)
       replaceFeedItem(tempId, res.item);
+      setSelectedMentions([]);
     }
     setSending(false);
-  }, [text, sending, taskId, currentUserId, workers, prependFeedItem, replaceFeedItem, removeFeedItem]);
+  }, [
+    text,
+    sending,
+    taskId,
+    currentUserId,
+    workers,
+    selectedMentions,
+    prependFeedItem,
+    replaceFeedItem,
+    removeFeedItem,
+  ]);
 
   // ── Derived ────────────────────────────────────────────────────────────────
   const avatarFor = (item: TaskFeedItem): string | undefined => {
     if (!item.author_id) return undefined;
     return workers.find((w) => w.id === item.author_id)?.avatarUrl;
+  };
+
+  const mentionNamesFor = (item: TaskFeedItem): string[] => {
+    const raw = item.payload?.mentions;
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((id): id is string => typeof id === 'string')
+      .map((id) => mentionWorkers.find((w) => w.id === id)?.displayName)
+      .filter((name): name is string => Boolean(name));
   };
 
   const canSend = text.trim().length > 0 && !sending;
@@ -437,7 +523,15 @@ export function TaskCommentsPanel({ taskId, workers, currentUserId }: TaskCommen
                         </span>
                       </div>
                       <div className="mt-0.5 whitespace-pre-wrap break-words text-[14px] leading-5 text-text">
-                        {item.body}
+                        {splitMentionSegments(item.body ?? '', mentionNamesFor(item)).map((segment, i) =>
+                          segment.isMention ? (
+                            <span key={i} className="font-medium text-[#7DD3FC]">
+                              {segment.text}
+                            </span>
+                          ) : (
+                            <span key={i}>{segment.text}</span>
+                          ),
+                        )}
                       </div>
                     </div>
                   </div>
@@ -456,14 +550,53 @@ export function TaskCommentsPanel({ taskId, workers, currentUserId }: TaskCommen
       >
         {sendError && <div className="mb-2 text-[12px] text-red-400">{sendError}</div>}
         <div className="flex items-end gap-2">
-          <div className="min-w-0 flex-1">
+          <div className="relative min-w-0 flex-1">
+            {mentionQuery && mentionCandidates.length > 0 && (
+              <div
+                className="absolute bottom-full left-0 z-20 mb-2 max-h-56 w-full overflow-y-auto rounded-md border border-white/10 bg-[var(--color-surface-raised,#1F1F1F)] py-1 shadow-lg"
+                role="listbox"
+                aria-label="Упомянуть участника"
+              >
+                {mentionCandidates.map((worker) => (
+                  <button
+                    key={worker.id}
+                    type="button"
+                    role="option"
+                    aria-selected={false}
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      pickMention(worker);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[14px] text-text hover:bg-white/10"
+                  >
+                    {worker.displayName}
+                  </button>
+                ))}
+              </div>
+            )}
             <TextArea
+              ref={composerRef}
               corner="field"
               value={text}
-              onChange={setText}
+              onChange={handleTextChange}
+              onSelect={handleCaretMove}
+              onClick={handleCaretMove}
+              onKeyUp={handleCaretMove}
               maxLength={2000}
-              placeholder="Текст сообщения"
+              placeholder="Текст сообщения (@ — упомянуть)"
               onKeyDown={(e) => {
+                if (mentionQuery && mentionCandidates.length > 0) {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setMentionQuery(null);
+                    return;
+                  }
+                  if (e.key === 'Enter' || e.key === 'Tab') {
+                    e.preventDefault();
+                    pickMention(mentionCandidates[0]);
+                    return;
+                  }
+                }
                 // Enter = send, Shift+Enter = newline
                 if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault();

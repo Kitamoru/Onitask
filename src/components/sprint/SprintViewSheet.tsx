@@ -19,6 +19,7 @@ export function SprintViewSheet({
   onEdit,
   onComplete,
   onActivate,
+  canComplete = true,
 }: {
   open: boolean;
   onClose: () => void;
@@ -30,6 +31,8 @@ export function SprintViewSheet({
   onEdit: () => void;
   onComplete: () => void;
   onActivate?: () => void;
+  /** AC-06-3: только owner/admin видят «Завершить спринт» */
+  canComplete?: boolean;
 }) {
   const progressPercent =
     stats.totalTasks > 0
@@ -131,13 +134,13 @@ export function SprintViewSheet({
               </p>
             </>
           )}
-          {(status === 'active' || isActive) && (
+          {(status === 'active' || isActive) && canComplete && (
             <>
               <Button variant="solid" onClick={onComplete}>
                 Завершить спринт
               </Button>
               <p className="text-center text-[12px] leading-[1.5] text-text-faint">
-                Завершение удалит текущий спринт
+                Незакрытые задачи можно перенести в следующий спринт, бэклог или удалить
               </p>
             </>
           )}

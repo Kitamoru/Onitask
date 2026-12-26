@@ -25,6 +25,7 @@ import {
   isWorkspaceMember,
   getActiveWorkerInWorkspace,
 } from '../../../../../../lib/api-auth';
+import { parseMentionIds, withoutAuthor } from '../../../../../../lib/commentMentions';
 
 // ─── GET /api/tasks/[id]/comments — merged feed ──────────────────────────────
 
@@ -126,6 +127,13 @@ export async function POST(
       );
     }
 
+    // Синтаксис @упоминаний проверяем сразу; принадлежность воркспейсу —
+    // после того, как прочитали задачу (taskWorkspaceId).
+    const parsedMentions = parseMentionIds(body?.mentions);
+    if (!parsedMentions.ok) {
+      return NextResponse.json({ error: parsedMentions.error }, { status: 400 });
+    }
+
     const supabase = createServerClient();
 
     // Tenancy (same pattern as GET)
@@ -163,6 +171,28 @@ export async function POST(
     const authorName =
       (workerRow?.display_name as string | undefined) ?? auth.displayName ?? 'Участник';
 
+    // Упоминания: только активные human-воркеры ЭТОГО воркспейса, автор
+    // исключается (самому себе уведомление не нужно). Чужие/битые id → 400.
+    const mentionIds = withoutAuthor(parsedMentions.ids, worker.id);
+    if (mentionIds.length > 0) {
+      const { data: mentionWorkers, error: mentionError } = await supabase
+        .from('workers')
+        .select('id')
+        .eq('workspace_id', taskWorkspaceId)
+        .eq('type', 'human')
+        .eq('is_active', true)
+        .in('id', mentionIds);
+      if (mentionError) {
+        return NextResponse.json({ error: mentionError.message }, { status: 500 });
+      }
+      const validIds = new Set(
+        (mentionWorkers ?? []).map((row) => String((row as { id: string }).id).toLowerCase()),
+      );
+      if (mentionIds.some((id) => !validIds.has(id))) {
+        return NextResponse.json({ error: 'Некорректные упоминания' }, { status: 400 });
+      }
+    }
+
     const { data: inserted, error: insertError } = await supabase
       .from('task_comments')
       .insert({
@@ -173,6 +203,7 @@ export async function POST(
         author_type: (workerRow?.type as string | undefined) ?? 'human',
         body: text,
         source: 'twa',
+        mentions: mentionIds,
       })
       .select()
       .single();
@@ -196,6 +227,7 @@ export async function POST(
         source: inserted.source,
         ref_task_id: inserted.ref_task_id ?? null,
         parent_id: inserted.parent_id ?? null,
+        mentions: (inserted as { mentions?: string[] }).mentions ?? mentionIds,
       },
     };
 

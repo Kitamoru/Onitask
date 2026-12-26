@@ -31,6 +31,12 @@ export interface CalendarEvent {
    * not yet re-synced since migration 129. */
   connection_id?: string | null;
   reminder_minutes_before: number | null;
+  /** 191: правило повторения (RRULE без префикса) у мастер-события серии. */
+  recurrence_rule?: string | null;
+  /** 191: горизонт сгенерированных вхождений серии. */
+  recurrence_until?: string | null;
+  /** 191: для сгенерированного вхождения — id мастер-события. */
+  recurrence_master_id?: string | null;
   created_by: string | null;
   updated_by: string | null;
   source_synced_at: string | null;

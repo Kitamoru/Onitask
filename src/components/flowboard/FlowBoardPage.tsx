@@ -1219,6 +1219,7 @@ function FlowBoardPageContent() {
           onBoardCreate={handleBoardCreate}
           initData={tgInitData}
           workspaceId={state.activeWorkspaceId ?? undefined}
+          currentUserRole={activeWs?.role}
           onColumnClick={handleColumnClick}
           onWorkerClick={handleWorkerClick}
           onAgentClick={setSelectedAgent}

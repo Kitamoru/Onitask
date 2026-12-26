@@ -99,6 +99,7 @@ export async function getTaskFeedPage(
 export async function createComment(
   taskId: string,
   text: string,
+  mentions?: string[],
 ): Promise<CreateCommentResult> {
   try {
     const initData = getCurrentInitData();
@@ -109,7 +110,10 @@ export async function createComment(
         'Content-Type': 'application/json',
         ...(initData ? { 'x-init-data': initData } : {}),
       },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({
+        text,
+        ...(mentions && mentions.length > 0 ? { mentions } : {}),
+      }),
     });
 
     const json = await res.json();

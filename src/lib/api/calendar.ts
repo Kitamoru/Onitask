@@ -9,6 +9,7 @@ import type {
   CalendarConnection,
   CalendarProvider,
 } from '@/types/calendar';
+import type { RecurrenceOption } from '@core/calendarRecurrence';
 
 // ═══════════════════════════════════════════════════════
 // Helpers
@@ -60,7 +61,7 @@ export async function getCalendarEvents(
     limit?: number;
   }
 ): Promise<{ data: CalendarEvent[] | null; error: string | null }> {
-  const { initData, startDate, endDate, provider, limit = 200 } = options ?? {};
+  const { initData, startDate, endDate, provider, limit = 1000 } = options ?? {};
 
   const result = await callCalendarApi('get_events', {
     profile_id: profileId,
@@ -155,6 +156,25 @@ export async function updateReminderSettings(
     event_id: eventId,
     reminder_minutes: reminderMinutes,
   }, initData);
+
+  if (!result.success) {
+    return { success: false, error: result.error ?? 'Unknown error' };
+  }
+
+  return { success: true, error: null };
+}
+
+/**
+ * 191: выбирает вариант повторения события/серии:
+ * none | daily | weekly | biweekly. Выключение на вхождении оставляет его,
+ * остальные вхождения серии удаляются.
+ */
+export async function setEventRecurrence(
+  eventId: string,
+  option: RecurrenceOption,
+  initData?: string
+): Promise<{ success: boolean; error: string | null }> {
+  const result = await callCalendarApi('set_recurrence', { event_id: eventId, option }, initData);
 
   if (!result.success) {
     return { success: false, error: result.error ?? 'Unknown error' };

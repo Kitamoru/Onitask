@@ -15,6 +15,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../lib/supabase';
 import { authenticateRequest } from '../../../../lib/api-auth';
+import {
+  matchesTaskFilters,
+  parseTaskFilters,
+} from '../../../../lib/taskFilters';
 
 const MAX_QUERY_CHARS = 200;
 const DEFAULT_LIMIT = 20;
@@ -57,7 +61,16 @@ export async function POST(req: NextRequest) {
     if (mode !== 'lexical' && mode !== 'semantic') {
       return NextResponse.json({ error: 'invalid_mode' }, { status: 400 });
     }
-    if (!query) {
+
+    // Фильтры (190): можно искать без текста, если передан хотя бы один фильтр.
+    const parsedFilters = parseTaskFilters(body.filters);
+    if (!parsedFilters.ok) {
+      return NextResponse.json({ error: 'invalid_filters' }, { status: 400 });
+    }
+    const filters = parsedFilters.filters;
+    const filtersActive = parsedFilters.active;
+
+    if (!query && !filtersActive) {
       return NextResponse.json({ error: 'empty_query' }, { status: 400 });
     }
     if (query.length > MAX_QUERY_CHARS) {
@@ -119,6 +132,7 @@ export async function POST(req: NextRequest) {
         p_workspace_ids: workspaceIds,
         p_query: query,
         p_limit: limit,
+        p_filters: filters,
       });
       if (error) {
         console.error('search: lexical rpc error', error);
@@ -131,6 +145,10 @@ export async function POST(req: NextRequest) {
     }
 
     // --- Смысловой канал: эмбеддинг считает Edge (A-01), ключ там же ---------
+    if (!query) {
+      // Пустой текст — это режим фильтров, смысловой канал не нужен.
+      return NextResponse.json({ success: true, data: { items: [] } });
+    }
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
     if (!url || !serviceRoleKey) {
@@ -155,13 +173,52 @@ export async function POST(req: NextRequest) {
         });
       }
       const payload = (await res.json()) as { items?: unknown; reason?: string };
-      const items = Array.isArray(payload.items)
+      let items: Array<Record<string, unknown>> = Array.isArray(payload.items)
         ? (payload.items as Array<Record<string, unknown>>).map((item) => ({
             ...item,
             prefix:
               prefixByWorkspace.get(String(item.workspace_id)) ?? null,
           }))
         : [];
+
+      // Edge-поиск не знает о фильтрах — применяем их к его кандидатам по
+      // реальным строкам tasks (та же семантика, что в SQL 190).
+      if (filtersActive && items.length > 0) {
+        const ids = items.map((item) => String(item.id ?? '')).filter(Boolean);
+        const { data: taskRows, error: filterRowsError } = await supabase
+          .from('tasks')
+          .select('id, assigned_to, "column", priority, tags, deadline, sprint_id')
+          .in('id', ids);
+        if (filterRowsError) {
+          console.error('search: semantic filter query error', filterRowsError);
+          return NextResponse.json({
+            success: true,
+            data: { items: [], reason: 'filter_error' },
+          });
+        }
+        const byId = new Map<string, Record<string, unknown>>(
+          (taskRows || []).map((row) => {
+            const r = row as Record<string, unknown>;
+            return [String(r.id), r] as [string, Record<string, unknown>];
+          }),
+        );
+        items = items.filter((item) => {
+          const row = byId.get(String(item.id));
+          if (!row) return false;
+          return matchesTaskFilters(
+            {
+              assigned_to: (row.assigned_to as string | null) ?? null,
+              column: (row.column as string | null) ?? null,
+              priority: (row.priority as string | null) ?? null,
+              tags: Array.isArray(row.tags) ? (row.tags as string[]) : [],
+              deadline: (row.deadline as string | null) ?? null,
+              sprint_id: (row.sprint_id as string | null) ?? null,
+            },
+            filters,
+          );
+        });
+      }
+
       return NextResponse.json({
         success: true,
         data: {

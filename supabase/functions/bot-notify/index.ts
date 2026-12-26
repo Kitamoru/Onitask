@@ -7,6 +7,7 @@
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import {
+  buildCommentNotifyCard,
   buildTaskNotifyCard,
   escapeHtml,
   miniAppDeepLink,
@@ -106,6 +107,7 @@ async function getPendingJobs(): Promise<
     .select('id, workspace_id, payload')
     .eq('type', 'bot_notify')
     .eq('status', 'pending')
+    .lte('scheduled_at', new Date().toISOString())
     .order('created_at', { ascending: true })
     .limit(10);
   return (data ?? []) as any;
@@ -126,6 +128,8 @@ async function processJob(job: {
       await processTaskStartedNotification(job);
     } else if (alertType === 'task_review') {
       await processTaskReviewNotification(job);
+    } else if (alertType === 'task_comment') {
+      await processTaskCommentNotification(job);
     } else if (alertType === 'deadline_approaching') {
       await processDeadlineNotification(job);
     } else if (alertType === 'agent_waits_pickup') {
@@ -163,6 +167,59 @@ async function processJob(job: {
     console.error(`[bot-notify] Job ${job.id} error:`, err);
     await updateJobStatus(job.id, 'failed');
   }
+}
+
+// ============================================================================
+// 188: Комментарий / @упоминание (персонально, получатель = worker_id)
+// ============================================================================
+
+async function processTaskCommentNotification(job: {
+  id: string;
+  workspace_id: string;
+  payload: Record<string, unknown>;
+}): Promise<void> {
+  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  const workerId = job.payload.worker_id as string | undefined;
+  if (!workerId) {
+    console.error(`[bot-notify] Job ${job.id}: task_comment without worker_id`);
+    return;
+  }
+
+  const { data: worker } = await supabase
+    .from('workers')
+    .select('source_id, type, is_active')
+    .eq('id', workerId)
+    .maybeSingle();
+
+  if (!worker || worker.type !== 'human' || worker.is_active === false) {
+    return;
+  }
+
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('telegram_id')
+    .eq('id', worker.source_id)
+    .maybeSingle();
+
+  if (!profile?.telegram_id) return;
+
+  const card = await buildTaskCardData(job, {});
+  const commentCountRaw = job.payload.comment_count;
+  const commentCount =
+    typeof commentCountRaw === 'number'
+      ? commentCountRaw
+      : Math.max(1, Number(commentCountRaw ?? 1) || 1);
+
+  const message = buildCommentNotifyCard({
+    fullId: card.fullId,
+    title: card.title,
+    authorName: String(job.payload.author_name ?? 'Участник'),
+    excerpt: String(job.payload.excerpt ?? ''),
+    isMention: job.payload.is_mention === true,
+    commentCount,
+  });
+
+  await sendTelegramMessage(profile.telegram_id, message.text, message.replyMarkup);
 }
 
 // ============================================================================

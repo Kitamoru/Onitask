@@ -201,6 +201,7 @@ describe('POST /api/search — лексика', () => {
           p_workspace_ids: ['ws-1', 'ws-2'],
           p_query: 'поиск задач',
           p_limit: 20,
+          p_filters: {},
         },
       },
     ]);

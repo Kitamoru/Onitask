@@ -28,6 +28,7 @@ import {
   isValidCognitiveWeight,
   normalizeStoryPointsConfig,
 } from '@/lib/storyPoints';
+import { normalizeTaskTags } from '@core/taskTags';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
 
@@ -202,7 +203,7 @@ export async function POST(request: NextRequest) {
       is_blocked: is_blocked ?? false,
       needs_human: needs_human ?? false,
       is_inbox: !column, // auto-set inbox if no explicit column
-      tags: tags ?? [],
+      tags: normalizeTaskTags(tags),
       source: source ?? 'manual',
       // metadata (external_links / checklist) — только валидный объект
       metadata:
