@@ -3,6 +3,7 @@ import {
   countActiveFilters,
   hasActiveFilters,
   matchesTaskFilters,
+  mergeTaskFilters,
   parseTaskFilters,
   type TaskFilters,
 } from '@core/taskFilters';
@@ -137,5 +138,54 @@ describe('matchesTaskFilters — та же семантика, что SQL 190', 
     expect(matchesTaskFilters(base, { tags: ['срочно', 'дизайн'], tags_mode: 'any' }, now)).toBe(true);
     expect(matchesTaskFilters(base, { tags: ['срочно', 'дизайн'], tags_mode: 'all' }, now)).toBe(false);
     expect(matchesTaskFilters(base, { tags: ['срочно', 'бекенд'], tags_mode: 'all' }, now)).toBe(true);
+  });
+});
+
+describe('involved_worker_ids и mergeTaskFilters (192)', () => {
+  const ID_A = '11111111-1111-4111-8111-111111111111';
+  const ID_B = '22222222-2222-4222-8222-222222222222';
+  const OTHER = '33333333-3333-4333-8333-333333333333';
+  const now = new Date('2026-12-26T12:00:00Z');
+  const task = {
+    assigned_to: ID_A,
+    created_by: ID_B,
+    reviewer_id: OTHER,
+    handoff_to: null as string | null,
+    column: 'in_progress',
+    priority: 'medium',
+    tags: [],
+    deadline: null,
+    sprint_id: null,
+  };
+
+  it('parseTaskFilters принимает involved_worker_ids', () => {
+    const res = parseTaskFilters({ involved_worker_ids: [ID_A.toUpperCase()] });
+    expect(res.ok).toBe(true);
+    if (res.ok) expect(res.filters.involved_worker_ids).toEqual([ID_A]);
+    expect(parseTaskFilters({ involved_worker_ids: ['bad'] }).ok).toBe(false);
+  });
+
+  it('matchesTaskFilters: любая из ролей (исполнитель/постановщик/проверяющий/handoff)', () => {
+    expect(matchesTaskFilters(task, { involved_worker_ids: [ID_A] }, now)).toBe(true);
+    expect(matchesTaskFilters(task, { involved_worker_ids: [ID_B] }, now)).toBe(true);
+    expect(matchesTaskFilters(task, { involved_worker_ids: [OTHER] }, now)).toBe(true);
+    expect(matchesTaskFilters(task, { involved_worker_ids: [ID_A, ID_B] }, now)).toBe(true);
+    expect(matchesTaskFilters(task, { involved_worker_ids: [] }, now)).toBe(true);
+    expect(
+      matchesTaskFilters(task, { involved_worker_ids: ['44444444-4444-4444-8444-444444444444'] }, now),
+    ).toBe(false);
+  });
+
+  it('mergeTaskFilters объединяет массивы и чистит пустые ключи', () => {
+    const merged = mergeTaskFilters(
+      { involved_worker_ids: [ID_A], columns: ['backlog'] },
+      { involved_worker_ids: [ID_A, ID_B], deadline_state: 'overdue' },
+    );
+    expect(merged).toEqual({
+      involved_worker_ids: [ID_A, ID_B],
+      columns: ['backlog'],
+      deadline_state: 'overdue',
+    });
+    expect(mergeTaskFilters({}, { tags: [], unassigned: false })).toEqual({});
   });
 });

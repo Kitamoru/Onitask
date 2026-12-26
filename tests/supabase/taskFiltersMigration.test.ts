@@ -53,12 +53,32 @@ describe('UI: теги в карточке задачи и фильтры в п�
     expect(tv).toMatch(/createTask\(\{[\s\S]*?tags,/);
   });
 
-  it('TaskSearch содержит панель фильтров и передаёт filters в API', () => {
+  it('TaskSearch: один инпут без панели фильтров, подсказка про имена/«мои»', () => {
     const ts = read('src/components/search/TaskSearch.tsx');
-    expect(ts).toContain('Фильтры{activeFilterCount');
-    expect(ts).toContain('updateFilters({ assignee_ids: [v], unassigned: undefined })');
-    expect(ts).toContain('deadline_state');
-    expect(ts).toContain('filters,');
-    expect(ts).toContain('const active = query.length > 0 || filtersActive;');
+    expect(ts).toContain('placeholder="Найти: слова, смысл, имя коллеги или «мои»"');
+    expect(ts).not.toContain('filtersOpen');
+    expect(ts).not.toContain('activeFilterCount');
+    expect(ts).not.toContain('updateFilters');
+  });
+});
+
+describe('192_search_involved_worker_filter.sql + парсер', () => {
+  const sql = read('supabase/migrations/192_search_involved_worker_filter.sql');
+
+  it('добавляет involved_worker_ids и проверяет все четыре роли', () => {
+    expect(sql).toContain('v_filters->\'involved_worker_ids\'');
+    expect(sql).toContain('t.assigned_to = ANY (v_people)');
+    expect(sql).toContain('t.created_by = ANY (v_people)');
+    expect(sql).toContain('t.reviewer_id = ANY (v_people)');
+    expect(sql).toContain('t.handoff_to = ANY (v_people)');
+    expect(sql).toContain('cardinality(v_people) > 0');
+  });
+
+  it('route /api/search использует parseSearchQuery и combinedFilters', () => {
+    const route = read('src/app/api/search/route.ts');
+    expect(route).toContain('parseSearchQuery(query, {');
+    expect(route).toContain('mergeTaskFilters(filters, parsedQuery.filters)');
+    expect(route).toContain('p_query: effectiveQuery');
+    expect(route).toContain('p_filters: combinedFilters');
   });
 });

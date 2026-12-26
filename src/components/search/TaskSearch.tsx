@@ -14,19 +14,7 @@ import {
 } from '@/lib/search';
 import { taskColumnLabel } from '@/lib/taskColumns';
 import { dismissKeyboard } from '@/lib/telegramKeyboard';
-import { useData } from '@/contexts/DataContext';
-import { countActiveFilters, hasActiveFilters, type TaskFilters } from '@core/taskFilters';
 import type { SearchHit, SearchScope } from '@/types/search';
-
-const FILTER_SELECT_CLASS =
-  'w-full rounded-md border border-white/10 bg-white/[0.04] px-2 py-1.5 text-[13px] text-text outline-none';
-
-const PRIORITY_OPTIONS: Array<{ value: string; label: string }> = [
-  { value: 'low', label: 'Низкий' },
-  { value: 'medium', label: 'Средний' },
-  { value: 'high', label: 'Высокий' },
-  { value: 'critical', label: 'Критический' },
-];
 
 export interface TaskSearchProps {
   scope: SearchScope;
@@ -75,23 +63,6 @@ export function TaskSearch({
   const [lexicalLoading, setLexicalLoading] = useState(false);
   const [semanticLoading, setSemanticLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [filters, setFilters] = useState<TaskFilters>({});
-  const [filtersOpen, setFiltersOpen] = useState(false);
-  const [tagsInput, setTagsInput] = useState('');
-  const { state } = useData();
-
-  const assignees = useMemo(
-    () =>
-      state.workers.items
-        .filter(
-          (w) =>
-            w.type === 'human' &&
-            w.is_active !== false &&
-            (w.display_name ?? '').trim().length > 0,
-        )
-        .map((w) => ({ id: w.id, name: w.display_name })),
-    [state.workers.items],
-  );
 
   // Колбэк держим в ref: иначе нестабильная ссылка перезапускала бы эффект
   // поиска на каждом рендере вызывающего экрана.
@@ -99,14 +70,12 @@ export function TaskSearch({
   onActiveChangeRef.current = onActiveChange;
 
   const query = normalizeSearchQuery(value);
-  const filtersActive = hasActiveFilters(filters);
-  const activeFilterCount = countActiveFilters(filters);
-  const active = query.length > 0 || filtersActive;
+  const active = query.length > 0;
   const accent = active || focused;
 
   useEffect(() => {
-    onActiveChangeRef.current?.(active);
-  }, [active]);
+    onActiveChangeRef.current?.(query.length > 0);
+  }, [query]);
 
   // Фокус — отдельный сигнал: клавиатура появляется раньше, чем в запросе
   // есть хоть один символ, а меню должно уйти уже на тапе по полю.
@@ -128,7 +97,7 @@ export function TaskSearch({
   );
 
   useEffect(() => {
-    if (!query && !filtersActive) {
+    if (!query) {
       setLexical(null);
       setSemantic(null);
       setLexicalLoading(false);
@@ -140,7 +109,7 @@ export function TaskSearch({
     // Не сбрасываем прежние результаты при каждом вводе символа — иначе
     // выдача мигает (пусто → скелетон → результаты). Новые ответы заменят
     // старые, а loading-состояния покажут, что запрос идёт.
-    const semanticEnabled = query.length > 0 && shouldRunSemantic(query);
+    const semanticEnabled = shouldRunSemantic(query);
     setError(null);
     if (!semanticEnabled) setSemantic(null);
     // Loading включаем сразу, а не после дебаунса: иначе первые 400 мс при
@@ -156,7 +125,6 @@ export function TaskSearch({
         scope,
         workspaceId,
         query,
-        filters,
         signal: controller.signal,
       }).then(
         (hits) => {
@@ -176,7 +144,6 @@ export function TaskSearch({
             scope,
             workspaceId,
             query,
-            filters,
             signal: controller.signal,
           }).then(
             (hits) => {
@@ -198,7 +165,7 @@ export function TaskSearch({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, filters, filtersActive, scope, workspaceId]);
+  }, [query, scope, workspaceId]);
 
   const results = useMemo(
     () => mergeSearchResults(lexical ?? [], semantic ?? []),
@@ -211,30 +178,8 @@ export function TaskSearch({
   const semanticHits = results.filter((hit) => hit.source === 'semantic');
 
   const exact = isExactQuery(query);
-  const semanticEnabled = query.length > 0 && shouldRunSemantic(query);
+  const semanticEnabled = shouldRunSemantic(query);
   const loading = lexicalLoading || semanticLoading;
-
-  const updateFilters = (patch: Partial<TaskFilters>) => {
-    setFilters((prev) => {
-      const next: TaskFilters = { ...prev, ...patch };
-      if (!next.assignee_ids?.length) delete next.assignee_ids;
-      if (next.unassigned !== true) delete next.unassigned;
-      if (!next.columns?.length) delete next.columns;
-      if (!next.priorities?.length) delete next.priorities;
-      if (!next.tags?.length) delete next.tags;
-      if (!next.deadline_state) delete next.deadline_state;
-      if (!next.tags_mode || next.tags_mode === 'any') delete next.tags_mode;
-      if (!next.deadline_from) delete next.deadline_from;
-      if (!next.deadline_to) delete next.deadline_to;
-      if (!next.sprint_id) delete next.sprint_id;
-      return next;
-    });
-  };
-
-  const resetFilters = () => {
-    setFilters({});
-    setTagsInput('');
-  };
 
   /** Подсветка вхождения запроса в тексте (прототип: <mark>). */
   function hl(rawText: string | null | undefined, q: string) {
@@ -324,7 +269,7 @@ export function TaskSearch({
             onChange={(event) => setValue(event.target.value)}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            placeholder="Найти задачу: слова, смысл или ALP-41"
+            placeholder="Найти: слова, смысл, имя коллеги или «мои»"
             aria-label="Поиск по задачам"
             autoComplete="off"
             enterKeyHint="search"
@@ -348,135 +293,6 @@ export function TaskSearch({
         </div>
       </NotchedPanel>
 
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setFiltersOpen((v) => !v)}
-          aria-expanded={filtersOpen}
-          className={
-            activeFilterCount > 0
-              ? 'rounded-md border border-[var(--color-accent)] bg-[var(--color-accent)]/10 px-3 py-1.5 text-xs font-medium text-text'
-              : 'rounded-md border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs text-text-muted'
-          }
-        >
-          Фильтры{activeFilterCount > 0 ? ` · ${activeFilterCount}` : ''}
-        </button>
-        {filtersActive && (
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="text-xs text-text-muted underline-offset-2 hover:underline"
-          >
-            Сбросить
-          </button>
-        )}
-      </div>
-
-      {filtersOpen && (
-        <div className="flex flex-col gap-2.5 rounded-md border border-white/10 bg-white/[0.03] p-3">
-          <label className="flex flex-col gap-1 text-[11px] text-text-muted">
-            Исполнитель
-            <select
-              value={filters.unassigned ? '__unassigned__' : filters.assignee_ids?.[0] ?? ''}
-              onChange={(e) => {
-                const v = e.target.value;
-                if (!v) updateFilters({ assignee_ids: undefined, unassigned: undefined });
-                else if (v === '__unassigned__')
-                  updateFilters({ assignee_ids: undefined, unassigned: true });
-                else updateFilters({ assignee_ids: [v], unassigned: undefined });
-              }}
-              className={FILTER_SELECT_CLASS}
-            >
-              <option value="">Все исполнители</option>
-              <option value="__unassigned__">Без исполнителя</option>
-              {assignees.map((w) => (
-                <option key={w.id} value={w.id}>
-                  {w.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-text-muted">
-              Статус
-              <select
-                value={filters.columns?.[0] ?? ''}
-                onChange={(e) =>
-                  updateFilters({ columns: e.target.value ? [e.target.value] : undefined })
-                }
-                className={FILTER_SELECT_CLASS}
-              >
-                <option value="">Все</option>
-                {(['backlog', 'in_progress', 'review', 'done'] as const).map((c) => (
-                  <option key={c} value={c}>
-                    {taskColumnLabel(c)}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-[11px] text-text-muted">
-              Дедлайн
-              <select
-                value={filters.deadline_state ?? ''}
-                onChange={(e) =>
-                  updateFilters({
-                    deadline_state: e.target.value
-                      ? (e.target.value as TaskFilters['deadline_state'])
-                      : undefined,
-                  })
-                }
-                className={FILTER_SELECT_CLASS}
-              >
-                <option value="">Любой</option>
-                <option value="overdue">Просроченные</option>
-                <option value="today">Сегодня</option>
-                <option value="week">На неделю</option>
-                <option value="none">Без срока</option>
-              </select>
-            </label>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <label className="flex flex-col gap-1 text-[11px] text-text-muted">
-              Приоритет
-              <select
-                value={filters.priorities?.[0] ?? ''}
-                onChange={(e) =>
-                  updateFilters({ priorities: e.target.value ? [e.target.value] : undefined })
-                }
-                className={FILTER_SELECT_CLASS}
-              >
-                <option value="">Любой</option>
-                {PRIORITY_OPTIONS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="flex flex-col gap-1 text-[11px] text-text-muted">
-              Теги (через запятую)
-              <input
-                type="text"
-                value={tagsInput}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setTagsInput(v);
-                  const parsed = v
-                    .split(',')
-                    .map((t) => t.trim())
-                    .filter(Boolean);
-                  updateFilters({ tags: parsed.length > 0 ? parsed : undefined });
-                }}
-                placeholder="напр. срочно, бекенд"
-                className={FILTER_SELECT_CLASS}
-              />
-            </label>
-          </div>
-        </div>
-      )}
-
       {active && (
         <div className="flex flex-col gap-2" style={{ marginTop: 12 }} aria-live="polite">
           {error && (
@@ -492,7 +308,7 @@ export function TaskSearch({
                 className="text-xs font-medium leading-[14px] text-text-muted"
                 style={{ marginTop: 8 }}
               >
-                {query ? 'Совпадения' : 'Найдено'}
+                Совпадения
               </p>
               {lexicalHits.map((hit) => renderHit(hit, false))}
             </>
@@ -509,7 +325,7 @@ export function TaskSearch({
           )}
 
           {/* Короткий запрос — смысловой канал ещё не запускается */}
-          {query.length > 0 && !exact && !semanticEnabled && lexicalHits.length === 0 && (
+          {!exact && !semanticEnabled && lexicalHits.length === 0 && (
             <p
               className="text-xs font-medium leading-[14px] text-text-muted"
               style={{ marginTop: 8 }}
@@ -519,7 +335,7 @@ export function TaskSearch({
           )}
 
           {/* «Похожие по смыслу» — отдельный канал, приходит позже */}
-          {semanticEnabled && (
+          {semanticEnabled && (semanticLoading || semanticHits.length > 0) && (
             <>
               <p
                 className="text-xs font-medium leading-[14px] text-text-muted"

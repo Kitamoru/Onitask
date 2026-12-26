@@ -17,6 +17,7 @@ describe('TasksImportExportSheet: подсказка про агента по MC
     expect(sheet).toContain('create_task');
     expect(sheet).toContain('до 50 задач в минуту на агента');
     expect(sheet).toContain('CSV/JSON');
+    expect(sheet).not.toContain('Закрыть');
   });
 
   it('кнопка входа в лист остаётся в настройках под «Мои коллеги»', () => {

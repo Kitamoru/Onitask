@@ -11,6 +11,8 @@ export type TaskTagsMode = 'any' | 'all';
 
 export interface TaskFilters {
   assignee_ids?: string[];
+  /** 192: человек участвует в задаче в любой роли (исполнитель/постановщик/проверяющий/handoff). */
+  involved_worker_ids?: string[];
   unassigned?: boolean;
   columns?: string[];
   priorities?: string[];
@@ -24,6 +26,9 @@ export interface TaskFilters {
 
 export interface FilterableTask {
   assigned_to?: string | null;
+  created_by?: string | null;
+  reviewer_id?: string | null;
+  handoff_to?: string | null;
   column?: string | null;
   priority?: string | null;
   tags?: string[] | null;
@@ -80,6 +85,19 @@ export function parseTaskFilters(raw: unknown): ParseTaskFiltersResult {
       ids.push(id.toLowerCase());
     }
     filters.assignee_ids = ids;
+  }
+
+  const involved = readStringArray(input.involved_worker_ids, 'involved_worker_ids');
+  if (!involved.ok) return involved;
+  if (involved.values.length > 0) {
+    const ids: string[] = [];
+    for (const id of involved.values) {
+      if (!UUID_RE.test(id)) {
+        return { ok: false, error: 'Некорректный ID участника в фильтре' };
+      }
+      ids.push(id.toLowerCase());
+    }
+    filters.involved_worker_ids = ids;
   }
 
   if (input.unassigned !== undefined) {
@@ -170,6 +188,7 @@ export function hasActiveFilters(filters: TaskFilters | null | undefined): boole
   return Boolean(
     filters.unassigned ||
       (filters.assignee_ids && filters.assignee_ids.length > 0) ||
+      (filters.involved_worker_ids && filters.involved_worker_ids.length > 0) ||
       (filters.columns && filters.columns.length > 0) ||
       (filters.priorities && filters.priorities.length > 0) ||
       (filters.tags && filters.tags.length > 0) ||
@@ -183,7 +202,12 @@ export function hasActiveFilters(filters: TaskFilters | null | undefined): boole
 export function countActiveFilters(filters: TaskFilters | null | undefined): number {
   if (!filters) return 0;
   let n = 0;
-  if (filters.unassigned || (filters.assignee_ids && filters.assignee_ids.length > 0)) n += 1;
+  if (
+    filters.unassigned ||
+    (filters.assignee_ids && filters.assignee_ids.length > 0) ||
+    (filters.involved_worker_ids && filters.involved_worker_ids.length > 0)
+  )
+    n += 1;
   if (filters.columns && filters.columns.length > 0) n += 1;
   if (filters.priorities && filters.priorities.length > 0) n += 1;
   if (filters.tags && filters.tags.length > 0) n += 1;
@@ -202,6 +226,16 @@ export function matchesTaskFilters(
     if (task.assigned_to != null) return false;
   } else if (filters.assignee_ids && filters.assignee_ids.length > 0) {
     if (!task.assigned_to || !filters.assignee_ids.includes(task.assigned_to)) return false;
+  }
+
+  if (filters.involved_worker_ids && filters.involved_worker_ids.length > 0) {
+    const ids = filters.involved_worker_ids;
+    const involved =
+      (task.assigned_to && ids.includes(task.assigned_to)) ||
+      (task.created_by && ids.includes(task.created_by)) ||
+      (task.reviewer_id && ids.includes(task.reviewer_id)) ||
+      (task.handoff_to && ids.includes(task.handoff_to));
+    if (!involved) return false;
   }
 
   if (filters.columns && filters.columns.length > 0) {
@@ -250,4 +284,21 @@ export function matchesTaskFilters(
   }
 
   return true;
+}
+
+export function mergeTaskFilters(a: TaskFilters, b: TaskFilters): TaskFilters {
+  const out: TaskFilters = { ...a, ...b };
+  const arrayKeys = ['assignee_ids', 'involved_worker_ids', 'columns', 'priorities', 'tags'] as const;
+  for (const key of arrayKeys) {
+    const merged = Array.from(new Set([...(a[key] ?? []), ...(b[key] ?? [])]));
+    if (merged.length > 0) out[key] = merged;
+    else delete out[key];
+  }
+  if (out.unassigned !== true) delete out.unassigned;
+  if (!out.tags_mode || out.tags_mode === 'any') delete out.tags_mode;
+  if (!out.deadline_state) delete out.deadline_state;
+  if (!out.deadline_from) delete out.deadline_from;
+  if (!out.deadline_to) delete out.deadline_to;
+  if (!out.sprint_id) delete out.sprint_id;
+  return out;
 }

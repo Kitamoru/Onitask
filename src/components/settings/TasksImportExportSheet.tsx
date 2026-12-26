@@ -344,15 +344,6 @@ export function TasksImportExportSheet({
             </div>
           )}
         </section>
-
-        <button
-          type="button"
-          onClick={onClose}
-          disabled={busy !== null}
-          className="py-1 text-center text-[13px] text-text-muted disabled:opacity-40"
-        >
-          Закрыть
-        </button>
       </div>
     </BottomSheet>
   );

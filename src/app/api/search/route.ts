@@ -16,9 +16,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../lib/supabase';
 import { authenticateRequest } from '../../../../lib/api-auth';
 import {
+  hasActiveFilters,
   matchesTaskFilters,
+  mergeTaskFilters,
   parseTaskFilters,
 } from '../../../../lib/taskFilters';
+import { parseSearchQuery } from '../../../../lib/searchQuery';
 
 const MAX_QUERY_CHARS = 200;
 const DEFAULT_LIMIT = 20;
@@ -127,12 +130,44 @@ export async function POST(req: NextRequest) {
       ]),
     );
 
+    // 192: разбираем естественно-языковые интенты запроса: имена коллег и
+    // «мои/меня» → involved_worker_ids, «просроченные»/статусы/#теги → фильтры.
+    const { data: workerDirectoryRows, error: workerDirectoryError } = await supabase
+      .from('workers')
+      .select('id, display_name, source_id')
+      .in('workspace_id', workspaceIds)
+      .eq('type', 'human')
+      .eq('is_active', true);
+    if (workerDirectoryError) {
+      console.error('search: worker directory query error', workerDirectoryError);
+      return NextResponse.json({ error: 'database_error' }, { status: 500 });
+    }
+    const parsedQuery = parseSearchQuery(query, {
+      workers: (workerDirectoryRows || [])
+        .map((row) => row as { id?: unknown; display_name?: unknown; source_id?: unknown })
+        .filter((row) => typeof row.id === 'string' && typeof row.display_name === 'string')
+        .map((row) => ({
+          id: row.id as string,
+          displayName: row.display_name as string,
+          sourceId: typeof row.source_id === 'string' ? row.source_id : null,
+        })),
+      currentProfileId: profileId,
+      currentAliases:
+        typeof auth.displayName === 'string' && auth.displayName ? [auth.displayName] : [],
+    });
+    const effectiveQuery = parsedQuery.textQuery;
+    const combinedFilters = mergeTaskFilters(filters, parsedQuery.filters);
+    const combinedActive = hasActiveFilters(combinedFilters);
+    if (!effectiveQuery && !combinedActive) {
+      return NextResponse.json({ error: 'empty_query' }, { status: 400 });
+    }
+
     if (mode === 'lexical') {
       const { data, error } = await anySupabase.rpc('search_tasks_lexical', {
         p_workspace_ids: workspaceIds,
-        p_query: query,
+        p_query: effectiveQuery,
         p_limit: limit,
-        p_filters: filters,
+        p_filters: combinedFilters,
       });
       if (error) {
         console.error('search: lexical rpc error', error);
@@ -145,8 +180,8 @@ export async function POST(req: NextRequest) {
     }
 
     // --- Смысловой канал: эмбеддинг считает Edge (A-01), ключ там же ---------
-    if (!query) {
-      // Пустой текст — это режим фильтров, смысловой канал не нужен.
+    if (!effectiveQuery) {
+      // Текст запроса целиком разобран в интенты — смысловой канал не нужен.
       return NextResponse.json({ success: true, data: { items: [] } });
     }
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -162,7 +197,7 @@ export async function POST(req: NextRequest) {
           Authorization: `Bearer ${serviceRoleKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ query, workspace_ids: workspaceIds, limit }),
+        body: JSON.stringify({ query: effectiveQuery, workspace_ids: workspaceIds, limit }),
         signal: AbortSignal.timeout(SEMANTIC_TIMEOUT_MS),
       });
       if (!res.ok) {
@@ -183,11 +218,11 @@ export async function POST(req: NextRequest) {
 
       // Edge-поиск не знает о фильтрах — применяем их к его кандидатам по
       // реальным строкам tasks (та же семантика, что в SQL 190).
-      if (filtersActive && items.length > 0) {
+      if (combinedActive && items.length > 0) {
         const ids = items.map((item) => String(item.id ?? '')).filter(Boolean);
         const { data: taskRows, error: filterRowsError } = await supabase
           .from('tasks')
-          .select('id, assigned_to, "column", priority, tags, deadline, sprint_id')
+          .select('id, assigned_to, created_by, reviewer_id, handoff_to, "column", priority, tags, deadline, sprint_id')
           .in('id', ids);
         if (filterRowsError) {
           console.error('search: semantic filter query error', filterRowsError);
@@ -208,13 +243,16 @@ export async function POST(req: NextRequest) {
           return matchesTaskFilters(
             {
               assigned_to: (row.assigned_to as string | null) ?? null,
+              created_by: (row.created_by as string | null) ?? null,
+              reviewer_id: (row.reviewer_id as string | null) ?? null,
+              handoff_to: (row.handoff_to as string | null) ?? null,
               column: (row.column as string | null) ?? null,
               priority: (row.priority as string | null) ?? null,
               tags: Array.isArray(row.tags) ? (row.tags as string[]) : [],
               deadline: (row.deadline as string | null) ?? null,
               sprint_id: (row.sprint_id as string | null) ?? null,
             },
-            filters,
+            combinedFilters,
           );
         });
       }

@@ -149,7 +149,7 @@ describe('POST /api/search — фильтры (190)', () => {
       request({
         ...FILTER_ONLY,
         mode: 'semantic',
-        query: 'просроченные задачи',
+        query: 'проверить сроки',
       }),
     );
 
