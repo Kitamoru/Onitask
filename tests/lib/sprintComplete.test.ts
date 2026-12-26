@@ -36,6 +36,22 @@ describe('parseCompleteSprintBody', () => {
     });
   });
 
+  it('передаёт название и цель следующего спринта', () => {
+    const res = parseCompleteSprintBody({
+      resolutions: [{ task_id: T1, action: 'next_sprint' }],
+      next_sprint: { ...NEXT, name: '  Спринт 12 ', goal: '  Запустить релиз ' },
+    });
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.nextSprint).toEqual({
+        name: 'Спринт 12',
+        start_date: '2027-01-01',
+        end_date: '2027-01-07',
+        goal: 'Запустить релиз',
+      });
+    }
+  });
+
   it('существующий целевой спринт не требует next_sprint', () => {
     const res = parseCompleteSprintBody({
       resolutions: [{ task_id: T1, action: 'next_sprint', target_sprint_id: TARGET }],

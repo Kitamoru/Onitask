@@ -64,5 +64,13 @@ describe('UI: завершение спринта идёт через визар
     expect(wizard).toContain("value: 'backlog'");
     expect(wizard).toContain("value: 'delete'");
     expect(wizard).toContain('onCompleted()');
+    expect(wizard).toContain('Все в следующий');
+    expect(wizard).toContain('Все в бэклог');
+    expect(wizard).not.toContain('Всем в следующий');
+    expect(wizard).not.toContain('Всем в бэклог');
+    expect(wizard).toContain('Название следующего спринта');
+    expect(wizard).toContain('Цель следующего спринта');
+    expect(wizard).toContain('name: nextSprintName.trim()');
+    expect(wizard).toContain('goal: nextSprintGoal.trim()');
   });
 });

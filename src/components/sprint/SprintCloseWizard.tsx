@@ -83,6 +83,14 @@ export function SprintCloseWizard({
   const [planned, setPlanned] = useState<SprintListItem[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [nextSprintName, setNextSprintName] = useState('Следующий спринт');
+  const [nextSprintGoal, setNextSprintGoal] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    setNextSprintName('Следующий спринт');
+    setNextSprintGoal('');
+  }, [open, sprint.id]);
 
   useEffect(() => {
     if (!open) return;
@@ -126,6 +134,10 @@ export function SprintCloseWizard({
 
   const handleConfirm = async () => {
     if (submitting) return;
+    if (usingNewSprint && !nextSprintName.trim()) {
+      setError('Укажите название следующего спринта');
+      return;
+    }
     setSubmitting(true);
     setError(null);
 
@@ -142,9 +154,10 @@ export function SprintCloseWizard({
       ...(usingNewSprint
         ? {
             next_sprint: {
-              name: 'Следующий спринт',
+              name: nextSprintName.trim(),
               start_date: nextDates.start,
               end_date: nextDates.end,
+              ...(nextSprintGoal.trim() ? { goal: nextSprintGoal.trim() } : {}),
             },
           }
         : {}),
@@ -199,20 +212,52 @@ export function SprintCloseWizard({
               </select>
             </div>
 
+            {usingNewSprint && (
+              <div className="flex flex-col gap-2 rounded-md border border-white/10 bg-white/[0.04] p-3">
+                <label className="flex flex-col gap-1 text-[12px] text-text-muted">
+                  Название следующего спринта
+                  <input
+                    value={nextSprintName}
+                    onChange={(e) => setNextSprintName(e.target.value)}
+                    maxLength={120}
+                    disabled={submitting}
+                    placeholder="Например, Спринт 12"
+                    className="w-full rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-[14px] text-text outline-none placeholder:text-text-muted"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[12px] text-text-muted">
+                  Цель следующего спринта
+                  <input
+                    value={nextSprintGoal}
+                    onChange={(e) => setNextSprintGoal(e.target.value)}
+                    maxLength={500}
+                    disabled={submitting}
+                    placeholder="Необязательно"
+                    className="w-full rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-[14px] text-text outline-none placeholder:text-text-muted"
+                  />
+                </label>
+                {!nextSprintName.trim() && (
+                  <span className="text-[12px] text-red-400">
+                    Укажите название следующего спринта
+                  </span>
+                )}
+              </div>
+            )}
+
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => setAll('next_sprint')}
                 className="flex-1 rounded-md border border-white/10 bg-white/[0.04] px-2 py-2 text-[13px] text-text"
               >
-                Всем в следующий
+                Все в следующий
               </button>
               <button
                 type="button"
                 onClick={() => setAll('backlog')}
                 className="flex-1 rounded-md border border-white/10 bg-white/[0.04] px-2 py-2 text-[13px] text-text"
               >
-                Всем в бэклог
+                Все в бэклог
               </button>
             </div>
 
@@ -272,7 +317,11 @@ export function SprintCloseWizard({
         {error && <div className="text-[12px] text-red-400">{error}</div>}
 
         <div className="flex flex-col gap-2">
-          <Button variant="solid" onClick={handleConfirm} disabled={submitting}>
+          <Button
+            variant="solid"
+            onClick={handleConfirm}
+            disabled={submitting || (usingNewSprint && !nextSprintName.trim())}
+          >
             {submitting ? 'Завершаем…' : 'Завершить спринт'}
           </Button>
           <button
