@@ -213,7 +213,7 @@ const AiHintSection = memo(function AiHintSection({
 }) {
   return (
     <section>
-      <SectionHeader title="AI-подсказка" />
+      <SectionHeader title="Подсказка" />
       <div className="flex flex-col gap-2 rounded-md border border-white/10 bg-white/[0.03] px-3 py-2.5">
         <div className="flex items-start gap-2 text-[13px] leading-5 text-text">
           <span aria-hidden="true" style={{ color: 'var(--color-accent-amber)' }}>
