@@ -195,6 +195,8 @@ export const TOOL_ANNOTATIONS: Record<string, McpToolAnnotations> = {
   get_task_comments: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   get_subtasks: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   get_agent_status: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  search_docs: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  get_doc: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
 
   create_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   update_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -572,6 +574,77 @@ export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
       requeued: { type: 'boolean' },
     },
     required: ['execution_id', 'receipt', 'nacked', 'requeued'],
+  },
+
+  search_docs: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      total: { type: 'number' },
+      items: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            chunk_id: { type: 'string' },
+            document_id: { type: 'string' },
+            filename: { type: 'string' },
+            title: { type: 'string' },
+            section: { type: 'string' },
+            snippet: { type: 'string' },
+            score: { type: 'number' },
+            source: { type: 'string' },
+          },
+          required: [
+            'chunk_id',
+            'document_id',
+            'filename',
+            'title',
+            'section',
+            'snippet',
+            'score',
+            'source',
+          ],
+        },
+      },
+    },
+    required: ['success', 'total', 'items'],
+  },
+
+  get_doc: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      document: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          filename: { type: 'string' },
+          title: { type: 'string' },
+          description: { type: ['string', 'null'] },
+          doc_type: { type: ['string', 'null'] },
+          tags: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['id', 'filename', 'title', 'description', 'doc_type', 'tags'],
+      },
+      chunks: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            chunk_id: { type: 'string' },
+            chunk_index: { type: 'number' },
+            section: { type: 'string' },
+            content: { type: 'string' },
+          },
+          required: ['chunk_id', 'chunk_index', 'section', 'content'],
+        },
+      },
+      total_chunks: { type: 'number' },
+      truncated: { type: 'boolean' },
+      next_cursor: { type: ['string', 'null'] },
+    },
+    required: ['success', 'document', 'chunks', 'total_chunks', 'truncated', 'next_cursor'],
   },
 
   undo: {

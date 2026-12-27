@@ -52,7 +52,7 @@ import {
   storyPointCostLabel,
   type StoryPointHours,
 } from '@/lib/storyPoints';
-import type { TaskEntity, WorkerCardData, LatestTaskSubmission, EvaluationConfig } from '@/types/flowboard';
+import type { TaskEntity, TaskHintSource, WorkerCardData, LatestTaskSubmission, EvaluationConfig } from '@/types/flowboard';
 import {
   getTaskAttachments,
   uploadTaskAttachments,
@@ -199,6 +199,41 @@ const KeyContextSection = memo(function KeyContextSection({
           placeholder="Дата окончания"
           disabled={isView}
         />
+      </div>
+    </section>
+  );
+});
+
+const AiHintSection = memo(function AiHintSection({
+  hint,
+  sources,
+}: {
+  hint: string;
+  sources: TaskHintSource[];
+}) {
+  return (
+    <section>
+      <SectionHeader title="AI-подсказка" />
+      <div className="flex flex-col gap-2 rounded-md border border-white/10 bg-white/[0.03] px-3 py-2.5">
+        <div className="flex items-start gap-2 text-[13px] leading-5 text-text">
+          <span aria-hidden="true" style={{ color: 'var(--color-accent-amber)' }}>
+            ✦
+          </span>
+          <span>{hint}</span>
+        </div>
+        {sources.length > 0 && (
+          <div className="flex flex-wrap gap-1.5">
+            {sources.map((source, index) => (
+              <span
+                key={`${source.document_id}-${source.chunk_id ?? index}`}
+                className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] text-text-muted"
+              >
+                {source.title || source.filename}
+                {source.section ? ` · ${source.section}` : ''}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
     </section>
   );
@@ -1306,6 +1341,10 @@ export function TaskViewEdit({
                 onDescriptionChange={handleDescriptionChange}
                 onOpenDate={handleOpenDate}
               />
+
+              {isView && task?.ai_hint && (
+                <AiHintSection hint={task.ai_hint} sources={task.hint_sources ?? []} />
+              )}
 
               <TagsSection tags={tags} isView={isView} onChange={setTags} />
 

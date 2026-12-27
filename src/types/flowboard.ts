@@ -323,6 +323,16 @@ export interface AlertData {
 
 // ─── Task Types ──────────────────────────────────────────────────────────────
 
+/** Источник AI-подсказки (детерминированный список документов/секций). */
+export interface TaskHintSource {
+  document_id: string;
+  chunk_id?: string;
+  filename: string;
+  title?: string | null;
+  section?: string | null;
+  score?: number;
+}
+
 /** Task entity from tasks table */
 export interface TaskEntity {
   /** Task UUID */
@@ -343,6 +353,8 @@ export interface TaskEntity {
   tags: string[];
   /** AI-generated hint */
   ai_hint: string | null;
+  /** Детерминированные источники AI-подсказки (документы/секции) */
+  hint_sources?: TaskHintSource[];
   /** Column: backlog, in_progress, review, done */
   column: string;
   /** Priority: low, medium, high, critical */

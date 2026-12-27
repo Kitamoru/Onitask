@@ -246,7 +246,10 @@ export async function POST(req: NextRequest) {
         : Promise.resolve({ data: [], error: null as any }),
 
       taskWorkspaceIds.length > 0
-        ? supabase.from('task_enrichments').select('task_id, story_points').in('workspace_id', taskWorkspaceIds)
+        ? anySupabase
+            .from('task_enrichments')
+            .select('task_id, story_points, ai_hint, hint_sources')
+            .in('workspace_id', taskWorkspaceIds)
         : Promise.resolve({ data: [], error: null as any }),
 
       metricsWorkspaceId
@@ -362,9 +365,14 @@ export async function POST(req: NextRequest) {
     const tasks: EnrichedTask[] = await enrichTaskRowsBatch(
       rawTasks as unknown as TasksRow[]
     );
+    type EnrichmentRow = {
+      task_id: string;
+      story_points: number | null;
+      ai_hint?: string | null;
+      hint_sources?: unknown;
+    };
     const enrichmentByTask = new Map(
-      ((enrichmentResult.data ?? []) as Array<{ task_id: string; story_points: number | null }>)
-        .map((row) => [row.task_id, row.story_points]),
+      ((enrichmentResult.data ?? []) as EnrichmentRow[]).map((row) => [row.task_id, row]),
     );
     // ONIT-92: признак «задача ждёт pull-агента» приходит из вьюхи, а не из
     // tasks: в самой таблице его нет, и он меняется без записи в задачу.
@@ -372,11 +380,18 @@ export async function POST(req: NextRequest) {
     const waitingAgentTaskIds = new Set(
       ((waitingAgentRows ?? []) as Array<{ task_id: string }>).map((row) => row.task_id),
     );
-    const tasksWithStoryPoints: EnrichedTask[] = tasks.map((task) => ({
-      ...task,
-      story_points: enrichmentByTask.get(task.id) ?? null,
-      waits_for_agent: waitingAgentTaskIds.has(task.id),
-    }));
+    const tasksWithStoryPoints: EnrichedTask[] = tasks.map((task) => {
+      const enrichment = enrichmentByTask.get(task.id);
+      return {
+        ...task,
+        story_points: enrichment?.story_points ?? null,
+        ai_hint: typeof enrichment?.ai_hint === 'string' ? enrichment.ai_hint : null,
+        hint_sources: Array.isArray(enrichment?.hint_sources)
+          ? enrichment.hint_sources
+          : [],
+        waits_for_agent: waitingAgentTaskIds.has(task.id),
+      };
+    });
 
     const relevantTasks = metricsWorkspaceId
       ? tasksWithStoryPoints.filter((t: EnrichedTask) => t.workspace_id === metricsWorkspaceId)
@@ -402,7 +417,10 @@ export async function POST(req: NextRequest) {
       pendingEscalationRows: (escalationResult.data ?? []) as PendingEscalationRow[],
       enableCognitiveBudget: (settingsResult.data as any)?.enable_cognitive_budget ?? true,
       storyPointsConfig: (settingsResult.data as any)?.story_points_config,
-      enrichmentRows: (enrichmentResult.data ?? []) as { task_id: string; story_points: number | null }[],
+      enrichmentRows: (enrichmentResult.data ?? []) as {
+        task_id: string;
+        story_points: number | null;
+      }[],
       reworkRows: ((reworkRows ?? []) as Array<{ task_id: string; from_column: string; to_column: string; moved_at: string }>).map((row) => ({ ...row, worker_id: relevantTasks.find((task) => task.id === row.task_id)?.assigned_to ?? '' })),
       velocityWindowDays: (settingsResult.data as any)?.velocity_window_days ?? 14,
       flowConfig: (settingsResult.data as any)?.flow_config ?? null,
@@ -491,9 +509,23 @@ function buildBundleBoardResponse(
         : null,
   }));
 
-  const tasks = enrichTaskRowsBatchFromBundle(
+  const baseTasks = enrichTaskRowsBatchFromBundle(
     (core.tasks ?? []) as unknown as BundleTaskRow[],
   );
+  const bundleEnrichmentByTask = new Map(
+    (core.enrichments ?? []).map((row) => [row.task_id, row]),
+  );
+  const tasks = baseTasks.map((task) => {
+    const enrichment = bundleEnrichmentByTask.get(task.id);
+    return {
+      ...task,
+      story_points: enrichment?.story_points ?? task.story_points ?? null,
+      ai_hint: typeof enrichment?.ai_hint === 'string' ? enrichment.ai_hint : null,
+      hint_sources: Array.isArray(enrichment?.hint_sources)
+        ? enrichment.hint_sources
+        : [],
+    };
+  });
   const relevantTasks = metricsWorkspaceId
     ? tasks.filter((task) => task.workspace_id === metricsWorkspaceId)
     : tasks;

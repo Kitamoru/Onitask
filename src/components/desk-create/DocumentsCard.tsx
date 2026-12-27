@@ -1,7 +1,8 @@
 "use client";
 
-import { useRef, useState } from "react";
-import { Upload, X, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
+import { useRef, useState, type ChangeEvent } from "react";
+import { Upload, Download, X, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
+import { getCurrentInitData } from '@/lib/telegramInitData';
 import { Card } from "@/components/ui/desk-ui/Card";
 import { ToggleSwitch } from "@/components/ui/desk-ui/ToggleSwitch";
 import { Button } from "@/components/ui/desk-ui/Button";
@@ -18,6 +19,14 @@ const MAX_DOCUMENTS = 10;
 // показывал ни иконку, ни подпись.
 export type DocumentStatus = "processing" | "ready" | "failed";
 
+export interface ServerDocumentFinding {
+  code: string;
+  severity: "error" | "warning" | "info";
+  message: string;
+  line_no?: number | null;
+  section?: string | null;
+}
+
 export interface ServerDocument {
   id: string;
   filename: string;
@@ -27,6 +36,29 @@ export interface ServerDocument {
   chunk_count: number;
   storage_path?: string;
   created_at: string;
+  /** Метаданные Markdown-базы знаний (миграция 193). */
+  title?: string | null;
+  description?: string | null;
+  doc_type?: string | null;
+  doc_status?: string | null;
+  trust?: string | null;
+  stale_after?: string | null;
+  tags?: string[];
+  lint_summary?: { errors?: number; warnings?: number; secrets?: number } | null;
+  error_code?: string | null;
+  findings?: ServerDocumentFinding[];
+  links?: Array<{
+    target_kind: string;
+    target_ref: string;
+    to_document_id?: string | null;
+    to_task_id?: string | null;
+    relation_type?: string;
+  }>;
+  backlinks?: Array<{
+    from_document_id: string;
+    from_filename?: string;
+    relation_type?: string;
+  }>;
 }
 
 interface DocumentsCardProps {
@@ -41,6 +73,9 @@ interface DocumentsCardProps {
   // Shared
   disabled?: boolean;
   readOnly?: boolean;
+  /** Для экспорта/импорта KB-пакета (zip). */
+  workspaceId?: string;
+  onDocumentsChanged?: () => void | Promise<void>;
   // Upload progress (for create flow)
   uploading?: boolean;
   uploadProgress?: number;
@@ -62,8 +97,13 @@ export function DocumentsCard({
   uploadProgress,
   uploadTotal,
   deletingId = null,
+  workspaceId,
+  onDocumentsChanged,
 }: DocumentsCardProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const archiveInputRef = useRef<HTMLInputElement>(null);
+  const [archiveBusy, setArchiveBusy] = useState<null | 'export' | 'import'>(null);
+  const [archiveError, setArchiveError] = useState<string | null>(null);
   const atLimit = files.length >= MAX_DOCUMENTS;
 
   const handlePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -88,6 +128,70 @@ export function DocumentsCard({
     inputRef.current?.click();
   };
 
+  const handleExportArchive = async () => {
+    if (!workspaceId) return;
+    setArchiveBusy('export');
+    setArchiveError(null);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/documents/export`, {
+        headers: { 'x-telegram-init-data': getCurrentInitData() },
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(
+          typeof data.message === 'string'
+            ? data.message
+            : 'Не удалось экспортировать документы'
+        );
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'onitask-knowledge-base.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : 'Ошибка экспорта');
+    } finally {
+      setArchiveBusy(null);
+    }
+  };
+
+  const handleImportArchive = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file || !workspaceId) return;
+    setArchiveBusy('import');
+    setArchiveError(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(`/api/workspaces/${workspaceId}/documents/import`, {
+        method: 'POST',
+        headers: { 'x-telegram-init-data': getCurrentInitData() },
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          typeof data.message === 'string'
+            ? data.message
+            : typeof data.error === 'string'
+              ? data.error
+              : 'Не удалось импортировать архив'
+        );
+      }
+      await onDocumentsChanged?.();
+    } catch (err) {
+      setArchiveError(err instanceof Error ? err.message : 'Ошибка импорта');
+    } finally {
+      setArchiveBusy(null);
+      if (archiveInputRef.current) archiveInputRef.current.value = '';
+    }
+  };
+
   // Render status icon for server documents
   const renderStatusIcon = (status: DocumentStatus) => {
     switch (status) {
@@ -103,14 +207,14 @@ export function DocumentsCard({
   };
 
   // Render status label for server documents
-  const renderStatusLabel = (status: DocumentStatus) => {
+  const renderStatusLabel = (status: DocumentStatus, errorCode?: string | null) => {
     switch (status) {
       case "processing":
         return "Обработка...";
       case "ready":
         return "Готово";
       case "failed":
-        return "Ошибка";
+        return errorCode === "secret_detected" ? "Найдены секреты" : "Ошибка";
       default:
         return "";
     }
@@ -192,7 +296,7 @@ export function DocumentsCard({
                   {!readOnly && (
                     <div className="flex items-center gap-2">
                       <span className="text-[12px] text-text-muted">
-                        {renderStatusLabel(doc.status)}
+                        {renderStatusLabel(doc.status, doc.error_code)}
                       </span>
                       {onDeleteServerDocument && (
                         <button
@@ -216,9 +320,85 @@ export function DocumentsCard({
                     </div>
                   )}
                 </NotchedPanel>
+                {doc.findings && doc.findings.length > 0 && (
+                  <ul className="mt-1.5 flex flex-col gap-1 rounded-md border border-white/10 bg-white/[0.02] px-3 py-2 text-[11px] leading-4">
+                    {doc.findings.slice(0, 5).map((finding, index) => (
+                      <li
+                        key={`${finding.code}-${finding.line_no ?? 'x'}-${index}`}
+                        className={
+                          finding.severity === 'error' ? 'text-red-400' : 'text-amber'
+                        }
+                      >
+                        {finding.line_no ? `строка ${finding.line_no}: ` : ''}
+                        {finding.message}
+                      </li>
+                    ))}
+                    {doc.findings.length > 5 && (
+                      <li className="text-text-faint">
+                        … и ещё {doc.findings.length - 5}
+                      </li>
+                    )}
+                  </ul>
+                )}
+                {((doc.links && doc.links.length > 0) ||
+                  (doc.backlinks && doc.backlinks.length > 0)) && (
+                  <div className="mt-1 flex flex-col gap-0.5 px-1 text-[11px] text-text-muted">
+                    {doc.links && doc.links.length > 0 && (
+                      <span className="truncate">
+                        Ссылки: {doc.links.slice(0, 5).map((link) => link.target_ref).join(', ')}
+                      </span>
+                    )}
+                    {doc.backlinks && doc.backlinks.length > 0 && (
+                      <span className="truncate">
+                        Ссылаются:{' '}
+                        {doc.backlinks
+                          .slice(0, 5)
+                          .map((link) => link.from_filename || '…')
+                          .join(', ')}
+                      </span>
+                    )}
+                  </div>
+                )}
               </li>
             ))}
           </ul>
+        )}
+
+        {/* Экспорт/импорт KB-пакета (zip) */}
+        {workspaceId && (
+          <div className="mb-3 flex flex-col gap-2">
+            <Button
+              variant="outline"
+              type="button"
+              onClick={() => void handleExportArchive()}
+              disabled={archiveBusy !== null || uploading}
+            >
+              {archiveBusy === 'export' ? 'Готовим архив…' : 'Скачать архив'}
+            </Button>
+            {!readOnly && !disabled && (
+              <>
+                <input
+                  ref={archiveInputRef}
+                  type="file"
+                  accept=".zip,application/zip"
+                  hidden
+                  aria-label="Архив базы знаний"
+                  onChange={(event) => void handleImportArchive(event)}
+                />
+                <Button
+                  variant="outline"
+                  type="button"
+                  onClick={() => archiveInputRef.current?.click()}
+                  disabled={archiveBusy !== null || uploading}
+                >
+                  {archiveBusy === 'import' ? 'Импортируем…' : 'Загрузить архив'}
+                </Button>
+              </>
+            )}
+            {archiveError && (
+              <div className="text-[12px] text-red-400">{archiveError}</div>
+            )}
+          </div>
         )}
 
         {/* Upload progress */}

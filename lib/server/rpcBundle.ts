@@ -255,7 +255,12 @@ export interface WorkspaceCoreBundle {
   }>;
   statuses: Array<{ id: string; status: string | null }>;
   tasks: Array<Record<string, unknown>>;
-  enrichments: Array<{ task_id: string; story_points: number | null }>;
+  enrichments: Array<{
+    task_id: string;
+    story_points: number | null;
+    ai_hint?: string | null;
+    hint_sources?: unknown;
+  }>;
   rework: Array<{
     task_id: string;
     from_column: string;

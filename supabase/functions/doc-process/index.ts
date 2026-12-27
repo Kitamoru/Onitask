@@ -23,6 +23,13 @@
 // @ts-nocheck
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import {
+  buildChunkMetaHeaders,
+  lintDocument,
+  normalizeDocRef,
+  splitMarkdownSections,
+  type DocumentLintResult,
+} from '../_shared/docKnowledge.ts';
 
 // ─────────────────────────────────────────────────────────────
 interface EnrichmentJob {
@@ -339,10 +346,14 @@ async function markJobFailed(
   supabase: ReturnType<typeof createClient>,
   jobId: string,
   documentId: string,
+  errorCode: string | null = null,
 ): Promise<void> {
   await deleteAllChunksForDocument(supabase, documentId);
   await Promise.allSettled([
-    supabase.from('workspace_documents').update({ status: 'failed' }).eq('id', documentId),
+    supabase
+      .from('workspace_documents')
+      .update({ status: 'failed', error_code: errorCode })
+      .eq('id', documentId),
     supabase
       .from('enrichment_queue')
       .update({ status: 'failed', processed_at: new Date().toISOString() })
@@ -417,13 +428,101 @@ async function markJobDone(
   await Promise.allSettled([
     supabase
       .from('workspace_documents')
-      .update({ status: 'ready', chunk_count: chunkCount })
+      .update({ status: 'ready', chunk_count: chunkCount, error_code: null })
       .eq('id', documentId),
     supabase
       .from('enrichment_queue')
       .update({ status: 'done', processed_at: new Date().toISOString() })
       .eq('id', jobId),
   ]);
+}
+
+/**
+ * Сохраняет метаданные Markdown-базы знаний, находки линта/секретов и связи.
+ * Все записи проверяются на error — молчаливый отказ записи недопустим.
+ */
+async function persistDocumentKnowledge(
+  supabase: ReturnType<typeof createClient>,
+  document: DocumentRecord,
+  lint: DocumentLintResult,
+  workspaceDocs: Array<{ id: string; filename: string }>,
+): Promise<{ ok: boolean; error?: unknown }> {
+  const docUpdate = await supabase
+    .from('workspace_documents')
+    .update({
+      title: lint.parsed.title,
+      description: lint.parsed.description,
+      doc_type: lint.parsed.docType,
+      doc_status: lint.parsed.docStatus,
+      trust: lint.parsed.trust,
+      stale_after: lint.parsed.staleAfter,
+      tags: lint.parsed.tags,
+      frontmatter: lint.parsed.frontmatter,
+      lint_summary: lint.summary,
+    })
+    .eq('id', document.id);
+
+  if (docUpdate.error) {
+    console.error('doc_process: document knowledge update failed', docUpdate.error);
+    return { ok: false, error: docUpdate.error };
+  }
+
+  const deleteFindings = await supabase
+    .from('workspace_document_findings')
+    .delete()
+    .eq('document_id', document.id);
+  if (deleteFindings.error) {
+    console.error('doc_process: findings delete failed', deleteFindings.error);
+  }
+
+  if (lint.findings.length > 0) {
+    const insertFindings = await supabase.from('workspace_document_findings').insert(
+      lint.findings.map((finding) => ({
+        document_id: document.id,
+        workspace_id: document.workspace_id,
+        code: finding.code,
+        severity: finding.severity,
+        message: finding.message,
+        line_no: finding.line_no,
+        section: finding.section,
+      })),
+    );
+    if (insertFindings.error) {
+      console.error('doc_process: findings insert failed', insertFindings.error);
+    }
+  }
+
+  const deleteLinks = await supabase
+    .from('workspace_doc_links')
+    .delete()
+    .eq('from_document_id', document.id);
+  if (deleteLinks.error) {
+    console.error('doc_process: links delete failed', deleteLinks.error);
+  }
+
+  if (lint.links.length > 0) {
+    const nameToId = new Map(
+      workspaceDocs.map((doc) => [normalizeDocRef(doc.filename), doc.id]),
+    );
+    const insertLinks = await supabase.from('workspace_doc_links').insert(
+      lint.links.slice(0, 200).map((link) => ({
+        workspace_id: document.workspace_id,
+        from_document_id: document.id,
+        to_document_id:
+          link.targetKind === 'doc'
+            ? nameToId.get(normalizeDocRef(link.targetRef)) ?? null
+            : null,
+        target_kind: link.targetKind,
+        target_ref: link.targetRef,
+        relation_type: link.relationType,
+      })),
+    );
+    if (insertLinks.error) {
+      console.error('doc_process: links insert failed', insertLinks.error);
+    }
+  }
+
+  return { ok: true };
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -575,16 +674,73 @@ serve(async (_req: Request) => {
         continue;
       }
 
-      const contentToProcess = textContent;
+      // ── Линт, секреты и метаданные Markdown (идеи OntoShip) ────────────
+      const [{ data: workspaceDocsRows }, { data: workspaceRow }] = await Promise.all([
+        supabase
+          .from('workspace_documents')
+          .select('id, filename')
+          .eq('workspace_id', document.workspace_id),
+        supabase
+          .from('workspaces')
+          .select('task_prefix')
+          .eq('id', document.workspace_id)
+          .maybeSingle(),
+      ]);
+      const workspaceDocs = ((workspaceDocsRows ?? []) as Array<{ id: string; filename: string }>);
+      const taskPrefix =
+        typeof (workspaceRow as { task_prefix?: unknown } | null)?.task_prefix === 'string'
+          ? (workspaceRow as { task_prefix: string }).task_prefix
+          : null;
+      const lint = lintDocument({
+        filename: document.filename,
+        raw: textContent,
+        knownDocNames: workspaceDocs.map((doc) => doc.filename),
+        taskPrefix,
+      });
+
+      const persistResult = await persistDocumentKnowledge(
+        supabase,
+        document,
+        lint,
+        workspaceDocs,
+      );
+      if (!persistResult.ok) {
+        allErrors.push(`doc_${document_id}: knowledge_persist_failed`);
+        await markJobFailed(supabase, job.id, document_id, 'knowledge_persist_failed');
+        totalProcessed++;
+        continue;
+      }
+
+      const guardMode = (Deno.env.get('DOC_SECRET_GUARD_MODE') ?? 'block').toLowerCase();
+      const hasHighSecret = lint.findings.some(
+        (finding) => finding.code === 'secret_detected',
+      );
+      if (guardMode !== 'warn' && hasHighSecret) {
+        console.error(`doc_process: doc=${document_id} blocked: secret detected`);
+        allErrors.push(`doc_${document_id}: secret_detected`);
+        await markJobFailed(supabase, job.id, document_id, 'secret_detected');
+        totalProcessed++;
+        continue;
+      }
+
+      if (!lint.parsed.body.trim()) {
+        allErrors.push(`doc_${document_id}: empty_document`);
+        await markJobFailed(supabase, job.id, document_id, 'empty_document');
+        totalProcessed++;
+        continue;
+      }
+
+      const contentToProcess = lint.parsed.body;
       await deleteAllChunksForDocument(supabase, document_id);
 
       let insertedCount = 0;
       let chunkIndex = 0;
       let processingFailed = false;
 
-      const iterator = iterateChunks(contentToProcess, CHUNK_SIZE, CHUNK_OVERLAP);
+      const sections = splitMarkdownSections(contentToProcess);
       let batchTexts: string[] = [];
       let batchIndices: number[] = [];
+      let batchMeta: Record<string, unknown>[] = [];
 
       const flushBatch = async () => {
         if (batchTexts.length === 0) return;
@@ -606,7 +762,7 @@ serve(async (_req: Request) => {
           workspace_id: document.workspace_id,
           chunk_index: batchIndices[i],
           content: chunkText,
-          meta_headers: extractMetaHeaders(chunkText),
+          meta_headers: batchMeta[i] ?? extractMetaHeaders(chunkText),
           embedding: embeddings[i],
         }));
 
@@ -623,28 +779,33 @@ serve(async (_req: Request) => {
 
         batchTexts = [];
         batchIndices = [];
+        batchMeta = [];
       };
 
       let truncated = false;
-      for (const chunk of iterator) {
-        if (Date.now() - startedAt > SOFT_TIMEOUT_MS) {
-          processingFailed = true;
-          break;
-        }
-        // Достигли потолка чанков, а итератор ещё выдаёт — значит документ
-        // покрыт частично. Молчаливый break давал «Готово» с неполным индексом.
-        if (chunkIndex >= MAX_CHUNKS_PER_DOC) {
-          truncated = true;
-          break;
-        }
+      sectionsLoop: for (const section of sections) {
+        const meta = buildChunkMetaHeaders(section);
+        for (const chunk of iterateChunks(section.content, CHUNK_SIZE, CHUNK_OVERLAP)) {
+          if (Date.now() - startedAt > SOFT_TIMEOUT_MS) {
+            processingFailed = true;
+            break sectionsLoop;
+          }
+          // Достигли потолка чанков, а итератор ещё выдаёт — значит документ
+          // покрыт частично. Молчаливый break давал «Готово» с неполным индексом.
+          if (chunkIndex >= MAX_CHUNKS_PER_DOC) {
+            truncated = true;
+            break sectionsLoop;
+          }
 
-        batchTexts.push(chunk);
-        batchIndices.push(chunkIndex);
-        chunkIndex++;
+          batchTexts.push(chunk);
+          batchIndices.push(chunkIndex);
+          batchMeta.push(meta);
+          chunkIndex++;
 
-        if (batchTexts.length === EMBEDDING_BATCH_SIZE) {
-          await flushBatch();
-          if (processingFailed) break;
+          if (batchTexts.length === EMBEDDING_BATCH_SIZE) {
+            await flushBatch();
+            if (processingFailed) break sectionsLoop;
+          }
         }
       }
 

@@ -50,6 +50,8 @@ import { handoffTask } from '../../../../lib/domain/agent/handoffTask';
 import { sendMessageToChat } from '../../../../lib/domain/agent/sendMessageToChat';
 import { getTaskContext } from '../../../../lib/domain/agent/getTaskContext';
 import { getTaskComments } from '../../../../lib/domain/agent/getTaskComments';
+import { searchDocs } from '../../../../lib/domain/agent/searchDocs';
+import { getDoc } from '../../../../lib/domain/agent/getDoc';
 import { addRelation } from '../../../../lib/domain/agent/addRelation';
 import { removeRelation } from '../../../../lib/domain/agent/removeRelation';
 import { addComment } from '../../../../lib/domain/agent/addComment';
@@ -349,6 +351,37 @@ const TOOL_DEFINITIONS = [
         body: { type: 'string', maxLength: 2000 },
       },
       required: ['task_id', 'body'],
+    },
+  },
+  {
+    name: 'search_docs',
+    description:
+      'Search workspace documents (markdown/text knowledge base) by exact terms, identifiers, headings and fuzzy matches. ' +
+      'Read-only, no quota; local lexical search without external embeddings. ' +
+      'Returns snippets with document_id and section; use get_doc to read the matched document.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', maxLength: 300 },
+        document_id: { type: 'string', description: 'Optional document UUID to search only inside it.' },
+        limit: { type: 'number', minimum: 1, maximum: 20 },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'get_doc',
+    description:
+      'Read a workspace document by UUID: metadata plus ordered chunks/sections with pagination. ' +
+      'Use next_cursor from the previous response while truncated is true. Read-only, no quota.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document_id: { type: 'string' },
+        cursor: { type: 'string', description: 'next_cursor from the previous call' },
+        limit: { type: 'number', minimum: 1, maximum: 10 },
+      },
+      required: ['document_id'],
     },
   },
   {
@@ -841,6 +874,20 @@ async function dispatchTool(
       return opsAckCore(opsCtx(ctx), args.execution_id as string, args);
     case 'ops_nack':
       return opsNackCore(opsCtx(ctx), args.execution_id as string, args);
+    case 'search_docs':
+      return searchDocs({
+        ...base,
+        query: args.query as string,
+        limit: args.limit as number | undefined,
+        document_id: args.document_id as string | undefined,
+      });
+    case 'get_doc':
+      return getDoc({
+        ...base,
+        document_id: args.document_id as string,
+        cursor: args.cursor as string | undefined,
+        limit: args.limit as number | undefined,
+      });
     case 'delete_task':
       return deleteTask({
         ...base,

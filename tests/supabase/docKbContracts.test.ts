@@ -242,7 +242,7 @@ describe('Точка вставки документов — единствен�
   // Если появится второй обработчик загрузки (например, из бота), он обязан
   // знать про отсечение дублей. Проверяем по всему дереву, а не по одному
   // маршруту, который сегодня единственный.
-  it('workspace_documents вставляется ровно в одном месте', () => {
+  it('workspace_documents вставляется только в известных точках загрузки (с проверкой дублей)', () => {
     const inserts: string[] = [];
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -258,7 +258,14 @@ describe('Точка вставки документов — единствен�
     };
     for (const dir of ['src', 'lib', 'supabase/functions']) walk(join(ROOT, dir));
 
-    expect(inserts).toEqual(['/src/app/api/workspaces/[id]/documents/route.ts']);
+    // Две точки: обычная загрузка и импорт KB-архива. Обе отсекают дубли по
+    // SHA-256 до вставки и обрабатывают 23505 уникального индекса.
+    expect(inserts.sort()).toEqual(
+      [
+        '/src/app/api/workspaces/[id]/documents/import/route.ts',
+        '/src/app/api/workspaces/[id]/documents/route.ts',
+      ].sort(),
+    );
   });
 });
 

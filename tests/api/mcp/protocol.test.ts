@@ -16,6 +16,8 @@ const mockOpsHeartbeatCore = vi.hoisted(() => vi.fn());
 const mockOpsTerminalCore = vi.hoisted(() => vi.fn());
 const mockOpsAckCore = vi.hoisted(() => vi.fn());
 const mockOpsNackCore = vi.hoisted(() => vi.fn());
+const mockSearchDocs = vi.hoisted(() => vi.fn());
+const mockGetDoc = vi.hoisted(() => vi.fn());
 
 vi.mock('@core/shared/mcpAuth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@core/shared/mcpAuth')>();
@@ -34,6 +36,8 @@ vi.mock('@core/domain/agent/getTaskContext', () => ({ getTaskContext: mockGetTas
 vi.mock('@core/domain/agent/getTaskComments', () => ({ getTaskComments: mockGetTaskComments }));
 vi.mock('@core/domain/agent/addRelation', () => ({ addRelation: mockAddRelation }));
 vi.mock('@core/domain/agent/removeRelation', () => ({ removeRelation: mockRemoveRelation }));
+vi.mock('@core/domain/agent/searchDocs', () => ({ searchDocs: mockSearchDocs }));
+vi.mock('@core/domain/agent/getDoc', () => ({ getDoc: mockGetDoc }));
 vi.mock('@core/shared/opsTools', () => ({
   opsLeaseCore: mockOpsLeaseCore,
   opsHeartbeatCore: mockOpsHeartbeatCore,
@@ -218,6 +222,8 @@ describe('MCP: аннотации инструментов', () => {
       'get_task_comments',
       'get_subtasks',
       'get_agent_status',
+      'search_docs',
+      'get_doc',
     ];
     for (const name of readOnly) {
       const tool = tools.find((item) => item.name === name);
@@ -504,6 +510,54 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
         receipt: 'rcpt_1',
         nacked: true,
         requeued: true,
+      },
+    },
+    {
+      tool: 'search_docs',
+      args: { query: 'регламент' },
+      mock: mockSearchDocs,
+      result: {
+        success: true,
+        total: 1,
+        items: [
+          {
+            chunk_id: 'c-1',
+            document_id: 'd-1',
+            filename: 'guide.md',
+            title: 'Гайд',
+            section: 'Релиз',
+            snippet: 'Как выпускать релизы',
+            score: 0.4,
+            source: 'fts',
+          },
+        ],
+      },
+    },
+    {
+      tool: 'get_doc',
+      args: { document_id: 'd-1' },
+      mock: mockGetDoc,
+      result: {
+        success: true,
+        document: {
+          id: 'd-1',
+          filename: 'guide.md',
+          title: 'Гайд',
+          description: null,
+          doc_type: 'runbook',
+          tags: [],
+        },
+        chunks: [
+          {
+            chunk_id: 'c-1',
+            chunk_index: 0,
+            section: 'Релиз',
+            content: 'Как выпускать релизы',
+          },
+        ],
+        total_chunks: 1,
+        truncated: false,
+        next_cursor: null,
       },
     },
   ];

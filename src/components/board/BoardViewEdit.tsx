@@ -161,6 +161,20 @@ export function BoardViewEdit({
     onModeChange?.("edit");
   };
 
+  const refreshServerDocs = async () => {
+    const docsRes = await fetch(`/api/workspaces/${workspaceId}/documents`, {
+      method: 'GET',
+      headers: {
+        'x-telegram-init-data': getCurrentInitData(),
+      },
+    });
+    if (!docsRes.ok) return;
+    const docsJson = await docsRes.json().catch(() => null);
+    if (docsJson?.success) {
+      setDocs(docsJson.data?.documents ?? []);
+    }
+  };
+
   /**
    * Upload local files to the workspace documents endpoint.
    */
@@ -185,23 +199,18 @@ export function BoardViewEdit({
       if (!res.ok) {
         const errData = await res.json().catch(() => ({ error: res.statusText }));
         console.error('Document upload failed:', errData);
+        const message =
+          typeof errData.message === 'string' && errData.message
+            ? errData.message
+            : errData.error === 'secret_detected'
+              ? 'В документе найдены секреты — файл не загружен'
+              : 'Не удалось загрузить документы';
+        setError(message);
         return false;
       }
 
       // Refresh document list
-      const docsRes = await fetch(`/api/workspaces/${workspaceId}/documents`, {
-        method: 'GET',
-        headers: {
-          'x-telegram-init-data': getCurrentInitData(),
-        },
-      });
-
-      if (docsRes.ok) {
-        const docsJson = await docsRes.json();
-        if (docsJson.success) {
-          setDocs(docsJson.data?.documents ?? []);
-        }
-      }
+      await refreshServerDocs();
 
       // Clear local files after successful upload
       setLocalFiles([]);
@@ -510,6 +519,8 @@ export function BoardViewEdit({
               deletingId={deletingId}
               disabled={isView}
               readOnly={isView}
+              workspaceId={workspaceId}
+              onDocumentsChanged={refreshServerDocs}
             />
             <ExternalLinksCard
               enabled={linksEnabled}

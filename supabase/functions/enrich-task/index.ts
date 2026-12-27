@@ -305,9 +305,20 @@ function isOverscoped(task: TaskRow): boolean {
   return actionVerbs >= 3;
 }
 
+interface RagDocSource {
+  document_id: string;
+  chunk_id: string;
+  filename: string;
+  title: string;
+  section: string;
+  score: number;
+}
+
 /**
  * Build RAG context for standard mode (onitask_ai_.md §2.2).
  * Graceful fallback: if RPC fails or no data → empty context (degraded mode).
+ * Doc RAG идёт через search_doc_chunks (семантика + FTS/trigram, RRF); если
+ * эмбеддинг запроса недоступен — остаётся лексический поиск.
  */
 async function buildRagContext(
   supabase: ReturnType<typeof createClient>,
@@ -316,8 +327,14 @@ async function buildRagContext(
   sharingLevel: string = 'standard',
   taskPrefix: string = '???',
   docKbEnabled: boolean = false,
-): Promise<{ structural: string; doc: string; memory: string; related: string }> {
-  const ctx = { structural: '', doc: '', memory: '', related: '' };
+): Promise<{ structural: string; doc: string; memory: string; related: string; docSources: RagDocSource[] }> {
+  const ctx: { structural: string; doc: string; memory: string; related: string; docSources: RagDocSource[] } = {
+    structural: '',
+    doc: '',
+    memory: '',
+    related: '',
+    docSources: [],
+  };
 
   try {
     // 1. Structural graph (task_relations) — v0.11.0: резолюция full_id + title
@@ -365,32 +382,42 @@ async function buildRagContext(
     const queryText = `${task.title} ${task.description ?? ''}`.trim();
     // Сторона запроса: e5-large требует `query: `. Вектор задачи в tasks.embedding
     // сохранён с `passage: ` — смешивать нельзя.
-    const embedding = await generateEmbedding(queryText, apiKey, QUERY_PREFIX);
+    // Ошибка эмбеддинга не роняет весь RAG: Doc RAG переходит на лексический
+    // поиск (p_query_embedding = null), семантические блоки остаются пустыми.
+    let embedding: number[] | null = null;
+    try {
+      embedding = await generateEmbedding(queryText, apiKey, QUERY_PREFIX);
+    } catch (err) {
+      console.error('enrich-task: query embedding failed (lexical fallback)', err);
+    }
 
-      // Doc RAG (INV-15, onitask_ai_.md §2.2 шаг 2.5).
-    // Гейт по doc_kb_config.enabled: раньше его здесь не было вообще, и при
-    // выключенном KB контент документов всё равно уходил провайдеру.
-    // 'minimal' — документы наружу не уходят; 'full' — DPA обязателен, порог
-    // снят; 'standard' — консервативный порог и малый top-K.
+    // Doc RAG (INV-15, onitask_ai_.md §2.2 шаг 2.5).
+    // Гейт по doc_kb_config.enabled и data_sharing_level: при minimal контент
+    // документов наружу не уходит; hybrid-поиск объединяет семантику (если
+    // embedding есть) и FTS/trigram через RRF.
     const docKbActive = docKbEnabled && sharingLevel !== 'minimal';
     const isFullLevel = sharingLevel === 'full';
 
     const [tasksRes, docRes] = await Promise.all([
-      supabase.rpc('match_tasks', {
-        query_embedding: embedding,
-        match_count: matchCount,
-        min_similarity: RAG_MIN_SIMILARITY,
-        exclude_task_id: task.id,
-        p_workspace_id: task.workspace_id,
-      }),
-      docKbActive
-        ? supabase.rpc('match_doc_chunks', {
+      embedding
+        ? supabase.rpc('match_tasks', {
             query_embedding: embedding,
-            match_count: isFullLevel
+            match_count: matchCount,
+            min_similarity: RAG_MIN_SIMILARITY,
+            exclude_task_id: task.id,
+            p_workspace_id: task.workspace_id,
+          })
+        : Promise.resolve({ data: [], error: null }),
+      docKbActive
+        ? supabase.rpc('search_doc_chunks', {
+            p_workspace_id: task.workspace_id,
+            p_query: queryText,
+            p_match_count: isFullLevel
               ? DOC_RAG_MATCH_COUNT_FULL
               : DOC_RAG_MATCH_COUNT_STANDARD,
-            min_similarity: isFullLevel ? 0 : DOC_RAG_MIN_SIMILARITY_STANDARD,
-            p_workspace_id: task.workspace_id,
+            p_query_embedding: embedding,
+            p_min_similarity: isFullLevel ? 0 : DOC_RAG_MIN_SIMILARITY_STANDARD,
+            p_document_id: null,
           })
         : Promise.resolve({ data: [], error: null }),
     ]);
@@ -426,17 +453,33 @@ async function buildRagContext(
     }
 
     if (docRes.data && docRes.data.length > 0) {
-      ctx.doc = docRes.data.map((c: any) =>
-        wrapData('doc',
-          `<project_context file="${c.filename ?? ''}" section="${c.meta_headers?.h2 ?? c.meta_headers?.h1 ?? ''}">\n${c.content ?? ''}\n</project_context>`
-        )
-      ).join('\n\n');
+      const docRows = docRes.data as any[];
+      ctx.doc = docRows.map((c: any) => {
+        const section = c.section ?? c.meta_headers?.h2 ?? c.meta_headers?.h1 ?? '';
+        return wrapData('doc',
+          `<project_context file="${c.filename ?? ''}" section="${section}">\n${c.content ?? ''}\n</project_context>`
+        );
+      }).join('\n\n');
+
+      // Детерминированные источники AI-подсказки (не из ответа LLM):
+      // сохраняем в task_enrichments.hint_sources для UI/агента.
+      ctx.docSources = docRows
+        .slice(0, 3)
+        .map((c: any) => ({
+          document_id: String(c.document_id ?? ''),
+          chunk_id: String(c.chunk_id ?? ''),
+          filename: String(c.filename ?? ''),
+          title: String(c.doc_title ?? c.filename ?? ''),
+          section: String(c.section ?? c.meta_headers?.h2 ?? c.meta_headers?.h1 ?? ''),
+          score: typeof c.score === 'number' ? c.score : 0,
+        }))
+        .filter((source: RagDocSource) => source.document_id && source.chunk_id);
     }
 
     // ─── F03-07: LTM RAG threshold ≥500 done tasks ───────────────────────
     // 'minimal': LTM пропускается
     // 'standard'/'full': порог ≥500 done задач
-    if (sharingLevel !== 'minimal') {
+    if (sharingLevel !== 'minimal' && embedding) {
       const { count } = await supabase
         .from('tasks')
         .select('id', { count: 'exact', head: true })
@@ -614,7 +657,13 @@ serve(async (req: Request) => {
     // model_used при cache-hit = 'cached' (обязательно, не опционально)
 
     // ── 6. Build RAG context (standard only) ────────────────
-    let rag = { structural: '', doc: '', memory: '', related: '' };
+    let rag: {
+      structural: string;
+      doc: string;
+      memory: string;
+      related: string;
+      docSources: RagDocSource[];
+    } = { structural: '', doc: '', memory: '', related: '', docSources: [] };
     if (mode === 'standard') {
       // Гейт Doc RAG: при выключенном KB документы провайдеру не уходят (INV-15).
       const docKbEnabled = (settings as WorkspaceSettings | null)?.doc_kb_config?.enabled === true;
@@ -815,6 +864,7 @@ ${rag.related || '[]'}
       story_points: mode === 'light' ? null : result.story_points,
       sp_estimation_type: mode === 'light' ? null : (settings?.story_points_config?.estimation_type ?? null),
       ai_hint: mode === 'light' ? null : result.ai_hint,
+      hint_sources: mode === 'light' ? [] : rag.docSources,
       anomaly: result.anomaly,
       suggested_tags: result.suggested_tags,
       enrichment_status: 'done',

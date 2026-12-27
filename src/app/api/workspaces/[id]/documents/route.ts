@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { validateTelegramInitData } from '@/lib/telegram/validate';
 import { createServerClient } from '../../../../../../lib/supabase';
+import {
+  lintDocument,
+  normalizeDocRef,
+  type DocumentLintResult,
+} from '../../../../../../lib/shared/docKnowledge';
 
 // Re-export types from DocumentsCard for consistency
 export type { ServerDocument, DocumentStatus } from '@/components/desk-create/DocumentsCard';
@@ -16,6 +21,16 @@ const ALLOWED_EXTENSIONS = ['.md', '.txt'];
 function getFileExtension(filename: string): string {
   const lastDot = filename.lastIndexOf('.');
   return lastDot >= 0 ? filename.slice(lastDot).toLowerCase() : '';
+}
+
+/**
+ * Режим защиты от секретов при загрузке документов.
+ * block (по умолчанию) — high-confidence секреты не дают загрузить файл;
+ * warn — файл загружается, но находки сохраняются для UI (для плавной раскатки).
+ */
+function secretGuardMode(): 'block' | 'warn' {
+  const raw = (process.env.DOC_SECRET_GUARD_MODE || 'block').toLowerCase();
+  return raw === 'warn' ? 'warn' : 'block';
 }
 
 /**
@@ -173,15 +188,16 @@ export async function POST(
     // уникальный индекс в БД, потому что проверка в приложении не защищает от
     // гонки: два параллельных запроса оба увидят, что такого документа нет, и
     // оба вставят. Поэтому ниже дополнительно обрабатывается 23505.
-    const filesWithChecksums: { file: File; checksum: string }[] = [];
+    const filesWithChecksums: { file: File; checksum: string; buffer: ArrayBuffer }[] = [];
     for (const file of files) {
-      filesWithChecksums.push({ file, checksum: await computeChecksum(await file.arrayBuffer()) });
+      const buffer = await file.arrayBuffer();
+      filesWithChecksums.push({ file, checksum: await computeChecksum(buffer), buffer });
     }
 
     const existingChecksums = new Map<string, string>(); // checksum → filename
     const { data: existingForDedup } = await supabase
       .from('workspace_documents')
-      .select('filename, checksum')
+      .select('id, filename, checksum')
       .eq('workspace_id', workspaceId)
       .not('checksum', 'is', null);
 
@@ -212,12 +228,79 @@ export async function POST(
       seenInRequest.set(checksum, file.name);
     }
 
+    // ── Разбор Markdown, линт и секреты — ДО записи в Storage/эмбеддинги ────
+    const { data: workspaceRow } = await supabase
+      .from('workspaces')
+      .select('task_prefix')
+      .eq('id', workspaceId)
+      .maybeSingle();
+    const taskPrefix =
+      typeof (workspaceRow as { task_prefix?: unknown } | null)?.task_prefix === 'string'
+        ? (workspaceRow as { task_prefix: string }).task_prefix
+        : null;
+
+    const knownDocNames = [
+      ...(((existingForDedup as Array<{ filename?: string }> | null) ?? [])
+        .map((row) => row.filename)
+        .filter((name): name is string => typeof name === 'string' && name.length > 0)),
+      ...files.map((file) => file.name),
+    ];
+
+    type PreparedFile = {
+      file: File;
+      checksum: string;
+      buffer: ArrayBuffer;
+      lint: DocumentLintResult;
+    };
+    const preparedFiles: PreparedFile[] = filesWithChecksums.map(({ file, checksum, buffer }) => {
+      const raw = new TextDecoder('utf-8').decode(buffer);
+      return {
+        file,
+        checksum,
+        buffer,
+        lint: lintDocument({ filename: file.name, raw, knownDocNames, taskPrefix }),
+      };
+    });
+
+    if (secretGuardMode() === 'block') {
+      const blocked = preparedFiles
+        .map(({ file, lint }) => ({
+          filename: file.name,
+          findings: lint.findings
+            .filter((finding) => finding.code === 'secret_detected')
+            .map((finding) => ({
+              code: finding.code,
+              severity: finding.severity,
+              line_no: finding.line_no,
+              message: finding.message,
+            })),
+        }))
+        .filter((item) => item.findings.length > 0);
+      if (blocked.length > 0) {
+        const first = blocked[0];
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'secret_detected',
+            message:
+              `Файл «${first.filename}» не загружен: найдены секреты. Исправьте документ и загрузите снова.`,
+            files: blocked,
+          },
+          { status: 422 }
+        );
+      }
+    }
+
     // Upload files
     const uploadedDocuments = [];
     const queueJobs = [];
+    const docIdByName = new Map<string, string>();
+    for (const row of ((existingForDedup as Array<{ id?: string; filename?: string }> | null) ?? [])) {
+      if (row.id && row.filename) docIdByName.set(normalizeDocRef(row.filename), row.id);
+    }
 
-    for (const { file, checksum } of filesWithChecksums) {
-      const fileBuffer = await file.arrayBuffer();
+    for (const { file, checksum, buffer, lint } of preparedFiles) {
+      const fileBuffer = buffer;
       const ext = getFileExtension(file.name);
       const filename = `${crypto.randomUUID()}${ext}`;
       const storagePath = `${workspaceId}/${filename}`;
@@ -248,6 +331,17 @@ export async function POST(
         status: 'processing' as const,
         uploaded_by: workerData.id,
         storage_path: storagePath,
+        // Метаданные Markdown-базы знаний (миграция 193)
+        title: lint.parsed.title,
+        description: lint.parsed.description,
+        doc_type: lint.parsed.docType,
+        doc_status: lint.parsed.docStatus,
+        trust: lint.parsed.trust,
+        stale_after: lint.parsed.staleAfter,
+        tags: lint.parsed.tags,
+        frontmatter: lint.parsed.frontmatter,
+        lint_summary: lint.summary,
+        error_code: null,
       };
       const { data: docData, error: docError } = await supabase
         .from('workspace_documents')
@@ -279,6 +373,47 @@ export async function POST(
       }
 
       uploadedDocuments.push(docData);
+      if (docData?.id) docIdByName.set(normalizeDocRef(file.name), docData.id);
+
+      // Находки линта/секретов и связи документа (миграция 193)
+      if (lint.findings.length > 0 && docData?.id) {
+        const { error: findingsError } = await (supabase as any)
+          .from('workspace_document_findings')
+          .insert(
+            lint.findings.map((finding) => ({
+              document_id: docData.id,
+              workspace_id: workspaceId,
+              code: finding.code,
+              severity: finding.severity,
+              message: finding.message,
+              line_no: finding.line_no,
+              section: finding.section,
+            }))
+          );
+        if (findingsError) {
+          console.error('documents: findings insert error', findingsError);
+        }
+      }
+
+      if (lint.links.length > 0 && docData?.id) {
+        const linkRows = lint.links.slice(0, 200).map((link) => ({
+          workspace_id: workspaceId,
+          from_document_id: docData.id,
+          to_document_id:
+            link.targetKind === 'doc'
+              ? docIdByName.get(normalizeDocRef(link.targetRef)) ?? null
+              : null,
+          target_kind: link.targetKind,
+          target_ref: link.targetRef,
+          relation_type: link.relationType,
+        }));
+        const { error: linksError } = await (supabase as any)
+          .from('workspace_doc_links')
+          .insert(linkRows);
+        if (linksError) {
+          console.error('documents: links insert error', linksError);
+        }
+      }
 
       // Add to enrichment_queue for doc_process
       const { data: queueData, error: queueError } = await supabase
@@ -389,9 +524,73 @@ export async function GET(
       return NextResponse.json({ success: false, error: 'database_error' }, { status: 500 });
     }
 
+    const documentList = (docs || []) as Array<{ id: string } & Record<string, unknown>>;
+    const findingsByDoc = new Map<string, unknown[]>();
+    const linksByFrom = new Map<string, unknown[]>();
+    const backlinksByTo = new Map<string, unknown[]>();
+    const fileNameById = new Map(
+      documentList.map((doc) => [doc.id, String(doc.filename ?? '')])
+    );
+    const { data: linkRows, error: linksError } = await (supabase as any)
+      .from('workspace_doc_links')
+      .select('from_document_id, to_document_id, to_task_id, target_kind, target_ref, relation_type')
+      .eq('workspace_id', workspaceId);
+    if (linksError) {
+      console.error('documents: links list error', linksError);
+    } else {
+      for (const link of ((linkRows as Array<Record<string, unknown>> | null) ?? [])) {
+        const fromId = String(link.from_document_id ?? '');
+        const toId = link.to_document_id ? String(link.to_document_id) : null;
+        const outList = linksByFrom.get(fromId) ?? [];
+        outList.push({
+          target_kind: link.target_kind,
+          target_ref: link.target_ref,
+          to_document_id: toId,
+          to_task_id: link.to_task_id ?? null,
+          relation_type: link.relation_type,
+        });
+        linksByFrom.set(fromId, outList);
+        if (toId) {
+          const inList = backlinksByTo.get(toId) ?? [];
+          inList.push({
+            from_document_id: fromId,
+            from_filename: fileNameById.get(fromId) ?? '',
+            relation_type: link.relation_type,
+          });
+          backlinksByTo.set(toId, inList);
+        }
+      }
+    }
+    if (documentList.length > 0) {
+      const { data: findings, error: findingsError } = await (supabase as any)
+        .from('workspace_document_findings')
+        .select('document_id, code, severity, message, line_no, section')
+        .in(
+          'document_id',
+          documentList.map((doc) => doc.id)
+        )
+        .order('created_at', { ascending: true });
+      if (findingsError) {
+        console.error('documents: findings list error', findingsError);
+      } else {
+        for (const finding of ((findings as Array<{ document_id: string }> | null) ?? [])) {
+          const list = findingsByDoc.get(finding.document_id) ?? [];
+          list.push(finding);
+          findingsByDoc.set(finding.document_id, list);
+        }
+      }
+    }
+
     return NextResponse.json({
       success: true,
-      data: { documents: docs || [] },
+      data: {
+        documents: documentList.map((doc) => ({
+          ...doc,
+          findings: findingsByDoc.get(doc.id) ?? [],
+          links: linksByFrom.get(doc.id) ?? [],
+          backlinks: backlinksByTo.get(doc.id) ?? [],
+        })),
+      },
     });
   } catch (err) {
     console.error('documents: unexpected error', err);

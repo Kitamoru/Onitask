@@ -102,6 +102,7 @@ function toTaskEntity(
     full_id: fullId,
     workspace_prefix: prefix,
     ai_hint: (raw as any).ai_hint ?? null,
+    hint_sources: Array.isArray((raw as any).hint_sources) ? (raw as any).hint_sources : [],
     story_points: (raw as any).story_points === undefined ? null : (raw as any).story_points,
   } as TaskEntity;
 }

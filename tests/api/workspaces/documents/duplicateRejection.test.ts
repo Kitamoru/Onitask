@@ -15,7 +15,7 @@
  * оба вставят. Поэтому в БД есть unique index, а маршрут дополнительно
  * разбирает 23505, иначе гонка выглядела бы как молчаливая потеря файла.
  */
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import type { NextRequest } from 'next/server';
 
 const VALIDATION = { valid: true, user: { id: 42 } };
@@ -77,7 +77,7 @@ function makeDb(opts: DbOptions = {}) {
   const result = () => ({ data: { id: 'doc-new', filename: 'new.md' }, error: opts.insertError ?? null });
   // Маршрут вставляет так: .insert(payload).select().single() — цепочку
   // возвращать обязательно, иначе `insert(...).select is not a function`.
-  const docInsert = vi.fn(() => ({
+  const docInsert = vi.fn((_payload: Record<string, unknown>) => ({
     select: vi.fn(() => ({ single: vi.fn(async () => result()) })),
   }));
   // Маршрут пишет джоб так: .insert({...}).select().single() — цепочку
@@ -87,6 +87,8 @@ function makeDb(opts: DbOptions = {}) {
       single: vi.fn(async () => ({ data: { id: 'job-1' }, error: null })),
     })),
   }));
+  const findingsInsert = vi.fn(async (_rows: Array<Record<string, unknown>>) => ({ error: null }));
+  const linksInsert = vi.fn(async (_rows: Array<Record<string, unknown>>) => ({ error: null }));
 
   const chain = (result: unknown) => {
     const c: Record<string, unknown> = {};
@@ -114,6 +116,9 @@ function makeDb(opts: DbOptions = {}) {
         return chain({ data: { doc_kb_config: { max_files: 20, max_total_bytes: 5_000_000 } }, error: null });
       }
       if (table === 'workspace_documents') return docFrom;
+      if (table === 'workspaces') return chain({ data: { task_prefix: 'TST' }, error: null });
+      if (table === 'workspace_document_findings') return { insert: findingsInsert };
+      if (table === 'workspace_doc_links') return { insert: linksInsert };
 
       if (table === 'enrichment_queue') return { insert: queueInsert };
       return {};
@@ -121,7 +126,16 @@ function makeDb(opts: DbOptions = {}) {
     storage: { from: vi.fn(() => ({ upload: storageUpload, remove: storageRemove })) },
   };
 
-  return { db, storageUpload, storageRemove, docInsert, queueInsert, docSelect };
+  return {
+    db,
+    storageUpload,
+    storageRemove,
+    docInsert,
+    queueInsert,
+    docSelect,
+    findingsInsert,
+    linksInsert,
+  };
 }
 
 function installDb(opts: DbOptions = {}) {
@@ -134,6 +148,10 @@ const params = { params: Promise.resolve({ id: WS }) };
 
 beforeEach(() => {
   vi.clearAllMocks();
+});
+
+afterEach(() => {
+  delete process.env.DOC_SECRET_GUARD_MODE;
 });
 
 describe('дубль по содержимому: отказ до записи в Storage', () => {
@@ -221,3 +239,83 @@ describe('дубль: второй уровень, гонка', () => {
     expect(rejected.reason).toBe('duplicate_document');
   });
 });
+
+
+describe('база знаний документа при загрузке', () => {
+  it('high-confidence секрет блокирует загрузку до Storage и эмбеддингов', async () => {
+    const secret = 'AKIA7F3K9Q2M8Z1P4R6T';
+    const body = ['# Инструкция', 'Ключ доступа: ' + secret].join('\n');
+    const made = installDb({ existing: [] });
+
+    const res = await POST(request([makeFile('secret.md', body)]), params);
+    const json = await res.json();
+
+    expect(res.status).toBe(422);
+    expect(json.error).toBe('secret_detected');
+    expect(json.files[0].filename).toBe('secret.md');
+    expect(json.files[0].findings[0].line_no).toBe(2);
+    expect(JSON.stringify(json)).not.toContain(secret);
+    expect(made.storageUpload).not.toHaveBeenCalled();
+    expect(made.docInsert).not.toHaveBeenCalled();
+  });
+
+  it('в режиме warn секрет не блокирует загрузку, но находка сохраняется', async () => {
+    process.env.DOC_SECRET_GUARD_MODE = 'warn';
+    const secret = 'AKIA7F3K9Q2M8Z1P4R6T';
+    const made = installDb({ existing: [] });
+
+    const res = await POST(
+      request([makeFile('secret.md', 'Ключ: ' + secret)]),
+      params,
+    );
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.success).toBe(true);
+    expect(made.storageUpload).toHaveBeenCalled();
+    expect(made.findingsInsert).toHaveBeenCalled();
+    const rows = made.findingsInsert.mock.calls[0][0] as Array<{ code: string; message: string }>;
+    expect(rows.some((row) => row.code === 'secret_detected')).toBe(true);
+    expect(JSON.stringify(rows)).not.toContain(secret);
+  });
+
+  it('сохраняет метаданные frontmatter, находки битых ссылок и связи', async () => {
+    const body = [
+      '---',
+      'title: Гайд по релизу',
+      'type: runbook',
+      'tags: [release, ops]',
+      '---',
+      '# Гайд по релизу',
+      'См. [Регламент](missing.md) и задачу TST-42.',
+    ].join('\n');
+    const made = installDb({ existing: [] });
+
+    const res = await POST(request([makeFile('guide.md', body)]), params);
+    const json = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(json.success).toBe(true);
+
+    const payload = made.docInsert.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload.title).toBe('Гайд по релизу');
+    expect(payload.doc_type).toBe('runbook');
+    expect(payload.tags).toEqual(['release', 'ops']);
+    expect(payload.lint_summary).toEqual({ errors: 0, warnings: 1, secrets: 0 });
+
+    expect(made.findingsInsert).toHaveBeenCalled();
+    const findingRows = made.findingsInsert.mock.calls[0][0] as Array<{ code: string; message: string }>;
+    expect(findingRows[0].code).toBe('broken_link');
+    expect(findingRows[0].message).toContain('missing.md');
+
+    expect(made.linksInsert).toHaveBeenCalled();
+    const linkRows = made.linksInsert.mock.calls[0][0] as Array<Record<string, unknown>>;
+    expect(linkRows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ target_kind: 'doc', target_ref: 'missing.md' }),
+        expect.objectContaining({ target_kind: 'task', target_ref: 'TST-42' }),
+      ]),
+    );
+  });
+});
+
