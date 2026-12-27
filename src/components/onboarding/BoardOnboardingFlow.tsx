@@ -69,7 +69,7 @@ interface PrefixStatus {
 export function BoardOnboardingFlow() {
   const router = useRouter();
   const { isLoading: authLoading, error: authError, refresh, initData } = useTelegramAuth();
-  const { state, setActiveWorkspace } = useData();
+  const { setActiveWorkspace } = useData();
 
   const [step, setStep] = useState<'form' | 'review'>('form');
   const [name, setName] = useState('');
@@ -89,7 +89,6 @@ export function BoardOnboardingFlow() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const hasBoards = state.workspaces.items.length > 0;
   const initDataValue = initData || getCurrentInitData() || '';
 
   const handleTranscribed = useCallback((text: string) => {
@@ -436,9 +435,9 @@ export function BoardOnboardingFlow() {
       className="min-h-[var(--tg-viewport-stable-height)] bg-bg"
       style={{
         paddingTop: 'max(64px, var(--tg-content-safe-top, 0px))',
-        ...(hasBoards
-          ? { paddingBottom: 'calc(var(--size-bottom-menu-height) + 16px)' }
-          : { paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))' }),
+        // На экране создания доски нижнее меню скрыто, поэтому не резервируем
+        // под него место.
+        paddingBottom: 'calc(1rem + env(safe-area-inset-bottom, 0px))',
       }}
     >
       <div className="mx-auto flex w-full max-w-md flex-col gap-6 px-4 pb-8">

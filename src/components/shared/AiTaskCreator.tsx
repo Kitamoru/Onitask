@@ -38,6 +38,7 @@ import {
   clearCreateTaskHighlight,
   readCreateTaskHighlight,
 } from '@/lib/onboardingHighlight';
+import { shouldShowBottomMenu } from '@/lib/bottomMenuVisibility';
 
 export function AiTaskCreator() {
   const { initData } = useTelegramAuth();
@@ -111,18 +112,23 @@ export function AiTaskCreator() {
     [loadBoardsData, state.activeWorkspaceId, queryClient],
   );
 
-  // Онбординг: скрываем bottom menu, пока пользователь не создал ни одной доски.
-  const hasNoBoards = state.workspaces.items.length === 0;
+  // Онбординг: скрываем bottom menu, пока пользователь не создал ни одну
+  // доску, а также на экранах создания доски (в том числе при открытой
+  // клавиатуре — меню иначе всплывает над ней в resize-режиме WebView).
+  const showBottomMenu = shouldShowBottomMenu({
+    workspacesCount: state.workspaces.items.length,
+    pathname,
+    searchActive,
+    searchFocused,
+    keyboardOpen,
+  });
 
   return (
     <>
-      {!hasNoBoards && (
+      {showBottomMenu && (
         <BottomMenu
           onCenterClick={handleCenterClick}
           highlightCreate={highlightCreate}
-          // Пока открыта клавиатура, меню перекрывает выдачу поиска:
-          // оно стоит над клавиатурой в resize-режиме Android WebView.
-          hidden={searchActive || searchFocused || keyboardOpen}
         />
       )}
 

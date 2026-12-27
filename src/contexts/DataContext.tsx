@@ -692,6 +692,10 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         updated_at: now,
       }));
       dispatch({ type: 'SET_WORKSPACES', payload: workspaces });
+    } else {
+      // Пользователь остался без досок (новый аккаунт или потерял последнюю
+      // доску) — очищаем список, иначе меню и экраны продолжат видеть старые.
+      dispatch({ type: 'SET_WORKSPACES', payload: [] });
     }
 
     const activeWsId = authData.launch_context?.workspace_id ?? authData.last_active_workspace_id ?? null;

@@ -101,9 +101,10 @@ describe('AST: онбординг новой доски', () => {
     expect(hasJsxAttribute(source, 'Link', 'href')).toBe(false);
   });
 
-  it('AiTaskCreator передаёт highlightCreate в BottomMenu', () => {
+  it('AiTaskCreator передаёт highlightCreate в BottomMenu и скрывает меню по общему правилу', () => {
     const source = parse('src/components/shared/AiTaskCreator.tsx');
     expect(hasJsxAttribute(source, 'BottomMenu', 'highlightCreate')).toBe(true);
+    expect(hasCall(source, 'shouldShowBottomMenu')).toBe(true);
   });
 
   it('BottomMenu рисует пульс и подпись про первую задачу', () => {
