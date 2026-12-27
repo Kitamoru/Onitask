@@ -64,9 +64,15 @@ function rpc(body: unknown, headers: Record<string, string> = {}) {
   });
 }
 
-function callTool(name: string, args: Record<string, unknown> = {}, id = 1) {
+function callTool(
+  name: string,
+  args: Record<string, unknown> = {},
+  id = 1,
+  headers: Record<string, string> = {}
+) {
   return rpc(
-    { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } }
+    { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } },
+    headers
   );
 }
 
@@ -83,18 +89,19 @@ afterEach(() => {
   delete process.env.MCP_MAX_BODY_BYTES;
 });
 
-describe('MCP: компактный JSON (без дублирования pretty-print)', () => {
-  it('text в content совпадает с compact-JSON результата', async () => {
-    const result = {
-      success: true,
-      agent_name: 'TestAgent',
-      quota: { work: { used: 1, max: 100, remaining: 99 } },
-    };
+describe('MCP: формат результата tools/call без дублирования payload', () => {
+  const result = {
+    success: true,
+    agent_name: 'TestAgent',
+    quota: { work: { used: 1, max: 100, remaining: 99 } },
+  };
+
+  it('для 2025-03-26 отдаёт только compact-JSON в content, без structuredContent', async () => {
     mockGetAgentStatus.mockResolvedValue(result);
 
     const response = await POST(callTool('get_agent_status'));
     const payload = (await response.json()) as {
-      result: { content: Array<{ text: string }>; structuredContent: unknown };
+      result: { content: Array<{ text: string }>; structuredContent?: unknown };
     };
 
     const text = payload.result.content[0].text;
@@ -102,7 +109,23 @@ describe('MCP: компактный JSON (без дублирования pretty
     expect(text).not.toContain('\n');
     // pretty-print ровно в этом же месте раздувал ответ на четверть.
     expect(text.length).toBeLessThan(JSON.stringify(result, null, 2).length);
-    expect(JSON.parse(text)).toEqual(payload.result.structuredContent);
+    expect(payload.result.structuredContent).toBeUndefined();
+  });
+
+  it('для 2025-06-18 отдаёт structuredContent без дублирования JSON в content', async () => {
+    mockGetAgentStatus.mockResolvedValue(result);
+
+    const response = await POST(
+      callTool('get_agent_status', {}, 15, {
+        'mcp-protocol-version': '2025-06-18',
+      })
+    );
+    const payload = (await response.json()) as {
+      result: { content: unknown[]; structuredContent: unknown };
+    };
+
+    expect(payload.result.structuredContent).toEqual(result);
+    expect(payload.result.content).toEqual([]);
   });
 });
 
@@ -125,6 +148,70 @@ describe('MCP: версия протокола', () => {
 
     expect(payload.result.protocolVersion).toBe('2025-06-18');
     expect(response.headers.get('mcp-protocol-version')).toBe('2025-06-18');
+  });
+
+  it('initialize учитывает params.protocolVersion без заголовка', async () => {
+    const response = await POST(
+      rpc({
+        jsonrpc: '2.0',
+        id: 31,
+        method: 'initialize',
+        params: { protocolVersion: '2025-06-18' },
+      })
+    );
+    const payload = (await response.json()) as { result: { protocolVersion: string } };
+
+    expect(response.status).toBe(200);
+    expect(payload.result.protocolVersion).toBe('2025-06-18');
+    expect(response.headers.get('mcp-protocol-version')).toBe('2025-06-18');
+  });
+
+  it('params.protocolVersion в initialize важнее заголовка', async () => {
+    const response = await POST(
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 32,
+          method: 'initialize',
+          params: { protocolVersion: '2025-06-18' },
+        },
+        { 'mcp-protocol-version': '2025-03-26' }
+      )
+    );
+    const payload = (await response.json()) as { result: { protocolVersion: string } };
+
+    expect(payload.result.protocolVersion).toBe('2025-06-18');
+    expect(response.headers.get('mcp-protocol-version')).toBe('2025-06-18');
+  });
+
+  it('неподдерживаемый params.protocolVersion в initialize → 200 и новейшая поддерживаемая', async () => {
+    const response = await POST(
+      rpc({
+        jsonrpc: '2.0',
+        id: 33,
+        method: 'initialize',
+        params: { protocolVersion: '2026-07-28' },
+      })
+    );
+    const payload = (await response.json()) as { result: { protocolVersion: string } };
+
+    expect(response.status).toBe(200);
+    expect(payload.result.protocolVersion).toBe('2025-06-18');
+    expect(response.headers.get('mcp-protocol-version')).toBe('2025-06-18');
+  });
+
+  it('остальные методы игнорируют params.protocolVersion без заголовка', async () => {
+    const response = await POST(
+      rpc({
+        jsonrpc: '2.0',
+        id: 34,
+        method: 'ping',
+        params: { protocolVersion: '2025-06-18' },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('mcp-protocol-version')).toBe('2025-03-26');
   });
 
   it('неподдерживаемая версия отклоняется с 400 и списком версий', async () => {
@@ -276,5 +363,69 @@ describe('MCP: валидация аргументов по inputSchema', () => 
 
     expect(response.status).toBe(200);
     expect(mockCreateTask).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('MCP: единый конверт invalid_params', () => {
+  it('неизвестный инструмент → HTTP 400, -32602, invalid_params', async () => {
+    const response = await POST(callTool('unknown_tool', {}, 16));
+
+    expect(response.status).toBe(400);
+    const payload = (await response.json()) as {
+      error: {
+        code: number;
+        message: string;
+        data: { type: string; http_status: number; issues: string[] };
+      };
+    };
+    expect(payload.error.code).toBe(-32602);
+    expect(payload.error.message).toContain('Unknown tool: unknown_tool');
+    expect(payload.error.data.type).toBe('invalid_params');
+    expect(payload.error.data.http_status).toBe(400);
+    expect(payload.error.data.issues.join(' ')).toContain('unknown_tool');
+    expect(mockGetAgentStatus).not.toHaveBeenCalled();
+    expect(mockRecordToolUsage).toHaveBeenCalled();
+  });
+
+  it('отсутствующий params.name даёт тот же конверт', async () => {
+    const response = await POST(
+      rpc({
+        jsonrpc: '2.0',
+        id: 17,
+        method: 'tools/call',
+        params: { arguments: {} },
+      })
+    );
+
+    expect(response.status).toBe(400);
+    const payload = (await response.json()) as {
+      error: {
+        code: number;
+        data: { type: string; http_status: number; issues: string[] };
+      };
+    };
+    expect(payload.error.code).toBe(-32602);
+    expect(payload.error.data.type).toBe('invalid_params');
+    expect(payload.error.data.http_status).toBe(400);
+    expect(payload.error.data.issues.join(' ')).toContain('name');
+  });
+
+  it('неизвестный инструмент при ограниченном ключе тоже invalid_params', async () => {
+    mockAssertAgentRequest.mockRejectedValue(
+      new DomainError(403, 'tool_not_permitted', 'Tool is not permitted for this API key.')
+    );
+
+    const response = await POST(callTool('unknown_tool', {}, 18));
+
+    expect(response.status).toBe(400);
+    const payload = (await response.json()) as {
+      error: {
+        code: number;
+        data: { type: string; http_status: number; issues: string[] };
+      };
+    };
+    expect(payload.error.code).toBe(-32602);
+    expect(payload.error.data.type).toBe('invalid_params');
+    expect(payload.error.data.issues.join(' ')).toContain('unknown_tool');
   });
 });

@@ -1,15 +1,15 @@
 /**
- * Аннотации и схемы ответов инструментов MCP (спецификация MCP, 2025-03-26).
+ * Аннотации и схемы ответов инструментов MCP (2025-03-26 / 2025-06-18).
  *
  * · `annotations` (readOnlyHint / destructiveHint / idempotentHint) — клиент
  *   решает, спрашивать ли подтверждение у человека и можно ли повторять вызов;
- * · `outputSchema` — машинно-проверяемая форма ответа: вместе с
- *   `structuredContent` клиент может разобрать результат без угадывания.
+ * · `outputSchema` — машинно-проверяемая форма ответа: в ревизии 2025-06-18
+ *   вместе с `structuredContent` клиент может разобрать результат без угадывания.
  *
  * Схемы описывают ЯДРО ответа (обязательные поля), а не весь набор: лишние
  * поля в structuredContent допустимы, поэтому схема не ломается, когда домен
- * добавляет новые поля. Если у инструмента схемы нет — форма ответа не
- * объявлена (outputSchema в MCP необязателен).
+ * добавляет новые поля. Схемы объявлены для всех инструментов; если новый
+ * инструмент временно без схемы — сервер отдаст его текстом (content[0].text).
  */
 
 export interface McpToolAnnotations {
@@ -22,7 +22,7 @@ export interface McpToolAnnotations {
 }
 
 export interface McpJsonSchema {
-  type: string;
+  type: string | string[];
   description?: string;
   properties?: Record<string, unknown>;
   items?: unknown;
@@ -104,6 +104,75 @@ const SUBTASK_SCHEMA: McpJsonSchema = {
   required: ['id', 'parent_task_id', 'subtask_index', 'title', 'column', 'version'],
 };
 
+/** Задача, у которой пересчиталась блокировка после add_relation/remove_relation. */
+const AFFECTED_TASK_SCHEMA: McpJsonSchema = {
+  type: ['object', 'null'],
+  properties: {
+    id: { type: 'string' },
+    is_blocked: { type: 'boolean' },
+    version: { type: 'number' },
+  },
+  required: ['id', 'is_blocked', 'version'],
+};
+
+const COMMENT_ITEM_SCHEMA: McpJsonSchema = {
+  type: 'object',
+  properties: {
+    item_id: { type: 'string' },
+    kind: { type: 'string' },
+    author_id: { type: ['string', 'null'] },
+    author_name: { type: 'string' },
+    author_type: { type: 'string' },
+    body: { type: ['string', 'null'] },
+    created_at: { type: 'string' },
+    edited_at: { type: ['string', 'null'] },
+    payload: { type: ['object', 'null'] },
+  },
+  required: [
+    'item_id',
+    'kind',
+    'author_id',
+    'author_name',
+    'author_type',
+    'body',
+    'created_at',
+    'edited_at',
+    'payload',
+  ],
+};
+
+const TASK_CONTEXT_SCHEMA: McpJsonSchema = {
+  type: 'object',
+  properties: {
+    id: { type: 'string' },
+    full_id: { type: 'string' },
+    task_number: { type: 'number' },
+    title: { type: 'string' },
+    description: { type: ['string', 'null'] },
+    column: { type: 'string' },
+    priority: { type: ['string', 'null'] },
+    assigned_to: { type: ['string', 'null'] },
+    reviewer_id: { type: ['string', 'null'] },
+    is_blocked: { type: 'boolean' },
+    is_inbox: { type: 'boolean' },
+    needs_human: { type: 'boolean' },
+    escalation_reason: { type: ['string', 'null'] },
+    deadline: { type: ['string', 'null'] },
+    version: { type: 'number' },
+    metadata: { type: 'object' },
+    moved_to_column_at: { type: ['string', 'null'] },
+  },
+  required: [
+    'id',
+    'full_id',
+    'task_number',
+    'title',
+    'column',
+    'version',
+    'metadata',
+  ],
+};
+
 /**
  * Аннотации по каждому инструменту.
  *
@@ -150,9 +219,10 @@ export const TOOL_ANNOTATIONS: Record<string, McpToolAnnotations> = {
 };
 
 /**
- * Схемы ответов. Объявлены там, где форма стабильна и проверяема:
- * список задач, счётчик квоты, простые мутации с фиксированным набором полей.
- * У сложных ответов (get_task_context, ops_*) схемы нет — форма не объявлена.
+ * Схемы ответов всех инструментов: ядро формы с обязательными полями.
+ * Сложные ответы (get_task_context, get_task_comments, ops_*) описывают
+ * верхнеуровневые поля и ключевые вложенные структуры; дополнительные поля
+ * допустимы.
  */
 export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
   get_tasks_by_column: TASK_LIST_SCHEMA,
@@ -300,6 +370,208 @@ export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
       },
     },
     required: ['success', 'comment'],
+  },
+
+  handoff_task: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      task_id: { type: 'string' },
+      handed_off_to: { type: 'string' },
+      new_column: { type: ['string', 'null'] },
+      version: { type: 'number' },
+    },
+    required: ['success', 'task_id', 'handed_off_to', 'new_column', 'version'],
+  },
+
+  send_message_to_chat: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      message_id: { type: 'number' },
+    },
+    required: ['success', 'message_id'],
+  },
+
+  get_task_context: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      task: TASK_CONTEXT_SCHEMA,
+      column_history: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            from_column: { type: ['string', 'null'] },
+            to_column: { type: 'string' },
+            moved_by: { type: ['string', 'null'] },
+            moved_at: { type: 'string' },
+          },
+          required: ['from_column', 'to_column', 'moved_by', 'moved_at'],
+        },
+      },
+      agent_events: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            tool: { type: 'string' },
+            agent_name: { type: 'string' },
+            summary: { type: ['string', 'null'] },
+            metadata: { type: ['object', 'null'] },
+            created_at: { type: 'string' },
+          },
+          required: ['tool', 'agent_name', 'summary', 'metadata', 'created_at'],
+        },
+      },
+      memory_summary: { type: ['string', 'null'] },
+      workspace_context: { type: ['string', 'null'] },
+      relevant_docs: {
+        type: ['array', 'null'],
+        items: {
+          type: 'object',
+          properties: {
+            filename: { type: 'string' },
+            section: { type: 'string' },
+            content: { type: 'string' },
+            similarity: { type: 'number' },
+          },
+          required: ['filename', 'section', 'content', 'similarity'],
+        },
+      },
+      attachments: {
+        type: ['array', 'null'],
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            filename: { type: 'string' },
+            mime_type: { type: 'string' },
+            size_bytes: { type: 'number' },
+            url: { type: ['string', 'null'] },
+            created_at: { type: 'string' },
+          },
+          required: ['id', 'filename', 'mime_type', 'size_bytes', 'url', 'created_at'],
+        },
+      },
+      subgraph: {
+        type: ['array', 'null'],
+        items: {
+          type: 'object',
+          properties: {
+            from_task_id: { type: 'string' },
+            to_task_id: { type: 'string' },
+            relation_type: { type: 'string' },
+            weight: { type: 'number' },
+            depth: { type: 'number' },
+          },
+          required: ['from_task_id', 'to_task_id', 'relation_type', 'weight', 'depth'],
+        },
+      },
+    },
+    required: [
+      'success',
+      'task',
+      'column_history',
+      'agent_events',
+      'memory_summary',
+      'workspace_context',
+      'relevant_docs',
+      'attachments',
+      'subgraph',
+    ],
+  },
+
+  get_task_comments: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      items: { type: 'array', items: COMMENT_ITEM_SCHEMA },
+    },
+    required: ['success', 'items'],
+  },
+
+  add_relation: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      relation_id: { type: 'string' },
+      already_exists: { type: 'boolean' },
+      affected_task: AFFECTED_TASK_SCHEMA,
+    },
+    required: ['success', 'relation_id', 'already_exists', 'affected_task'],
+  },
+
+  remove_relation: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      relation_id: { type: ['string', 'null'] },
+      already_removed: { type: 'boolean' },
+      affected_task: AFFECTED_TASK_SCHEMA,
+    },
+    required: ['success', 'relation_id', 'already_removed', 'affected_task'],
+  },
+
+  ops_lease: {
+    type: 'object',
+    properties: {
+      job: { type: ['object', 'null'] },
+    },
+    required: ['job'],
+  },
+
+  ops_heartbeat: {
+    type: 'object',
+    properties: {
+      execution_id: { type: 'string' },
+      status: { type: 'string' },
+      lease_expires_at: { type: 'string' },
+      heartbeat_at: { type: 'string' },
+    },
+    required: ['execution_id', 'status', 'lease_expires_at', 'heartbeat_at'],
+  },
+
+  ops_terminal: {
+    type: 'object',
+    properties: {
+      execution_id: { type: 'string' },
+      task_id: { type: 'string' },
+      task_version: { type: 'number' },
+      outcome: { type: 'string' },
+      task_status: { type: 'string' },
+      execution_status: { type: 'string' },
+    },
+    required: [
+      'execution_id',
+      'task_id',
+      'task_version',
+      'outcome',
+      'task_status',
+      'execution_status',
+    ],
+  },
+
+  ops_ack: {
+    type: 'object',
+    properties: {
+      execution_id: { type: 'string' },
+      receipt: { type: 'string' },
+      acked: { type: 'boolean' },
+    },
+    required: ['execution_id', 'receipt', 'acked'],
+  },
+
+  ops_nack: {
+    type: 'object',
+    properties: {
+      execution_id: { type: 'string' },
+      receipt: { type: 'string' },
+      nacked: { type: 'boolean' },
+      requeued: { type: 'boolean' },
+    },
+    required: ['execution_id', 'receipt', 'nacked', 'requeued'],
   },
 
   undo: {

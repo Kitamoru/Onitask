@@ -5,6 +5,17 @@ const mockResolveAgentWorkerId = vi.hoisted(() => vi.fn());
 const mockRecordToolUsage = vi.hoisted(() => vi.fn());
 const mockGetAgentStatus = vi.hoisted(() => vi.fn());
 const mockCreateTask = vi.hoisted(() => vi.fn());
+const mockHandoffTask = vi.hoisted(() => vi.fn());
+const mockSendMessageToChat = vi.hoisted(() => vi.fn());
+const mockGetTaskContext = vi.hoisted(() => vi.fn());
+const mockGetTaskComments = vi.hoisted(() => vi.fn());
+const mockAddRelation = vi.hoisted(() => vi.fn());
+const mockRemoveRelation = vi.hoisted(() => vi.fn());
+const mockOpsLeaseCore = vi.hoisted(() => vi.fn());
+const mockOpsHeartbeatCore = vi.hoisted(() => vi.fn());
+const mockOpsTerminalCore = vi.hoisted(() => vi.fn());
+const mockOpsAckCore = vi.hoisted(() => vi.fn());
+const mockOpsNackCore = vi.hoisted(() => vi.fn());
 
 vi.mock('@core/shared/mcpAuth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@core/shared/mcpAuth')>();
@@ -17,6 +28,19 @@ vi.mock('@core/shared/mcpAuth', async (importOriginal) => {
 vi.mock('@core/shared/toolUsage', () => ({ recordToolUsage: mockRecordToolUsage }));
 vi.mock('@core/domain/agent/getAgentStatus', () => ({ getAgentStatus: mockGetAgentStatus }));
 vi.mock('@core/domain/agent/createTask', () => ({ createTask: mockCreateTask }));
+vi.mock('@core/domain/agent/handoffTask', () => ({ handoffTask: mockHandoffTask }));
+vi.mock('@core/domain/agent/sendMessageToChat', () => ({ sendMessageToChat: mockSendMessageToChat }));
+vi.mock('@core/domain/agent/getTaskContext', () => ({ getTaskContext: mockGetTaskContext }));
+vi.mock('@core/domain/agent/getTaskComments', () => ({ getTaskComments: mockGetTaskComments }));
+vi.mock('@core/domain/agent/addRelation', () => ({ addRelation: mockAddRelation }));
+vi.mock('@core/domain/agent/removeRelation', () => ({ removeRelation: mockRemoveRelation }));
+vi.mock('@core/shared/opsTools', () => ({
+  opsLeaseCore: mockOpsLeaseCore,
+  opsHeartbeatCore: mockOpsHeartbeatCore,
+  opsTerminalCore: mockOpsTerminalCore,
+  opsAckCore: mockOpsAckCore,
+  opsNackCore: mockOpsNackCore,
+}));
 
 import { POST } from '@/app/api/mcp/route';
 import { DomainError } from '@core/shared/mcpAuth';
@@ -116,6 +140,23 @@ async function toolsList() {
   return payload.result.tools;
 }
 
+/** Вызов tools/call в ревизии 2025-06-18 — ответ приходит в structuredContent. */
+function callToolStructured(
+  name: string,
+  args: Record<string, unknown>,
+  id = 50,
+) {
+  return rpc(
+    {
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name, arguments: args },
+    },
+    { 'mcp-protocol-version': '2025-06-18' },
+  );
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mockAssertAgentRequest.mockResolvedValue(CTX);
@@ -195,6 +236,15 @@ describe('MCP: аннотации инструментов', () => {
 });
 
 describe('MCP: outputSchema соответствует structuredContent', () => {
+  it('outputSchema объявлена у каждого инструмента', async () => {
+    const tools = await toolsList();
+    expect(tools.length).toBeGreaterThan(0);
+    for (const tool of tools) {
+      expect(tool.outputSchema, tool.name).toBeTruthy();
+      expect(tool.outputSchema.type, tool.name).toBe('object');
+    }
+  });
+
   it('схема get_agent_status описывает реальный ответ', async () => {
     const tools = await toolsList();
     const schema = tools.find((tool) => tool.name === 'get_agent_status')?.outputSchema;
@@ -212,12 +262,15 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
     });
 
     const response = await POST(
-      rpc({
-        jsonrpc: '2.0',
-        id: 2,
-        method: 'tools/call',
-        params: { name: 'get_agent_status', arguments: {} },
-      }),
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'get_agent_status', arguments: {} },
+        },
+        { 'mcp-protocol-version': '2025-06-18' },
+      ),
     );
     const payload = (await response.json()) as {
       result: { structuredContent: unknown };
@@ -246,12 +299,15 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
     });
 
     const response = await POST(
-      rpc({
-        jsonrpc: '2.0',
-        id: 3,
-        method: 'tools/call',
-        params: { name: 'create_task', arguments: { title: 'Задача' } },
-      }),
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 3,
+          method: 'tools/call',
+          params: { name: 'create_task', arguments: { title: 'Задача' } },
+        },
+        { 'mcp-protocol-version': '2025-06-18' },
+      ),
     );
     const payload = (await response.json()) as {
       result: { structuredContent: unknown };
@@ -259,6 +315,225 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
 
     expect(validateAgainst(schema, payload.result.structuredContent)).toEqual([]);
   });
+
+  const TASK_ID = '11111111-1111-4111-8111-111111111111';
+  const RELATED_TASK_ID = '21111111-2111-4111-8111-111111111111';
+  const RUNTIME_ID = '31111111-3111-4111-8111-111111111111';
+  const EXECUTION_ID = '41111111-4111-4111-8111-111111111111';
+
+  const remainingTools = [
+    {
+      tool: 'handoff_task',
+      args: {
+        task_id: TASK_ID,
+        target_agent: 'AgentB',
+        handoff_notes: 'Передаю задачу',
+      },
+      mock: mockHandoffTask,
+      result: {
+        success: true,
+        task_id: TASK_ID,
+        handed_off_to: 'AgentB',
+        new_column: 'review',
+        version: 4,
+      },
+    },
+    {
+      tool: 'send_message_to_chat',
+      args: { chat_id: 12345, text: 'Привет' },
+      mock: mockSendMessageToChat,
+      result: { success: true, message_id: 0 },
+    },
+    {
+      tool: 'get_task_context',
+      args: { task_id: TASK_ID },
+      mock: mockGetTaskContext,
+      result: {
+        success: true,
+        task: {
+          id: TASK_ID,
+          full_id: 'ALP-1',
+          task_number: 1,
+          title: 'Задача',
+          description: null,
+          column: 'in_progress',
+          priority: 'medium',
+          assigned_to: null,
+          reviewer_id: null,
+          is_blocked: false,
+          is_inbox: false,
+          needs_human: false,
+          escalation_reason: null,
+          deadline: null,
+          version: 2,
+          metadata: {},
+          moved_to_column_at: null,
+        },
+        column_history: [
+          {
+            from_column: 'backlog',
+            to_column: 'in_progress',
+            moved_by: null,
+            moved_at: '2026-12-27T09:00:00.000Z',
+          },
+        ],
+        agent_events: [
+          {
+            tool: 'ops_lease',
+            agent_name: 'TestAgent',
+            summary: null,
+            metadata: null,
+            created_at: '2026-12-27T09:00:00.000Z',
+          },
+        ],
+        memory_summary: null,
+        workspace_context: null,
+        relevant_docs: null,
+        attachments: null,
+        subgraph: null,
+      },
+    },
+    {
+      tool: 'get_task_comments',
+      args: { task_id: TASK_ID },
+      mock: mockGetTaskComments,
+      result: {
+        success: true,
+        items: [
+          {
+            item_id: 'i-1',
+            kind: 'comment',
+            author_id: null,
+            author_name: 'Иван',
+            author_type: 'human',
+            body: 'Текст комментария',
+            created_at: '2026-12-27T09:00:00.000Z',
+            edited_at: null,
+            payload: null,
+          },
+        ],
+      },
+    },
+    {
+      tool: 'add_relation',
+      args: {
+        task_id: TASK_ID,
+        related_task_id: RELATED_TASK_ID,
+        direction: 'blocks',
+      },
+      mock: mockAddRelation,
+      result: {
+        success: true,
+        relation_id: 'rel-1',
+        already_exists: false,
+        affected_task: { id: RELATED_TASK_ID, is_blocked: true, version: 3 },
+      },
+    },
+    {
+      tool: 'remove_relation',
+      args: {
+        task_id: TASK_ID,
+        related_task_id: RELATED_TASK_ID,
+        direction: 'blocks',
+      },
+      mock: mockRemoveRelation,
+      result: {
+        success: true,
+        relation_id: null,
+        already_removed: true,
+        affected_task: null,
+      },
+    },
+    {
+      tool: 'ops_lease',
+      args: { runtime_id: RUNTIME_ID },
+      mock: mockOpsLeaseCore,
+      result: { job: null },
+    },
+    {
+      tool: 'ops_heartbeat',
+      args: { execution_id: EXECUTION_ID, runtime_id: RUNTIME_ID },
+      mock: mockOpsHeartbeatCore,
+      result: {
+        execution_id: EXECUTION_ID,
+        status: 'open',
+        lease_expires_at: '2026-12-27T10:00:00.000Z',
+        heartbeat_at: '2026-12-27T09:40:00.000Z',
+      },
+    },
+    {
+      tool: 'ops_terminal',
+      args: {
+        execution_id: EXECUTION_ID,
+        runtime_id: RUNTIME_ID,
+        task_id: TASK_ID,
+        task_version: 3,
+        outcome: 'review',
+      },
+      mock: mockOpsTerminalCore,
+      result: {
+        execution_id: EXECUTION_ID,
+        task_id: TASK_ID,
+        task_version: 4,
+        outcome: 'review',
+        task_status: 'review',
+        execution_status: 'closed',
+      },
+    },
+    {
+      tool: 'ops_ack',
+      args: {
+        execution_id: EXECUTION_ID,
+        runtime_id: RUNTIME_ID,
+        receipt: 'rcpt_1',
+      },
+      mock: mockOpsAckCore,
+      result: { execution_id: EXECUTION_ID, receipt: 'rcpt_1', acked: true },
+    },
+    {
+      tool: 'ops_nack',
+      args: {
+        execution_id: EXECUTION_ID,
+        runtime_id: RUNTIME_ID,
+        receipt: 'rcpt_1',
+        reason: 'transient_error',
+      },
+      mock: mockOpsNackCore,
+      result: {
+        execution_id: EXECUTION_ID,
+        receipt: 'rcpt_1',
+        nacked: true,
+        requeued: true,
+      },
+    },
+  ];
+
+  it.each(remainingTools)(
+    'схема $tool описывает реальный ответ',
+    async ({ tool, args, mock, result }) => {
+      mock.mockResolvedValue(result);
+      const tools = await toolsList();
+      const schema = tools.find((item) => item.name === tool)?.outputSchema;
+      expect(schema, 'схема объявлена').toBeTruthy();
+
+      const response = await POST(callToolStructured(tool, args));
+      const payload = (await response.json()) as {
+        result?: {
+          structuredContent: unknown;
+          content: unknown[];
+          isError?: boolean;
+        };
+        error?: unknown;
+      };
+
+      expect(payload.error).toBeUndefined();
+      expect(payload.result?.isError).toBeFalsy();
+      expect(payload.result?.content).toEqual([]);
+      expect(
+        validateAgainst(schema, payload.result?.structuredContent),
+      ).toEqual([]);
+    },
+  );
 });
 
 describe('MCP: ошибки инструмента', () => {

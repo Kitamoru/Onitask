@@ -80,12 +80,20 @@ describe('MCP: инструменты подзадач убраны с аген�
       }),
     );
 
+    expect(response.status).toBe(400);
     const payload = (await response.json()) as {
-      error?: { message: string; data?: { type?: string } };
+      error: {
+        code: number;
+        message: string;
+        data: { type: string; http_status: number; issues: string[] };
+      };
     };
-    expect(payload.error).toBeTruthy();
-    expect(payload.error?.message).toContain('create_subtask');
-    // Вызов не дошёл до домена: подзадача не создана.
+    expect(payload.error.code).toBe(-32602);
+    expect(payload.error.message).toContain('create_subtask');
+    expect(payload.error.data.type).toBe('invalid_params');
+    expect(payload.error.data.http_status).toBe(400);
+    expect(payload.error.data.issues.join(' ')).toContain('create_subtask');
+    // Вызов не дошёл до домена: подзадача не создана, но в журнал попал.
     expect(mockRecordToolUsage).toHaveBeenCalled();
   });
 

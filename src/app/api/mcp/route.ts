@@ -27,6 +27,8 @@ import { SUPPORTED_LIST_FIELDS } from '../../../../lib/shared/taskFields';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import {
   negotiateProtocolVersion,
+  negotiateInitializeProtocol,
+  formatToolCallResult,
   SUPPORTED_PROTOCOL_VERSIONS,
 } from '../../../../lib/shared/mcpProtocol';
 import {
@@ -583,6 +585,28 @@ function rpcError(
 }
 
 /**
+ * Единый конверт ошибок класса invalid_params (неизвестный инструмент,
+ * отсутствующий name, неверные аргументы): JSON-RPC -32602 + HTTP 400 +
+ * data.type/http_status/issues. Раньше неизвестный инструмент уходил
+ * -32000 с HTTP 200 через общий catch — клиент видел два разных конверта
+ * для одной и той же категории ошибок.
+ */
+function invalidParamsResponse(
+  id: JsonRpcId,
+  message: string,
+  issues: string[],
+  headers?: Record<string, string>
+) {
+  return rpcError(
+    id,
+    -32602,
+    message,
+    { type: 'invalid_params', http_status: 400, issues },
+    { status: 400, headers }
+  );
+}
+
+/**
  * Ошибка домена в JSON-RPC-конверте.
  *
  * 429 — единственный случай, который уходит HTTP-статусом 429 с заголовком
@@ -928,17 +952,24 @@ export async function POST(req: Request) {
   }
 
   switch (method) {
-    case 'initialize':
-      // Версия в ответе — согласованная с заголовком клиента.
+    case 'initialize': {
+      // Спецификация MCP: версия рукопожатия приходит в params.protocolVersion;
+      // заголовок MCP-Protocol-Version остаётся запасным вариантом для старых
+      // клиентов и для последующих запросов (сервер stateless).
+      const initProtocol = negotiateInitializeProtocol(
+        protocol,
+        msg.params?.protocolVersion
+      );
       return rpcResult(
         id,
         {
-          protocolVersion: protocol.version,
+          protocolVersion: initProtocol.version,
           capabilities: { tools: {} },
           serverInfo: { name: 'onitask', version: '0.9.0' },
         },
-        { headers: protocolHeaders }
+        { headers: { 'MCP-Protocol-Version': initProtocol.version } }
       );
+    }
 
     case 'ping':
       return rpcResult(id, {}, { headers: protocolHeaders });
@@ -949,9 +980,12 @@ export async function POST(req: Request) {
     case 'tools/call': {
       const toolName = msg.params?.name as string | undefined;
       if (!toolName) {
-        return rpcError(id, -32602, 'params.name is required', undefined, {
-          headers: protocolHeaders,
-        });
+        return invalidParamsResponse(
+          id,
+          'params.name is required',
+          ['name: params.name is required'],
+          protocolHeaders
+        );
       }
       const args =
         (msg.params?.arguments as Record<string, unknown> | undefined) ?? {};
@@ -978,18 +1012,11 @@ export async function POST(req: Request) {
         const inputSchema = TOOL_INPUT_SCHEMAS.get(toolName);
         const issues = validateToolArguments(inputSchema, args);
         if (issues.length > 0) {
-          return rpcError(
+          return invalidParamsResponse(
             id,
-            -32602,
             `Invalid arguments for ${toolName}.`,
-            {
-              type: 'invalid_params',
-              http_status: 400,
-              issues: issues.map(
-                (issue) => `${issue.path}: ${issue.message}`
-              ),
-            },
-            { status: 400, headers: protocolHeaders }
+            issues.map((issue) => `${issue.path}: ${issue.message}`),
+            protocolHeaders
           );
         }
 
@@ -1005,6 +1032,17 @@ export async function POST(req: Request) {
 
         const startedAt = Date.now();
         try {
+          // Неизвестный инструмент отклоняем до идемпотентности/домена, но
+          // внутри try — чтобы вызов попал в журнал agent_tool_usage (finally).
+          if (!TOOL_INPUT_SCHEMAS.has(toolName)) {
+            return invalidParamsResponse(
+              id,
+              `Unknown tool: ${toolName}`,
+              [`name: Unknown tool: ${toolName}`],
+              protocolHeaders
+            );
+          }
+
           // Идемпотентность (MCP §4.13): повтор с тем же idempotency_key
           // возвращает результат первого вызова и НЕ выполняет мутацию.
           const { result } = await runIdempotentTool({
@@ -1034,14 +1072,17 @@ export async function POST(req: Request) {
             return toolErrorResult(id, err.type, err.message);
           }
 
-          // Компактный JSON: pretty-print дублировал одни и те же данные
-          // (text + structuredContent) и раздувал ответ примерно на четверть.
+          // Формат ответа зависит от согласованной версии: 2025-03-26 читает
+          // content[0].text, 2025-06-18 — structuredContent (без дублирования
+          // payload в двух полях). Инструменты без outputSchema остаются
+          // текстовыми, чтобы не отдавать невалидируемые structured данные.
           return rpcResult(
             id,
-            {
-              content: [{ type: 'text', text: JSON.stringify(result) }],
-              structuredContent: result,
-            },
+            formatToolCallResult(
+              result,
+              protocol.version,
+              Boolean(TOOL_OUTPUT_SCHEMAS[toolName])
+            ),
             { headers: protocolHeaders }
           );
         } catch (err) {
@@ -1060,6 +1101,9 @@ export async function POST(req: Request) {
                 }
               );
             }
+            if (err.code === 'invalid_params') {
+              return invalidParamsResponse(id, err.message, [], protocolHeaders);
+            }
             if (isToolExecutionError(err.code)) {
               return toolErrorResult(id, err.code, err.message);
             }
@@ -1074,6 +1118,9 @@ export async function POST(req: Request) {
           const domainErr = toDomainError(err);
           if (domainErr.code === 429) {
             return domainErrorResponse(id, domainErr, protocolHeaders);
+          }
+          if (domainErr.type === 'invalid_params') {
+            return invalidParamsResponse(id, domainErr.message, [], protocolHeaders);
           }
           if (isToolExecutionError(domainErr.type)) {
             return toolErrorResult(id, domainErr.type, domainErr.message);
@@ -1104,6 +1151,19 @@ export async function POST(req: Request) {
         const authDomainErr = toDomainError(authErr);
         if (authDomainErr.code === 429) {
           return domainErrorResponse(id, authDomainErr, protocolHeaders);
+        }
+        if (
+          authDomainErr.type === 'invalid_params' ||
+          (authDomainErr.type === 'tool_not_permitted' &&
+            !TOOL_INPUT_SCHEMAS.has(toolName))
+        ) {
+          const isUnknownTool = authDomainErr.type === 'tool_not_permitted';
+          return invalidParamsResponse(
+            id,
+            isUnknownTool ? `Unknown tool: ${toolName}` : authDomainErr.message,
+            isUnknownTool ? [`name: Unknown tool: ${toolName}`] : [],
+            protocolHeaders
+          );
         }
         return rpcError(
           id,
