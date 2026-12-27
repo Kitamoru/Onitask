@@ -642,6 +642,13 @@ export async function POST(req: NextRequest) {
          hint: workspaceError.hint,
          code: workspaceError.code,
        });
+       // Уникальность slug — понятный пользователю конфликт, а не 500.
+       if (workspaceError.code === '23505') {
+         return NextResponse.json(
+           { success: false, error: 'slug_taken' },
+           { status: 409 },
+         );
+       }
        return NextResponse.json(
          { 
            success: false, 

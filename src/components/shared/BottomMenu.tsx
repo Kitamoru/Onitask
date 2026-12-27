@@ -16,6 +16,20 @@ const ROTATION_CSS = `
 .board-icon-rotate {
   transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
+@keyframes onboarding-create-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.55); }
+  70% { box-shadow: 0 0 0 16px rgba(245, 158, 11, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+}
+.onboarding-create-highlight {
+  animation: onboarding-create-pulse 1.5s ease-out 3;
+}
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-create-highlight {
+    animation: none;
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.55);
+  }
+}
 `;
 
 /**
@@ -73,7 +87,13 @@ const MENU_ITEMS: MenuItem[] = [
 export function BottomMenu({
   onCenterClick,
   hidden = false,
-}: { onCenterClick?: () => void; hidden?: boolean }) {
+  highlightCreate = false,
+}: {
+  onCenterClick?: () => void;
+  hidden?: boolean;
+  /** Одноразовый акцент на кнопке «Создать задачу» после онбординга. */
+  highlightCreate?: boolean;
+}) {
   // Скрываем меню, пока активна клавиатура (поиск открыт), чтобы не
   // «плыла» над клавиатурой в resize-режиме Android WebView.
   const pathname = usePathname();
@@ -232,7 +252,19 @@ export function BottomMenu({
             cursor: 'pointer',
           }}
           aria-label="Создать новую задачу"
+          aria-describedby={highlightCreate ? 'onboarding-create-task-hint' : undefined}
+          data-onboarding-highlight={highlightCreate ? 'true' : undefined}
         >
+          {highlightCreate && (
+            <span
+              aria-hidden="true"
+              className="onboarding-create-highlight pointer-events-none absolute"
+              style={{
+                inset: '-4px',
+                borderRadius: '9999px',
+              }}
+            />
+          )}
           {/* Background shape — 160×160px, auto-clipped to 80×54px container */}
           <img
             src="/icons/central-button-shape.svg"
@@ -255,6 +287,29 @@ export function BottomMenu({
             }}
           />
         </button>
+
+        {/* Одноразовая подпись к подсвеченной кнопке создания задачи */}
+        {highlightCreate && (
+          <div
+            id="onboarding-create-task-hint"
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none fixed left-1/2 z-[60] -translate-x-1/2 rounded-xl px-3 py-2 text-center"
+            style={{
+              bottom: 'calc(var(--size-bottom-menu-height) + 16px)',
+              maxWidth: 'calc(100vw - 32px)',
+              backgroundColor: 'var(--color-bg-surface)',
+              color: 'var(--color-text-primary)',
+              border: '1px solid rgba(245, 158, 11, 0.45)',
+              boxShadow: '0 4px 16px rgba(0, 0, 0, 0.4)',
+              fontFamily: 'var(--font-family-display)',
+              fontSize: 'var(--text-body-sm)',
+              lineHeight: 1.35,
+            }}
+          >
+            Создайте первую задачу — голосом или текстом
+          </div>
+        )}
 
         {/* Fallback notice — shown when task creation is not yet available on this page */}
         {showNotice && (

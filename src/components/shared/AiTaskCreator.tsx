@@ -20,7 +20,8 @@
  * INV-05: All AI-outputs contain workspace_id
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
+import { usePathname } from 'next/navigation';
 import { BottomMenu } from './BottomMenu';
 import { TaskCreatorSheet } from '@/components/ai/TaskCreatorSheet';
 import { useQueryClient } from '@tanstack/react-query';
@@ -33,6 +34,10 @@ import {
   useResetSearchOnRouteChange,
   useSearchActive,
 } from '@/components/shared/SearchActiveContext';
+import {
+  clearCreateTaskHighlight,
+  readCreateTaskHighlight,
+} from '@/lib/onboardingHighlight';
 
 export function AiTaskCreator() {
   const { initData } = useTelegramAuth();
@@ -40,8 +45,31 @@ export function AiTaskCreator() {
   const { loadBoardsData, state } = useData();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
+  const [highlightCreate, setHighlightCreate] = useState(false);
+  const pathname = usePathname();
   const { searchActive, searchFocused } = useSearchActive();
   useResetSearchOnRouteChange();
+
+  // Одноразовая подсказка после создания доски: подсвечиваем кнопку
+  // «Создать задачу», пока пользователь не нажмёт её или не истечёт 12 секунд.
+  useEffect(() => {
+    const wsId = state.activeWorkspaceId;
+    const onBoard = pathname === '/flowboard' || pathname === '/';
+    if (!onBoard || !wsId) {
+      setHighlightCreate(false);
+      return;
+    }
+    setHighlightCreate(readCreateTaskHighlight() === wsId);
+  }, [pathname, state.activeWorkspaceId]);
+
+  useEffect(() => {
+    if (!highlightCreate) return;
+    const timer = setTimeout(() => {
+      clearCreateTaskHighlight();
+      setHighlightCreate(false);
+    }, 12_000);
+    return () => clearTimeout(timer);
+  }, [highlightCreate]);
 
   // Клавиатура открыта — Telegram сжал видимую область. Порог отсекает
   // случаи, когда вьюпорт уменьшился не из-за клавиатуры (свернутая
@@ -52,6 +80,8 @@ export function AiTaskCreator() {
     viewportStableHeight - viewportHeight > KEYBOARD_MIN_DELTA_PX;
 
   const handleCenterClick = useCallback(() => {
+    clearCreateTaskHighlight();
+    setHighlightCreate(false);
     setOpen(true);
   }, []);
 
@@ -61,6 +91,8 @@ export function AiTaskCreator() {
 
   const handleTaskCreated = useCallback(
     async () => {
+      clearCreateTaskHighlight();
+      setHighlightCreate(false);
       try {
         await loadBoardsData(state.activeWorkspaceId ?? undefined, {
           partial: true,
@@ -87,6 +119,7 @@ export function AiTaskCreator() {
       {!hasNoBoards && (
         <BottomMenu
           onCenterClick={handleCenterClick}
+          highlightCreate={highlightCreate}
           // Пока открыта клавиатура, меню перекрывает выдачу поиска:
           // оно стоит над клавиатурой в resize-режиме Android WebView.
           hidden={searchActive || searchFocused || keyboardOpen}
