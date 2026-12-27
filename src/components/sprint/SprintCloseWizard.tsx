@@ -189,14 +189,9 @@ export function SprintCloseWizard({
         ) : (
           <>
             <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="sprint-close-target"
-                className="text-[13px] text-text-muted"
-              >
-                Куда переносить задачи «Следующий спринт»
-              </label>
               <select
                 id="sprint-close-target"
+                aria-label="Следующий спринт: куда переносить задачи"
                 value={target}
                 onChange={(e) => setTarget(e.target.value)}
                 className="w-full rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-[14px] text-text outline-none"

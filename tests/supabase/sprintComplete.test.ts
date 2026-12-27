@@ -70,6 +70,8 @@ describe('UI: завершение спринта идёт через визар
     expect(wizard).not.toContain('Всем в бэклог');
     expect(wizard).toContain('Название следующего спринта');
     expect(wizard).toContain('Цель следующего спринта');
+    expect(wizard).not.toContain('Куда переносить задачи');
+    expect(wizard).toContain('aria-label="Следующий спринт: куда переносить задачи"');
     expect(wizard).toContain('name: nextSprintName.trim()');
     expect(wizard).toContain('goal: nextSprintGoal.trim()');
   });
