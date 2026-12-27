@@ -72,6 +72,8 @@ describe('UI: завершение спринта идёт через визар
     expect(wizard).toContain('Цель следующего спринта');
     expect(wizard).not.toContain('Куда переносить задачи');
     expect(wizard).toContain('aria-label="Следующий спринт: куда переносить задачи"');
+    expect(wizard).toContain('{planned.length > 0 && (');
+    expect(wizard).toContain('Новый спринт: {nextDates.start} – {nextDates.end}');
     expect(wizard).toContain('name: nextSprintName.trim()');
     expect(wizard).toContain('goal: nextSprintGoal.trim()');
   });

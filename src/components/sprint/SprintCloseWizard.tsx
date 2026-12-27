@@ -188,27 +188,32 @@ export function SprintCloseWizard({
           </div>
         ) : (
           <>
-            <div className="flex flex-col gap-1.5">
-              <select
-                id="sprint-close-target"
-                aria-label="Следующий спринт: куда переносить задачи"
-                value={target}
-                onChange={(e) => setTarget(e.target.value)}
-                className="w-full rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-[14px] text-text outline-none"
-              >
-                {planned.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
+            {planned.length > 0 && (
+              <div className="flex flex-col gap-1.5">
+                <select
+                  id="sprint-close-target"
+                  aria-label="Следующий спринт: куда переносить задачи"
+                  value={target}
+                  onChange={(e) => setTarget(e.target.value)}
+                  className="w-full rounded-md border border-white/10 bg-white/[0.04] px-3 py-2 text-[14px] text-text outline-none"
+                >
+                  {planned.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                  <option value="__new__">
+                    Создать следующий ({nextDates.start} – {nextDates.end})
                   </option>
-                ))}
-                <option value="__new__">
-                  Создать следующий ({nextDates.start} – {nextDates.end})
-                </option>
-              </select>
-            </div>
+                </select>
+              </div>
+            )}
 
             {usingNewSprint && (
               <div className="flex flex-col gap-2 rounded-md border border-white/10 bg-white/[0.04] p-3">
+                <span className="text-[12px] text-text-muted">
+                  Новый спринт: {nextDates.start} – {nextDates.end}
+                </span>
                 <label className="flex flex-col gap-1 text-[12px] text-text-muted">
                   Название следующего спринта
                   <input
