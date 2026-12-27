@@ -1,14 +1,15 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
-import Link from 'next/link';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChevronLeft, Loader2, Mic, Square } from 'lucide-react';
+import { Loader2, Mic, Square } from 'lucide-react';
 import { SectionHeader } from '@/components/ui/desk-ui/SectionHeader';
 import { TextArea } from '@/components/ui/desk-ui/TextArea';
 import { TextInput } from '@/components/ui/desk-ui/TextInput';
 import { Button } from '@/components/ui/desk-ui/Button';
+import { NotchedPanel } from '@/components/ui/desk-ui/NotchedPanel';
 import { ToggleSwitch } from '@/components/ui/desk-ui/ToggleSwitch';
+import { cn } from '@/lib/cn';
 import { OrbitLoader } from '@/components/shared/OrbitLoader';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useData } from '@/contexts/DataContext';
@@ -28,6 +29,14 @@ import {
   type BoardSetupSettings,
 } from '@/lib/boardOnboarding';
 import { markCreateTaskHighlight } from '@/lib/onboardingHighlight';
+
+const WAVEFORM_BAR_COUNT = 44;
+
+function formatRecordingTime(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
 
 const CONTEXT_PROMPTS = [
   'Чем занимается команда или проект?',
@@ -99,12 +108,130 @@ export function BoardOnboardingFlow() {
     stop: stopRec,
   } = useVoiceRecorder({ initData: initDataValue, onTranscribed: handleTranscribed });
 
+  const [waveformBars, setWaveformBars] = useState<number[]>(() =>
+    new Array(WAVEFORM_BAR_COUNT).fill(3),
+  );
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const animFrameRef = useRef<number | null>(null);
+  const timerIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const dataArrayRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+
   // Автостоп записи через 60 секунд — ограничивает размер аудио и время STT.
   useEffect(() => {
     if (recState !== 'recording') return;
     const timer = setTimeout(() => stopRec(), 60_000);
     return () => clearTimeout(timer);
   }, [recState, stopRec]);
+
+  // Таймер и волна во время записи — как в «Создать задачу».
+  useEffect(() => {
+    if (recState === 'recording') {
+      setRecordingSeconds(0);
+      timerIntervalRef.current = setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+
+      const setupAnalyser = async () => {
+        try {
+          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          const AudioContextCtor =
+            window.AudioContext ||
+            (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AudioContextCtor) return;
+          const audioContext = new AudioContextCtor();
+          audioContextRef.current = audioContext;
+          const analyser = audioContext.createAnalyser();
+          analyser.fftSize = 256;
+          analyserRef.current = analyser;
+          const bufferLength = analyser.frequencyBinCount;
+          dataArrayRef.current = new Uint8Array(bufferLength);
+
+          const source = audioContext.createMediaStreamSource(stream);
+          sourceRef.current = source;
+          source.connect(analyser);
+          if (audioContext.state === 'suspended') {
+            await audioContext.resume();
+          }
+        } catch (err) {
+          console.error('onboarding: failed to setup audio analyser', err);
+        }
+      };
+      void setupAnalyser();
+
+      let frameId: number | null = null;
+      let isCancelled = false;
+
+      const updateWaveform = () => {
+        if (isCancelled || recState !== 'recording') return;
+        if (analyserRef.current && dataArrayRef.current) {
+          analyserRef.current.getByteFrequencyData(dataArrayRef.current);
+          const data = dataArrayRef.current;
+          const step = Math.floor(data.length / WAVEFORM_BAR_COUNT);
+          const bars = new Array(WAVEFORM_BAR_COUNT).fill(0).map((_, i) => {
+            let sum = 0;
+            for (let j = 0; j < step; j++) {
+              const idx = i * step + j;
+              if (idx < data.length) sum += data[idx];
+            }
+            const avg = sum / step;
+            return Math.max(3, Math.min(28, (avg / 255) * 25 + 3));
+          });
+          setWaveformBars(bars);
+        }
+        frameId = requestAnimationFrame(updateWaveform);
+      };
+
+      frameId = requestAnimationFrame(updateWaveform);
+      animFrameRef.current = frameId;
+
+      return () => {
+        isCancelled = true;
+        if (frameId !== null) {
+          cancelAnimationFrame(frameId);
+          animFrameRef.current = null;
+        }
+        if (timerIntervalRef.current) {
+          clearInterval(timerIntervalRef.current);
+          timerIntervalRef.current = null;
+        }
+        if (sourceRef.current) {
+          try {
+            sourceRef.current.disconnect();
+          } catch {
+            // ignore
+          }
+          sourceRef.current = null;
+        }
+        if (audioContextRef.current) {
+          try {
+            audioContextRef.current.close();
+          } catch {
+            // ignore
+          }
+          audioContextRef.current = null;
+        }
+        analyserRef.current = null;
+        dataArrayRef.current = null;
+      };
+    }
+
+    if (animFrameRef.current !== null) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (timerIntervalRef.current) {
+      clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
+    if (recState === 'idle' || recState === 'error') {
+      setWaveformBars(new Array(WAVEFORM_BAR_COUNT).fill(3));
+      setRecordingSeconds(0);
+    }
+    return undefined;
+  }, [recState]);
 
   // Префикс следует за названием, пока пользователь не правил его вручную.
   useEffect(() => {
@@ -259,7 +386,7 @@ export function BoardOnboardingFlow() {
         cognitive_budget_enabled: data.settings.cognitive_budget_enabled === true,
         deadline_signals_enabled: data.settings.deadline_signals_enabled === true,
       });
-      setFallbackNote(Boolean(data.fallback) && rawContext.length >= 20);
+      setFallbackNote(Boolean(data.fallback));
     } catch {
       setSummary(rawContext.slice(0, BOARD_SUMMARY_MAX_LENGTH));
       setSettings({ ...DEFAULT_BOARD_SETTINGS });
@@ -398,56 +525,91 @@ export function BoardOnboardingFlow() {
 
             <section>
               <SectionHeader title="Контекст доски" />
-              <p className="mb-2 text-[13px] leading-5 text-text-muted">
-                Расскажите о проекте, задачах и правилах работы — мы сократим текст и предложим
-                настройки.
-              </p>
-              <TextArea
-                corner="panel"
-                value={context}
-                onChange={setContext}
-                placeholder="Например: делаем мобильное приложение, работаем спринтами по две недели…"
-                maxLength={BOARD_SETUP_MAX_CONTEXT_LENGTH}
-                disabled={analyzing || submitting}
-              />
+              <div className="relative">
+                <TextArea
+                  corner="panel"
+                  value={context}
+                  onChange={setContext}
+                  placeholder="Расскажите о проекте, задачах и правилах работы — я запомню контекст, его можно будет поправить в любой момент."
+                  maxLength={BOARD_SETUP_MAX_CONTEXT_LENGTH}
+                  disabled={analyzing || submitting || recording}
+                  aria-label="Контекст доски"
+                  className={cn(
+                    'min-h-[160px] pr-14',
+                    recording && 'pointer-events-none opacity-0',
+                  )}
+                />
+                {recording && (
+                  <div className="pointer-events-none absolute inset-0 flex items-center gap-2.5 px-3 pr-16">
+                    <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-red-500" />
+                    <span className="shrink-0 text-sm tabular-nums text-text-muted">
+                      {formatRecordingTime(recordingSeconds)}
+                    </span>
+                    <div className="flex flex-1 items-center gap-[3px] overflow-hidden">
+                      {waveformBars.map((height, index) => (
+                        <span
+                          key={index}
+                          className="shrink-0 rounded-sm"
+                          style={{
+                            width: 3,
+                            height: `${height}px`,
+                            backgroundColor: 'var(--color-accent-amber)',
+                            opacity: height <= 3 ? 0.3 : 0.9,
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <NotchedPanel
+                  corner="action"
+                  radius={4}
+                  notch={8}
+                  borderWidth={1}
+                  border={recording ? 'var(--color-error)' : 'var(--color-line-strong)'}
+                  fill="#101010"
+                  className="absolute bottom-2 right-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (recording) stopRec();
+                      else if (!voiceDisabled) void startRec();
+                    }}
+                    disabled={voiceDisabled}
+                    className="flex items-center justify-center p-3 transition-all active:scale-95"
+                    style={{
+                      width: 44,
+                      height: 44,
+                      opacity: voiceDisabled ? 0.32 : 1,
+                      cursor: voiceDisabled ? 'not-allowed' : 'pointer',
+                      color: voiceDisabled
+                        ? 'var(--color-text-muted)'
+                        : 'var(--color-text-primary)',
+                    }}
+                    aria-label={recording ? 'Остановить запись' : 'Голосовой ввод'}
+                  >
+                    {recording ? (
+                      <Square className="h-4 w-4 fill-current" />
+                    ) : processing ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Mic className="h-4 w-4" />
+                    )}
+                  </button>
+                </NotchedPanel>
+              </div>
               <div className="mt-1.5 flex items-center justify-between gap-2 text-[12px] text-text-faint">
                 <span>
                   {context.length}/{BOARD_SETUP_MAX_CONTEXT_LENGTH}
                 </span>
-                <span>голосом — до 60 секунд</span>
-              </div>
-
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <Button
-                  variant="outline"
-                  type="button"
-                  className="h-10"
-                  onClick={() => {
-                    if (recording) stopRec();
-                    else if (!processing) void startRec();
-                  }}
-                  disabled={voiceDisabled}
-                >
-                  {recording ? (
-                    <>
-                      <Square className="h-4 w-4" />
-                      Остановить запись
-                    </>
-                  ) : processing ? (
-                    <>
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Распознаём…
-                    </>
-                  ) : (
-                    <>
-                      <Mic className="h-4 w-4" />
-                      Записать голосом
-                    </>
-                  )}
-                </Button>
-                {recording && (
-                  <span className="text-[12px] text-text-muted">Идёт запись…</span>
-                )}
+                <span>
+                  {recording
+                    ? 'Идёт запись…'
+                    : processing
+                      ? 'Распознаём…'
+                      : 'Текстом или голосом до 60 сек.'}
+                </span>
               </div>
               {recState === 'error' && recError && (
                 <p className="mt-2 text-[12px] leading-4 text-red-400">
@@ -477,28 +639,12 @@ export function BoardOnboardingFlow() {
                 onClick={() => void handleSkip()}
                 disabled={!canSkip}
               >
-                {submitting ? 'Создаём…' : 'Пропустить и создать с настройками по умолчанию'}
+                {submitting ? 'Создаём…' : 'Пропустить и создать по умолчанию'}
               </Button>
               <p className="text-center text-[12px] leading-4 text-text-faint">
                 Настройки можно изменить позже: Стол → нужная доска → Редактировать.
               </p>
-              <Link
-                href="/board/create/manual"
-                className="text-center text-[12px] leading-4 text-text-muted underline"
-              >
-                Настроить вручную: коллеги, документы, ссылки
-              </Link>
             </div>
-
-            {hasBoards && (
-              <button
-                type="button"
-                onClick={() => router.back()}
-                className="flex items-center justify-center gap-1 py-2 text-[13px] text-text-muted"
-              >
-                <ChevronLeft className="h-4 w-4" /> Назад
-              </button>
-            )}
           </>
         ) : (
           <>

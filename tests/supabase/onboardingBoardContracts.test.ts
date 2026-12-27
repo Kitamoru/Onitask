@@ -93,9 +93,12 @@ describe('AST: онбординг новой доски', () => {
     expect(hasCall(source, 'useVoiceRecorder')).toBe(true);
     expect(hasCall(source, 'fetch', '/api/ai/board-setup')).toBe(true);
     expect(hasCall(source, 'fetch', '/api/workspaces/slug-availability')).toBe(true);
-    expect(hasJsxAttribute(source, 'Link', 'href')).toBe(true);
-    expect(hasJsxText(source, 'Пропустить и создать с настройками по умолчанию')).toBe(true);
-    expect(hasJsxText(source, 'Настроить вручную')).toBe(true);
+    expect(hasJsxText(source, 'Пропустить и создать по умолчанию')).toBe(true);
+    expect(hasJsxText(source, 'Расскажите о проекте, задачах и правилах работы')).toBe(true);
+    expect(hasJsxText(source, 'Текстом или голосом до 60 сек.')).toBe(true);
+    expect(hasJsxText(source, 'Настроить вручную')).toBe(false);
+    expect(hasJsxText(source, 'Записать голосом')).toBe(false);
+    expect(hasJsxAttribute(source, 'Link', 'href')).toBe(false);
   });
 
   it('AiTaskCreator передаёт highlightCreate в BottomMenu', () => {

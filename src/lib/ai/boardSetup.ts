@@ -21,7 +21,6 @@ export {
   type BoardSetupSettings,
 } from '../boardOnboarding';
 
-export const BOARD_SETUP_MIN_CONTEXT_LENGTH = 20;
 export const BOARD_SETUP_TIMEOUT_MS = 12000;
 
 export type BoardSetupProvider = 'neuraldeep' | 'groq' | 'fallback';
@@ -74,7 +73,7 @@ export function buildBoardSetupPrompt(name: string | null | undefined, context: 
     '2. Определи 4 флага настроек. Ставь true ТОЛЬКО при явных признаках в рассказе:',
     '   - sprint_enabled: спринты, итерации, недельные/двухнедельные циклы планирования;',
     '   - story_points_enabled: оценка задач, story points, часы/трудозатраты, сложность;',
-    '   - cognitive_budget_enabled: команда из нескольких человек, распределение нагрузки, перегруз;',
+    '   - cognitive_budget_enabled: пользователь ЯВНО говорит о контроле нагрузки, когнитивном бюджете, перегрузе или распределении нагрузки; простое упоминание команды или нескольких человек — НЕ признак;',
     '   - deadline_signals_enabled: дедлайны, сроки, просрочки, контроль сроков.',
     '   Если признака нет — false (не угадывай).',
     '',
@@ -133,7 +132,7 @@ export async function analyzeBoardSetup(input: {
   context: string;
 }): Promise<BoardSetupResult> {
   const context = String(input.context ?? '').trim();
-  if (!context || context.length < BOARD_SETUP_MIN_CONTEXT_LENGTH) {
+  if (!context) {
     return fallbackResult(context);
   }
 

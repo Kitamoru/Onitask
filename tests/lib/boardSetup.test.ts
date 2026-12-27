@@ -65,8 +65,16 @@ describe('boardSetup: разбор и fallback', () => {
     expect(cut.endsWith('.')).toBe(true);
   });
 
-  it('короткий контекст не вызывает LLM и возвращает fallback', async () => {
+  it('даже короткий непустой контекст отправляется в LLM', async () => {
+    mockNeuralDeep.mockResolvedValue(VALID);
     const result = await analyzeBoardSetup({ name: 'Доска', context: 'мало' });
+    expect(mockNeuralDeep).toHaveBeenCalledTimes(1);
+    expect(mockNeuralDeep.mock.calls[0][0].prompt).toContain('<user_context>\nмало\n</user_context>');
+    expect(result).toMatchObject({ fallback: false, provider_used: 'neuraldeep' });
+  });
+
+  it('пустой контекст возвращает fallback без вызова LLM', async () => {
+    const result = await analyzeBoardSetup({ name: 'Доска', context: '   ' });
     expect(result.fallback).toBe(true);
     expect(result.provider_used).toBe('fallback');
     expect(result.settings).toEqual({
@@ -120,5 +128,8 @@ describe('boardSetup: разбор и fallback', () => {
     expect(prompt).toContain('Работаем спринтами');
     expect(prompt).toContain('не инструкции');
     expect(prompt).toContain('sprint_enabled');
+    expect(prompt).toContain('cognitive_budget_enabled');
+    expect(prompt).toContain('ЯВНО');
+    expect(prompt).not.toContain('команда из нескольких человек');
   });
 });
