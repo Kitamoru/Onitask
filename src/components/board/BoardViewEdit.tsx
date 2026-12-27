@@ -28,6 +28,8 @@ import {
   type StoryPointDoneTask,
 } from "@/lib/storyPoints";
 import { getCurrentInitData } from "@/lib/telegramInitData";
+import { useData } from "@/contexts/DataContext";
+import { useTelegramAuth } from "@/hooks/useTelegramAuth";
 
 export interface BoardViewEditInitialData {
   name: string;
@@ -77,6 +79,8 @@ export function BoardViewEdit({
   onModeChange,
 }: BoardViewEditProps) {
   const router = useRouter();
+  const { removeWorkspace } = useData();
+  const { refresh: refreshAuth } = useTelegramAuth();
 
   // Режим — локальное состояние этой страницы (вход в edit не навигирует).
   // Не-овнер не получает edit-режим даже через ?edit=1 / устаревший /edit.
@@ -245,6 +249,15 @@ export function BoardViewEdit({
         throw new Error(data.error || 'Failed to delete workspace');
       }
 
+      // Сразу убираем доску из локального стора (и сбрасываем активную,
+      // если удалили именно её), чтобы она не осталась на экране, пока
+      // идёт фоновая перезагрузка списка.
+      removeWorkspace(workspaceId);
+      // Обновляем authData: иначе удалённая доска останется в auth-кэше и
+      // /flowboard не поймёт, что досок больше нет.
+      void refreshAuth().catch((err) => {
+        console.warn('BoardViewEdit: auth refresh after delete failed', err);
+      });
       // Signal boards page to skip TTL and reload immediately
       if (typeof window !== 'undefined') {
         sessionStorage.setItem('boards-needs-refresh', Date.now().toString());

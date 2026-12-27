@@ -69,9 +69,12 @@ export default function BoardsPage() {
     if (authLoading) return;
     if (!needDataRefreshRef.current) return;
     needDataRefreshRef.current = false;
-    void loadBoardsData(state.activeWorkspaceId ?? undefined);
+    // Полная загрузка без workspace_id: после удаления/выхода из доски
+    // активный id может указывать на уже недоступную доску — запрос с ним
+    // отвечал 404 workspace_not_found и список оставался старым.
+    void loadBoardsData(undefined, { force: true });
     void queryClient.invalidateQueries({ queryKey: BOARD_COUNTS_QUERY_KEY });
-  }, [authLoading, loadBoardsData, queryClient, state.activeWorkspaceId]);
+  }, [authLoading, loadBoardsData, queryClient]);
 
   const workspaces = state.workspaces.items;
   const statsLoading = countsQuery.isPending && !counts;

@@ -161,7 +161,7 @@ const initialState: DataStore = {
   _firstLoadDone: false,
 };
 
-function dataReducer(state: DataStore, action: Action): DataStore {
+export function dataReducer(state: DataStore, action: Action): DataStore {
   switch (action.type) {
     case 'SET_TASKS': {
       const invalid = action.payload.filter((t) => !t || !t.id);
@@ -248,14 +248,25 @@ function dataReducer(state: DataStore, action: Action): DataStore {
         ...state,
         workspaces: { items: action.payload, lastUpdated: Date.now() },
       };
-    case 'REMOVE_WORKSPACE':
+    case 'REMOVE_WORKSPACE': {
+      const wasActive = state.activeWorkspaceId === action.payload;
       return {
         ...state,
         workspaces: {
           items: state.workspaces.items.filter((w) => w.id !== action.payload),
           lastUpdated: Date.now(),
         },
+        activeWorkspaceId: wasActive ? null : state.activeWorkspaceId,
+        // Удалённая активная доска не должна оставлять свои задачи/метрики
+        // на экране и в снимке.
+        ...(wasActive
+          ? {
+              tasks: { items: [], lastUpdated: null },
+              metrics: { data: null, lastUpdated: null },
+            }
+          : {}),
       };
+    }
     case 'SET_WORKERS':
       return {
         ...state,
@@ -955,8 +966,13 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           dataError,
           pendingLoads,
         }),
-        removeWorkspace: (workspaceId: string) =>
-          dispatch({ type: 'REMOVE_WORKSPACE', payload: workspaceId }),
+        removeWorkspace: (workspaceId: string) => {
+          if (activeWorkspaceIdRef.current === workspaceId) {
+            activeWorkspaceIdRef.current = null;
+            setSnapshot(null);
+          }
+          dispatch({ type: 'REMOVE_WORKSPACE', payload: workspaceId });
+        },
       }}
     >
       {children}
