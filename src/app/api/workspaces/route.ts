@@ -685,6 +685,18 @@ export async function POST(req: NextRequest) {
         console.error('workspaces: worker creation error', workerError);
       }
 
+      // 4a. Новая доска сразу становится активной для пользователя: иначе
+      // refresh() после создания вернёт старую last_active_workspace_id, и
+      // приложение переключится на прежнюю доску вместо только что созданной.
+      const { error: activeError } = await supabase
+        .from('profiles')
+        .update({ last_active_workspace_id: workspaceId })
+        .eq('id', profileId);
+
+      if (activeError) {
+        console.error('workspaces: set last_active_workspace_id error', activeError);
+      }
+
       // 4b. Add coworking members (colleagues from other boards)
       if (coworking_members && coworking_members.length > 0) {
         // Fetch display_name for each colleague from their existing profiles
