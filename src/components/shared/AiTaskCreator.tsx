@@ -38,7 +38,10 @@ import {
   clearCreateTaskHighlight,
   readCreateTaskHighlight,
 } from '@/lib/onboardingHighlight';
-import { shouldShowBottomMenu } from '@/lib/bottomMenuVisibility';
+import {
+  isBoardCreationPath,
+  shouldShowBottomMenu,
+} from '@/lib/bottomMenuVisibility';
 
 export function AiTaskCreator() {
   const { initData } = useTelegramAuth();
@@ -47,6 +50,7 @@ export function AiTaskCreator() {
   const queryClient = useQueryClient();
   const [open, setOpen] = useState(false);
   const [highlightCreate, setHighlightCreate] = useState(false);
+  const [formInputFocused, setFormInputFocused] = useState(false);
   const pathname = usePathname();
   const { searchActive, searchFocused } = useSearchActive();
   useResetSearchOnRouteChange();
@@ -112,15 +116,60 @@ export function AiTaskCreator() {
     [loadBoardsData, state.activeWorkspaceId, queryClient],
   );
 
-  // Онбординг: скрываем bottom menu, пока пользователь не создал ни одну
-  // доску, а также на экранах создания доски (в том числе при открытой
-  // клавиатуре — меню иначе всплывает над ней в resize-режиме WebView).
+  // На экране создания доски меню скрывается, как только пользователь
+  // открывает клавиатуру. Ориентируемся на фокус в поле ввода: это работает
+  // и там, где Telegram не присылает сжатый viewport (iOS/десктоп), в отличие
+  // от разницы viewportStableHeight - viewportHeight.
+  useEffect(() => {
+    if (!isBoardCreationPath(pathname)) {
+      setFormInputFocused(false);
+      return;
+    }
+    const isEditable = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false;
+      if (target.isContentEditable) return true;
+      if (target.tagName === 'TEXTAREA') return true;
+      if (target.tagName === 'INPUT') {
+        const type = (target as HTMLInputElement).type;
+        return ![
+          'button',
+          'submit',
+          'reset',
+          'checkbox',
+          'radio',
+          'file',
+          'range',
+          'color',
+          'image',
+        ].includes(type);
+      }
+      return false;
+    };
+    const handleFocusIn = (event: FocusEvent) => {
+      if (isEditable(event.target)) setFormInputFocused(true);
+    };
+    const handleFocusOut = (event: FocusEvent) => {
+      const next = event.relatedTarget;
+      if (!next || !isEditable(next)) setFormInputFocused(false);
+    };
+    document.addEventListener('focusin', handleFocusIn);
+    document.addEventListener('focusout', handleFocusOut);
+    return () => {
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('focusout', handleFocusOut);
+    };
+  }, [pathname]);
+
+  // У нового пользователя без досок меню нет вообще до создания первой
+  // доски. У пользователя с досками на экране создания доски оно есть и
+  // прячется при открытой клавиатуре/поиске.
   const showBottomMenu = shouldShowBottomMenu({
     workspacesCount: state.workspaces.items.length,
     pathname,
     searchActive,
     searchFocused,
     keyboardOpen,
+    formInputFocused,
   });
 
   return (

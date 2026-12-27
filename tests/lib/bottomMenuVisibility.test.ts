@@ -10,23 +10,36 @@ const base = {
   searchActive: false,
   searchFocused: false,
   keyboardOpen: false,
+  formInputFocused: false,
 };
 
 describe('bottomMenuVisibility', () => {
   it('новому пользователю без досок меню не показывается ни на одном экране', () => {
-    for (const pathname of ['/', '/flowboard', '/boards', '/settings', '/calendar']) {
+    for (const pathname of ['/', '/flowboard', '/boards', '/settings', '/calendar', '/board/create']) {
       expect(shouldShowBottomMenu({ ...base, workspacesCount: 0, pathname })).toBe(false);
     }
+    expect(
+      shouldShowBottomMenu({
+        ...base,
+        workspacesCount: 0,
+        pathname: '/board/create',
+        formInputFocused: true,
+        keyboardOpen: true,
+      }),
+    ).toBe(false);
   });
 
-  it('на экранах создания доски меню скрыто даже при наличии досок и закрытой клавиатуре', () => {
+  it('у пользователя с досками на создании доски меню есть, но скрывается при клавиатуре', () => {
     expect(isBoardCreationPath('/board/create')).toBe(true);
     expect(isBoardCreationPath('/board/create/manual')).toBe(true);
     expect(isBoardCreationPath('/board/create/')).toBe(true);
     expect(isBoardCreationPath('/flowboard')).toBe(false);
 
-    expect(shouldShowBottomMenu({ ...base, pathname: '/board/create' })).toBe(false);
-    expect(shouldShowBottomMenu({ ...base, pathname: '/board/create/manual' })).toBe(false);
+    expect(shouldShowBottomMenu({ ...base, pathname: '/board/create' })).toBe(true);
+    expect(shouldShowBottomMenu({ ...base, pathname: '/board/create/manual' })).toBe(true);
+    expect(
+      shouldShowBottomMenu({ ...base, pathname: '/board/create', formInputFocused: true }),
+    ).toBe(false);
     expect(
       shouldShowBottomMenu({ ...base, pathname: '/board/create', keyboardOpen: true }),
     ).toBe(false);
