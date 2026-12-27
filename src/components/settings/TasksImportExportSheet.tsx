@@ -344,6 +344,10 @@ export function TasksImportExportSheet({
             </div>
           )}
         </section>
+
+        <Button variant="outline" onClick={onClose}>
+          Закрыть
+        </Button>
       </div>
     </BottomSheet>
   );

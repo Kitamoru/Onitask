@@ -1,4 +1,4 @@
-// Подсказка про агентный сценарий (MCP) в листе «Импорт и экспорт».
+// Подсказка про агентный сценарий (MCP) и кнопка «Закрыть» в листе «Импорт и экспорт».
 // Это текстовый детектор UI-контента; поведение MCP-инструментов проверяется
 // их собственными тестами (tests/api/mcp, tests/lib/agent*).
 import { describe, it, expect } from 'vitest';
@@ -17,7 +17,13 @@ describe('TasksImportExportSheet: подсказка про агента по MC
     expect(sheet).toContain('create_task');
     expect(sheet).toContain('до 50 задач в минуту на агента');
     expect(sheet).toContain('CSV/JSON');
-    expect(sheet).not.toContain('Закрыть');
+  });
+
+  it('внизу листа есть кнопка «Закрыть», которая вызывает onClose', () => {
+    expect(sheet).toMatch(/<Button[^>]*onClick=\{onClose\}[^>]*>\s*Закрыть\s*<\/Button>/);
+    expect(sheet.indexOf('onClick={onClose}')).toBeGreaterThan(
+      sheet.lastIndexOf('</section>'),
+    );
   });
 
   it('кнопка входа в лист остаётся в настройках под «Мои коллеги»', () => {

@@ -941,8 +941,11 @@ export function FlowBoard({
        {/* Поле поиска по задачам (ONIT-105) */}
        {searchSlot}
 
-       {/* Task statuses section — 2-column grid (скрыта на время поиска) */}
-       {!searchActive && taskStatuses.length > 0 && (
+       {/* Всё, что ниже поиска, скрывается на время поиска — как на «Столе». */}
+       {!searchActive && (
+         <>
+       {/* Task statuses section — 2-column grid */}
+       {taskStatuses.length > 0 && (
          <div className="flex flex-col gap-4">
            <DeskSectionHeader title="Статусы задач" />
            <div
@@ -965,7 +968,7 @@ export function FlowBoard({
         </div>
       )}
 
-      {/* Team members section — always visible */}
+      {/* Team members section */}
       <div className="flex flex-col gap-4">
         <DeskSectionHeader title="Участники" />
         <div className="flex flex-col gap-3">
@@ -984,7 +987,7 @@ export function FlowBoard({
         </Button>
       </div>
 
-      {/* Agents section — always visible for add agent CTA */}
+      {/* Agents section */}
       <div className="flex flex-col gap-4">
         <DeskSectionHeader title="Агенты" />
         <div className="flex flex-col gap-3">
@@ -996,6 +999,8 @@ export function FlowBoard({
           Добавить агента
         </Button>
       </div>
+         </>
+       )}
 
       {/* ─── Sprint Sheets ─────────────────────────────────────── */}
       {sprintEnabled && (
