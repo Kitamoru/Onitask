@@ -13,8 +13,10 @@ import { createServerClient } from '../../../../../../lib/supabase';
 import {
   authenticateRequest,
   extractInitData,
+  getActiveWorkerInWorkspace,
   isWorkspaceMember,
 } from '../../../../../../lib/api-auth';
+import { canManageSprints } from '../../../../../../lib/sprintComplete';
 
 /** Единый 404: спринта нет или нет доступа. */
 function sprintNotFound() {
@@ -61,6 +63,15 @@ export async function PATCH(
     // (resource-scoped — не «первый активный воркер», недетерминированный).
     if (!(await isWorkspaceMember(auth.profileId!, sprint.workspace_id))) {
       return sprintNotFound();
+    }
+
+    // Права: активировать спринт может только owner/admin воркспейса.
+    const actor = await getActiveWorkerInWorkspace(auth.profileId!, sprint.workspace_id);
+    if (!actor || !canManageSprints(actor.role)) {
+      return NextResponse.json(
+        { error: 'Активировать спринт может только владелец или администратор' },
+        { status: 403 },
+      );
     }
 
     if (sprint.status !== 'planning') {

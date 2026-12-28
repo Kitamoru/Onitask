@@ -17,8 +17,10 @@ import {
   authenticateRequest,
   extractInitData,
   getUserWorkspaceIds,
+  getActiveWorkerInWorkspace,
   isWorkspaceMember,
 } from '../../../../lib/api-auth';
+import { canManageSprints } from '../../../../lib/sprintComplete';
 
 // ─── GET /api/sprints — List sprints ─────────────────────────────────────────
 
@@ -132,6 +134,15 @@ export async function POST(request: NextRequest) {
     if (!(await isWorkspaceMember(auth.profileId!, targetWorkspaceId))) {
       return NextResponse.json(
         { error: 'Доступ запрещён: вы не являетесь участником этого workspace' },
+        { status: 403 },
+      );
+    }
+
+    // Права: создавать спринт может только owner/admin воркспейса.
+    const actor = await getActiveWorkerInWorkspace(auth.profileId!, targetWorkspaceId);
+    if (!actor || !canManageSprints(actor.role)) {
+      return NextResponse.json(
+        { error: 'Создавать спринт может только владелец или администратор' },
         { status: 403 },
       );
     }

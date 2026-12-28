@@ -18,8 +18,10 @@ import { createServerClient } from '../../../../../lib/supabase';
 import {
   authenticateRequest,
   extractInitData,
+  getActiveWorkerInWorkspace,
   isWorkspaceMember,
 } from '../../../../../lib/api-auth';
+import { canManageSprints } from '../../../../../lib/sprintComplete';
 import type { Database } from '../../../../../types/supabase';
 
 type SprintUpdate = Database['public']['Tables']['sprints']['Update'];
@@ -92,6 +94,15 @@ export async function PATCH(
     // (resource-scoped — не «первый активный воркер», недетерминированный).
     if (!(await isWorkspaceMember(auth.profileId!, existing.workspace_id))) {
       return sprintNotFound();
+    }
+
+    // Права: изменять спринт может только owner/admin воркспейса.
+    const actor = await getActiveWorkerInWorkspace(auth.profileId!, existing.workspace_id);
+    if (!actor || !canManageSprints(actor.role)) {
+      return NextResponse.json(
+        { error: 'Изменять спринт может только владелец или администратор' },
+        { status: 403 },
+      );
     }
 
     const { data: sprint, error: sprintError } = await supabase
@@ -185,6 +196,15 @@ export async function DELETE(
     // Tenancy: активное членство профиля в воркспейсе самого спринта.
     if (!(await isWorkspaceMember(auth.profileId!, existing.workspace_id))) {
       return sprintNotFound();
+    }
+
+    // Права: удалять спринт может только owner/admin воркспейса.
+    const actor = await getActiveWorkerInWorkspace(auth.profileId!, existing.workspace_id);
+    if (!actor || !canManageSprints(actor.role)) {
+      return NextResponse.json(
+        { error: 'Удалять спринт может только владелец или администратор' },
+        { status: 403 },
+      );
     }
 
     // Physically delete the sprint row

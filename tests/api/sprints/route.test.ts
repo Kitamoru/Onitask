@@ -5,6 +5,7 @@ const mockAuthenticateRequest = vi.hoisted(() => vi.fn());
 const mockExtractInitData = vi.hoisted(() => vi.fn());
 const mockGetUserWorkspaceIds = vi.hoisted(() => vi.fn());
 const mockIsWorkspaceMember = vi.hoisted(() => vi.fn());
+const mockGetActiveWorkerInWorkspace = vi.hoisted(() => vi.fn());
 const mockCreateServerClient = vi.hoisted(() => vi.fn());
 
 vi.mock('@core/api-auth', () => ({
@@ -12,6 +13,7 @@ vi.mock('@core/api-auth', () => ({
   extractInitData: mockExtractInitData,
   getUserWorkspaceIds: mockGetUserWorkspaceIds,
   isWorkspaceMember: mockIsWorkspaceMember,
+  getActiveWorkerInWorkspace: mockGetActiveWorkerInWorkspace,
 }));
 vi.mock('@core/supabase', () => ({ createServerClient: mockCreateServerClient }));
 
@@ -42,6 +44,13 @@ describe('POST /api/sprints — task assignment', () => {
     mockAuthenticateRequest.mockResolvedValue({ authenticated: true, profileId: 'profile-1' });
     mockGetUserWorkspaceIds.mockResolvedValue(['ws-1']);
     mockIsWorkspaceMember.mockResolvedValue(true);
+    mockGetActiveWorkerInWorkspace.mockResolvedValue({
+      id: 'worker-1',
+      workspace_id: 'ws-1',
+      source_id: 'profile-1',
+      type: 'human',
+      role: 'owner',
+    });
   });
 
   it('accepts camelCase taskIds and persists sprint_id on selected tasks', async () => {
@@ -58,5 +67,44 @@ describe('POST /api/sprints — task assignment', () => {
     expect(supabase.taskTable.update).toHaveBeenCalledWith({ sprint_id: 'sprint-1' });
     expect(updateBuilder.in).toHaveBeenCalledWith('id', ['task-1', 'task-2']);
     expect(updateBuilder.in().eq).toHaveBeenCalledWith('workspace_id', 'ws-1');
+  });
+
+  it('member/viewer не может создать спринт — 403, owner/admin могут', async () => {
+    for (const role of ['member', 'viewer']) {
+      vi.clearAllMocks();
+      mockExtractInitData.mockResolvedValue('init-data');
+      mockAuthenticateRequest.mockResolvedValue({ authenticated: true, profileId: 'profile-1' });
+      mockGetUserWorkspaceIds.mockResolvedValue(['ws-1']);
+      mockIsWorkspaceMember.mockResolvedValue(true);
+      mockGetActiveWorkerInWorkspace.mockResolvedValue({ id: 'worker-1', role });
+      const supabase = buildSupabase();
+      mockCreateServerClient.mockReturnValue(supabase);
+
+      const response = await POST(request({
+        workspace_id: 'ws-1', name: 'Sprint 1', start_date: '2026-09-25', end_date: '2026-10-02',
+      }));
+
+      expect(response.status).toBe(403);
+      const json = await response.json();
+      expect(json.error).toContain('владелец или администратор');
+      expect(supabase.sprintTable.insert).not.toHaveBeenCalled();
+    }
+
+    for (const role of ['owner', 'admin']) {
+      vi.clearAllMocks();
+      mockExtractInitData.mockResolvedValue('init-data');
+      mockAuthenticateRequest.mockResolvedValue({ authenticated: true, profileId: 'profile-1' });
+      mockGetUserWorkspaceIds.mockResolvedValue(['ws-1']);
+      mockIsWorkspaceMember.mockResolvedValue(true);
+      mockGetActiveWorkerInWorkspace.mockResolvedValue({ id: 'worker-1', role });
+      const supabase = buildSupabase();
+      mockCreateServerClient.mockReturnValue(supabase);
+
+      const response = await POST(request({
+        workspace_id: 'ws-1', name: 'Sprint 1', start_date: '2026-09-25', end_date: '2026-10-02',
+      }));
+
+      expect(response.status).toBe(201);
+    }
   });
 });
