@@ -241,7 +241,7 @@ export function buildHeader(
     case 'escalation':
       return `🆘 Эскалация · <b>${id}</b>`;
     case 'checkpoint':
-      return `⏸ Промежуточный результат · <b>${id}</b>`;
+      return `⏸ Промежуточный итог · <b>${id}</b>`;
     case 'escalation_resolved':
       return `✅ Эскалация <b>${id}</b> снята`;
     case 'deadline':

@@ -397,7 +397,7 @@ describe('ONIT-71: карточка контрольной точки', () => {
       }),
       'checkpoint',
     );
-    expect(res.text).toContain('⏸ Промежуточный результат · <b>ONI-42</b>');
+    expect(res.text).toContain('⏸ Промежуточный итог · <b>ONI-42</b>');
     expect(res.text).toContain('Отчёт: Подробный отчёт агента');
     expect(res.text).toContain('Следующее действие: Жду подтверждения структуры');
     expect(res.text).toContain('Продолжить, принять или вернуть с комментарием — в приложении.');

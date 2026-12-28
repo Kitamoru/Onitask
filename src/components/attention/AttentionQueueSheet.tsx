@@ -846,10 +846,9 @@ export function AttentionQueueSheet({
       {/* ONIT-71: карточка контрольной точки */}
       <BottomSheet open={subSheet?.kind === 'checkpoint'} onClose={closeSub} stacked>
         <div className="flex flex-col gap-4 px-4 pb-6">
-          <BackToQueue onClick={closeSub} />
           <div className="flex flex-col gap-1">
             <h3 className="text-[17px] font-semibold text-text">
-              Промежуточный результат — продолжить?
+              Промежуточный итог — продолжить?
             </h3>
             <p className="font-mono text-xs text-text-muted">
               {subSheet ? (subSheet.item.full_id ?? subSheet.item.title) : ''}
@@ -910,6 +909,7 @@ export function AttentionQueueSheet({
             maxLength={MAX_ANSWER_LENGTH}
             disabled={isPending}
             aria-label="Комментарий к контрольной точке"
+            className="min-h-[88px]"
           />
           {actionError && (
             <p className="text-xs text-[var(--color-priority-red-text)]" role="alert">
@@ -958,7 +958,7 @@ export function AttentionQueueSheet({
             </p>
           </div>
           <Button variant="outline" disabled={isPending} onClick={closeSub}>
-            Отмена
+            Назад
           </Button>
         </div>
       </BottomSheet>

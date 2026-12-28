@@ -74,7 +74,7 @@ export const ATTENTION_ACTION_LABEL: Record<AttentionUiAction, string> = {
   open: 'Открыть задачу',
   retry: 'Попробовать снова',
   answer: 'Ответить',
-  checkpoint: 'Промежуточный результат',
+  checkpoint: 'Промежуточный итог',
   handoff: 'Передать человеку',
   return_to_work: 'Вернуть в работу',
   reassign: 'Переназначить',
@@ -197,7 +197,7 @@ export function attentionRowText(item: AttentionItem): AttentionRowText {
         l1: item.agent_name
           ? `◆ Агент «${item.agent_name}» ждёт подтверждения промежуточного результата`
           : '◆ Агент ждёт подтверждения промежуточного результата',
-        l2: 'Промежуточный результат — продолжить?',
+        l2: 'Промежуточный итог — продолжить?',
       };
     case 'waiting_agent':
       return {
