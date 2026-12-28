@@ -56,6 +56,7 @@ const SAMPLE_BY_MIME: Record<string, string> = {
   'text/csv': TEXT,
   'text/plain': TEXT,
   'text/markdown': TEXT,
+  'text/html': TEXT,
   'audio/ogg': OGG,
   'audio/mpeg': MP3,
   'image/heic': HEIC,
@@ -117,8 +118,8 @@ describe('attachments: паритет констант и чистых хелп�
       [...lib.ALLOWED_ATTACHMENT_EXTENSIONS].sort(),
     );
     expect(rt.EXTENSION_MIME).toEqual(lib.EXTENSION_MIME);
-    // 20 расширений (решение владельца, раздел 3) — страховка от «тихого» сужения
-    expect(Object.keys(rt.EXTENSION_MIME)).toHaveLength(20);
+    // 21 расширение (20 решений владельца + html для fallback create_pdf) — страховка от «тихого» сужения
+    expect(Object.keys(rt.EXTENSION_MIME)).toHaveLength(21);
   });
 
   it('extensionOf / sanitizeFilename одинаковы на грязных именах', () => {

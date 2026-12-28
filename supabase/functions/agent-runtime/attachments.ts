@@ -74,7 +74,7 @@ export const ALLOWED_EXTENSIONS = new Set([
   'doc', 'docx',
   'xls', 'xlsx',
   'ppt', 'pptx',
-  'csv', 'txt', 'md',
+  'csv', 'txt', 'md', 'html',
   'zip',
   'ogg', 'mp3',
 ]);
@@ -97,6 +97,7 @@ export const EXTENSION_MIME: Record<string, string> = {
   csv: 'text/csv',
   txt: 'text/plain',
   md: 'text/markdown',
+  html: 'text/html',
   zip: 'application/zip',
   ogg: 'audio/ogg',
   mp3: 'audio/mpeg',
@@ -189,7 +190,8 @@ export function sniffMatches(mime: string, bytes: Uint8Array): boolean {
       );
     case 'text/csv':
     case 'text/plain':
-    case 'text/markdown': {
+    case 'text/markdown':
+    case 'text/html': {
       // Текст: без бинарной магии и без NUL в первых 512 байтах
       const probe = Math.min(bytes.length, 512);
       for (let i = 0; i < probe; i += 1) {
