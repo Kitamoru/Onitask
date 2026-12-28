@@ -52,6 +52,8 @@ import { getTaskContext } from '../../../../lib/domain/agent/getTaskContext';
 import { getTaskComments } from '../../../../lib/domain/agent/getTaskComments';
 import { searchDocs } from '../../../../lib/domain/agent/searchDocs';
 import { getDoc } from '../../../../lib/domain/agent/getDoc';
+import { attachTaskFile } from '../../../../lib/domain/agent/attachTaskFile';
+import { updateDocSection } from '../../../../lib/domain/agent/updateDocSection';
 import { addRelation } from '../../../../lib/domain/agent/addRelation';
 import { removeRelation } from '../../../../lib/domain/agent/removeRelation';
 import { addComment } from '../../../../lib/domain/agent/addComment';
@@ -382,6 +384,49 @@ const TOOL_DEFINITIONS = [
         limit: { type: 'number', minimum: 1, maximum: 10 },
       },
       required: ['document_id'],
+    },
+  },
+  {
+    name: 'attach_task_file',
+    description:
+      'Attach a small UTF-8 text file (.md, .csv or .txt, max 512 KB) to a task. ' +
+      'Allowed when the agent created the task or is its assignee; max 5 attachments per task; duplicate filenames rejected. ' +
+      'Stored in task_attachments (source=mcp), visible in the task UI and via get_task_context(include_attachments=true). Costs one board quota unit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+        filename: { type: 'string', maxLength: 120, description: 'Filename ending with .md, .csv or .txt' },
+        content: { type: 'string', maxLength: 524288, description: 'UTF-8 text content (max 512 KB)' },
+      },
+      required: ['task_id', 'filename', 'content'],
+    },
+  },
+  {
+    name: 'update_doc_section',
+    description:
+      'Add or replace a short section in an existing workspace KB markdown document. ' +
+      'First call get_doc to get the document checksum and section headings. ' +
+      'heading is "Section" for a ## heading or "Parent > Child" for a ### inside it; mode=append adds to the section (creates a new ## section if missing), mode=replace replaces the section body. ' +
+      'content is concise markdown (max 4096 bytes) without # or ## headings. ' +
+      'Pass document_id + expected_checksum for an existing document. Omit document_id only to bootstrap the single board history.md when the workspace has no documents yet. ' +
+      'Reindexing runs asynchronously via doc-process; costs one board quota unit.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        document_id: {
+          type: 'string',
+          description: 'Document UUID. Omit only to bootstrap the board history.md when the workspace has no documents.',
+        },
+        heading: { type: 'string', maxLength: 120, description: 'Heading text (## section) or path "Parent > Child"' },
+        mode: { type: 'string', enum: ['append', 'replace'] },
+        content: { type: 'string', maxLength: 4096, description: 'Short markdown section content (UTF-8, max 4096 bytes)' },
+        expected_checksum: {
+          type: 'string',
+          description: 'SHA-256 checksum from get_doc; required when document_id is provided',
+        },
+      },
+      required: ['heading', 'mode', 'content'],
     },
   },
   {
@@ -887,6 +932,22 @@ async function dispatchTool(
         document_id: args.document_id as string,
         cursor: args.cursor as string | undefined,
         limit: args.limit as number | undefined,
+      });
+    case 'attach_task_file':
+      return attachTaskFile({
+        ...base,
+        task_id: args.task_id as string,
+        filename: args.filename as string,
+        content: args.content as string,
+      });
+    case 'update_doc_section':
+      return updateDocSection({
+        ...base,
+        document_id: args.document_id as string | null | undefined,
+        heading: args.heading as string,
+        mode: args.mode as 'append' | 'replace',
+        content: args.content as string,
+        expected_checksum: args.expected_checksum as string | undefined,
       });
     case 'delete_task':
       return deleteTask({

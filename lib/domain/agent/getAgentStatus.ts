@@ -36,6 +36,8 @@ export const QUOTA_BOARD_TOOLS = [
   'delete_task',
   'add_relation',
   'remove_relation',
+  'attach_task_file',
+  'update_doc_section',
 ] as const;
 
 export const QUOTA_COUNTED_TOOLS = [

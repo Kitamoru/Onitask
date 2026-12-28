@@ -18,6 +18,8 @@ const mockOpsAckCore = vi.hoisted(() => vi.fn());
 const mockOpsNackCore = vi.hoisted(() => vi.fn());
 const mockSearchDocs = vi.hoisted(() => vi.fn());
 const mockGetDoc = vi.hoisted(() => vi.fn());
+const mockAttachTaskFile = vi.hoisted(() => vi.fn());
+const mockUpdateDocSection = vi.hoisted(() => vi.fn());
 
 vi.mock('@core/shared/mcpAuth', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@core/shared/mcpAuth')>();
@@ -38,6 +40,8 @@ vi.mock('@core/domain/agent/addRelation', () => ({ addRelation: mockAddRelation 
 vi.mock('@core/domain/agent/removeRelation', () => ({ removeRelation: mockRemoveRelation }));
 vi.mock('@core/domain/agent/searchDocs', () => ({ searchDocs: mockSearchDocs }));
 vi.mock('@core/domain/agent/getDoc', () => ({ getDoc: mockGetDoc }));
+vi.mock('@core/domain/agent/attachTaskFile', () => ({ attachTaskFile: mockAttachTaskFile }));
+vi.mock('@core/domain/agent/updateDocSection', () => ({ updateDocSection: mockUpdateDocSection }));
 vi.mock('@core/shared/opsTools', () => ({
   opsLeaseCore: mockOpsLeaseCore,
   opsHeartbeatCore: mockOpsHeartbeatCore,
@@ -513,6 +517,49 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
       },
     },
     {
+      tool: 'attach_task_file',
+      args: { task_id: 'task-1', filename: 'solution.md', content: '# Решение' },
+      mock: mockAttachTaskFile,
+      result: {
+        success: true,
+        attachment: {
+          id: 'att-1',
+          task_id: 'task-1',
+          filename: 'solution.md',
+          mime_type: 'text/markdown',
+          size_bytes: 11,
+          source: 'mcp',
+          author_type: 'agent',
+          created_at: '2026-12-28T00:00:00.000Z',
+        },
+      },
+    },
+    {
+      tool: 'update_doc_section',
+      args: {
+        document_id: 'd-1',
+        heading: 'Релизы',
+        mode: 'append',
+        content: '- факт',
+        expected_checksum: 'a'.repeat(64),
+      },
+      mock: mockUpdateDocSection,
+      result: {
+        success: true,
+        document_id: 'd-1',
+        heading: 'Релизы',
+        mode: 'append',
+        changed: true,
+        chars_added: 7,
+        doc_bytes: 1024,
+        section_chars: 120,
+        checksum: 'b'.repeat(64),
+        status: 'processing',
+        created_document: false,
+        warnings: [],
+      },
+    },
+    {
       tool: 'search_docs',
       args: { query: 'регламент' },
       mock: mockSearchDocs,
@@ -546,6 +593,8 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
           description: null,
           doc_type: 'runbook',
           tags: [],
+          size_bytes: 1024,
+          checksum: 'a'.repeat(64),
         },
         chunks: [
           {

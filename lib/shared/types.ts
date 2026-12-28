@@ -562,3 +562,54 @@ export interface GetAgentStatusResult {
   /** Инструменты, которые расходуют дневную квоту (списки RPC check_and_decrement_quota). */
   counted_tools: { work: string[]; board: string[] };
 }
+
+// ============================================================================
+// attach_task_file — вложение md/csv/txt агентом в задачу (ONIT-112)
+// ============================================================================
+
+export interface AttachTaskFileParams extends DomainContext {
+  task_id: string;
+  filename: string;
+  content: string;
+}
+
+export interface AttachTaskFileResult {
+  attachment: {
+    id: string;
+    task_id: string;
+    filename: string;
+    mime_type: string;
+    size_bytes: number;
+    source: 'mcp';
+    author_type: 'agent';
+    created_at: string;
+  };
+}
+
+// ============================================================================
+// update_doc_section — аккуратное дописывание знаний в документ KB (ONIT-113)
+// ============================================================================
+
+export interface UpdateDocSectionParams extends DomainContext {
+  /** UUID документа. Не передаётся только для bootstrap history.md при 0 документов. */
+  document_id?: string | null;
+  heading: string;
+  mode: 'append' | 'replace';
+  content: string;
+  /** SHA-256 текущего содержимого из get_doc (обязателен при update). */
+  expected_checksum?: string;
+}
+
+export interface UpdateDocSectionResult {
+  document_id: string;
+  heading: string;
+  mode: 'append' | 'replace';
+  changed: boolean;
+  chars_added: number;
+  doc_bytes: number;
+  section_chars: number;
+  checksum: string;
+  status: 'processing' | 'ready';
+  created_document: boolean;
+  warnings: string[];
+}

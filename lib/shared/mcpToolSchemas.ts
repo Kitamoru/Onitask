@@ -207,6 +207,8 @@ export const TOOL_ANNOTATIONS: Record<string, McpToolAnnotations> = {
   remove_relation: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   add_comment: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   send_message_to_chat: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  attach_task_file: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  update_doc_section: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
 
   // ops_lease берёт задачу (создаёт execution) — это запись, а не чтение.
   ops_lease: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -624,8 +626,10 @@ export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
           description: { type: ['string', 'null'] },
           doc_type: { type: ['string', 'null'] },
           tags: { type: 'array', items: { type: 'string' } },
+          size_bytes: { type: 'number' },
+          checksum: { type: 'string' },
         },
-        required: ['id', 'filename', 'title', 'description', 'doc_type', 'tags'],
+        required: ['id', 'filename', 'title', 'description', 'doc_type', 'tags', 'size_bytes', 'checksum'],
       },
       chunks: {
         type: 'array',
@@ -645,6 +649,60 @@ export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
       next_cursor: { type: ['string', 'null'] },
     },
     required: ['success', 'document', 'chunks', 'total_chunks', 'truncated', 'next_cursor'],
+  },
+
+  attach_task_file: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      attachment: {
+        type: 'object',
+        properties: {
+          id: { type: 'string' },
+          task_id: { type: 'string' },
+          filename: { type: 'string' },
+          mime_type: { type: 'string' },
+          size_bytes: { type: 'number' },
+          source: { type: 'string' },
+          author_type: { type: 'string' },
+          created_at: { type: 'string' },
+        },
+        required: ['id', 'task_id', 'filename', 'mime_type', 'size_bytes', 'source', 'author_type', 'created_at'],
+      },
+    },
+    required: ['success', 'attachment'],
+  },
+
+  update_doc_section: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      document_id: { type: 'string' },
+      heading: { type: 'string' },
+      mode: { type: 'string' },
+      changed: { type: 'boolean' },
+      chars_added: { type: 'number' },
+      doc_bytes: { type: 'number' },
+      section_chars: { type: 'number' },
+      checksum: { type: 'string' },
+      status: { type: 'string' },
+      created_document: { type: 'boolean' },
+      warnings: { type: 'array', items: { type: 'string' } },
+    },
+    required: [
+      'success',
+      'document_id',
+      'heading',
+      'mode',
+      'changed',
+      'chars_added',
+      'doc_bytes',
+      'section_chars',
+      'checksum',
+      'status',
+      'created_document',
+      'warnings',
+    ],
   },
 
   undo: {

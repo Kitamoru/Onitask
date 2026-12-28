@@ -35,6 +35,8 @@ export interface GetDocResult {
     description: string | null;
     doc_type: string | null;
     tags: string[];
+    size_bytes: number;
+    checksum: string;
   };
   chunks: GetDocChunk[];
   total_chunks: number;
@@ -79,7 +81,7 @@ export async function getDoc(params: GetDocParams): Promise<GetDocResult> {
 
   const { data: doc, error: docError } = await supabase
     .from('workspace_documents')
-    .select('id, filename, title, description, doc_type, tags, status, chunk_count, error_code')
+    .select('id, filename, title, description, doc_type, tags, status, chunk_count, error_code, size_bytes, checksum')
     .eq('id', params.document_id)
     .eq('workspace_id', workspaceId)
     .maybeSingle();
@@ -138,6 +140,8 @@ export async function getDoc(params: GetDocParams): Promise<GetDocResult> {
       description: typeof doc.description === 'string' ? doc.description : null,
       doc_type: typeof doc.doc_type === 'string' ? doc.doc_type : null,
       tags: Array.isArray(doc.tags) ? doc.tags.map((tag: unknown) => String(tag)) : [],
+      size_bytes: typeof doc.size_bytes === 'number' ? doc.size_bytes : Number(doc.size_bytes ?? 0),
+      checksum: typeof doc.checksum === 'string' ? doc.checksum : String(doc.checksum ?? ''),
     },
     chunks,
     total_chunks: totalChunks,

@@ -45,6 +45,8 @@ export const IDEMPOTENCY_SUPPORTED_TOOLS = new Set([
   'add_comment',
   'send_message_to_chat',
   'delete_task',
+  'attach_task_file',
+  'update_doc_section',
 ]);
 
 export const IDEMPOTENCY_KEY_MAX_LENGTH = 200;
