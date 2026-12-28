@@ -268,6 +268,30 @@ describe('промпт: модель знает часовой пояс', () => 
   });
 });
 
+describe('промпт: качество текста события', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('запрещает сокращения, разрешает исправлять ослышки и не ограничивает title тремя–шестью словами', async () => {
+    mockGptOss.mockResolvedValue(JSON.stringify(base));
+
+    await parseEventFromText('завтра в 15:00 встреча с truebulat');
+
+    const { prompt } = mockGptOss.mock.calls[0][0] as { prompt: string };
+
+    // Старый жёсткий лимит «3–6 слов» провоцировал телеграфные обрезания.
+    expect(prompt).not.toContain('3–6 слов');
+    // Сокращения запрещены, ослышки STT исправляются без домысливания.
+    expect(prompt).toContain('НЕ используй сокращения и аббревиатуры');
+    expect(prompt).toContain('НЕ сокращай слова');
+    expect(prompt).toContain('ошибки распознавания речи');
+    expect(prompt).toContain('ничего не додумывай');
+    // Точное имя из ростера для participants остаётся обязательным.
+    expect(prompt).toContain('display_name ТОЧНО как в списке');
+  });
+});
+
 // ─── Цепочка провайдеров ──────────────────────────────────────────────────────
 // Регрессия, которую ловят эти тесты: parseEventFromText ходил напрямую в Groq
 // на llama-3.3-70b-versatile (модель удалена 2025-08-16) → 404 → null →
