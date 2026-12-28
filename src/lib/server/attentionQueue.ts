@@ -17,6 +17,7 @@
 export const ATTENTION_KINDS = [
   'question',
   'decision',
+  'checkpoint',
   'failed',
   'unblocked',
   'review',
@@ -174,6 +175,7 @@ export interface AttentionPage {
 const ACTIONS_BY_KIND: Record<AttentionKind, string[]> = {
   question: ['answer'],
   decision: ['answer', 'handoff'],
+  checkpoint: ['checkpoint'],
   failed: ['retry', 'open'],
   unblocked: ['return_to_work'],
   review: ['review'],
@@ -263,9 +265,12 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
   }
 
   for (const row of input.escalationRows) {
+    // ONIT-71: контрольная точка — тот же pending_escalations, но по токену
+    // escalation_reason='checkpoint' получает свою карточку и действия.
+    const isCheckpoint = row.escalation_reason === 'checkpoint';
     push({
-      id: `decision:${row.id}`,
-      kind: 'decision',
+      id: `${isCheckpoint ? 'checkpoint' : 'decision'}:${row.id}`,
+      kind: isCheckpoint ? 'checkpoint' : 'decision',
       ref_id: row.id,
       task_id: row.id,
       workspace_id: row.workspace_id,
@@ -277,7 +282,7 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
       assignee_name: null,
       waiting_for: 'human',
       age_hours: hoursSince(row.moved_to_column_at, now),
-      actions: ACTIONS_BY_KIND.decision,
+      actions: isCheckpoint ? ACTIONS_BY_KIND.checkpoint : ACTIONS_BY_KIND.decision,
     });
   }
 

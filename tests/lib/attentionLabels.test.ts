@@ -56,6 +56,13 @@ describe('attentionItemActions', () => {
     ]);
   });
 
+  it('контрольная точка: открыть и показать карточку оператора', () => {
+    expect(attentionItemActions(makeItem({ kind: 'checkpoint' }))).toEqual([
+      'open',
+      'checkpoint',
+    ]);
+  });
+
   it('упавший запуск без задачи: действий нет', () => {
     expect(attentionItemActions(makeItem({ kind: 'failed', task_id: null }))).toEqual([]);
   });
@@ -96,6 +103,7 @@ describe('ATTENTION_KIND_LABEL', () => {
     const kinds: AttentionKind[] = [
       'question',
       'decision',
+      'checkpoint',
       'failed',
       'unblocked',
       'review',
@@ -142,6 +150,14 @@ describe('тексты строк очереди', () => {
     expect(attentionItemTitle(item)).toBe(
       'Булат перегружен: когнитивная нагрузка 3 из 3',
     );
+  });
+
+  it('контрольная точка: строка зовёт подтвердить промежуточный результат', () => {
+    const text = attentionRowText(
+      makeItem({ kind: 'checkpoint', agent_name: 'Onitask' }),
+    );
+    expect(text.l1).toBe('◆ Агент «Onitask» ждёт подтверждения промежуточного результата');
+    expect(text.l2).toBe('Промежуточный результат — продолжить?');
   });
 
   it('упавший запуск: текст ошибки уходит в подсказку', () => {

@@ -16,6 +16,7 @@ import { escalationReasonLabel } from '@/lib/escalations';
 export const ATTENTION_KIND_LABEL: Record<AttentionKind, string> = {
   question: 'Вопрос агента',
   decision: 'Нужно решение',
+  checkpoint: 'Контрольная точка',
   failed: 'Не справился',
   unblocked: 'Блокер снят',
   review: 'Ревью',
@@ -29,6 +30,7 @@ export type AttentionTagTone = 'amber' | 'red' | 'green' | 'cyan' | 'over';
 export const ATTENTION_KIND_TONE: Record<AttentionKind, AttentionTagTone> = {
   question: 'amber',
   decision: 'amber',
+  checkpoint: 'amber',
   failed: 'red',
   unblocked: 'green',
   review: 'cyan',
@@ -72,6 +74,7 @@ export const ATTENTION_ACTION_LABEL: Record<AttentionUiAction, string> = {
   open: 'Открыть задачу',
   retry: 'Попробовать снова',
   answer: 'Ответить',
+  checkpoint: 'Промежуточный результат',
   handoff: 'Передать человеку',
   return_to_work: 'Вернуть в работу',
   reassign: 'Переназначить',
@@ -93,6 +96,10 @@ export function attentionItemActions(item: AttentionItem): AttentionUiAction[] {
     case 'decision':
       // Эскалация висит на задаче: ответ и передача идут через её id.
       if (item.task_id) actions.push('answer', 'handoff');
+      break;
+    case 'checkpoint':
+      // ONIT-71: карточка оператора с четырьмя действиями контрольной точки.
+      if (item.task_id) actions.push('checkpoint');
       break;
     case 'failed':
       // Агент не справился: задачу можно попробовать снова или снять с него
@@ -184,6 +191,13 @@ export function attentionRowText(item: AttentionItem): AttentionRowText {
           ? `◆ Агент «${item.agent_name}» остановлен: блокер снят`
           : '◆ Блокер снят',
         l2: 'Задачу можно вернуть в работу',
+      };
+    case 'checkpoint':
+      return {
+        l1: item.agent_name
+          ? `◆ Агент «${item.agent_name}» ждёт подтверждения промежуточного результата`
+          : '◆ Агент ждёт подтверждения промежуточного результата',
+        l2: 'Промежуточный результат — продолжить?',
       };
     case 'waiting_agent':
       return {

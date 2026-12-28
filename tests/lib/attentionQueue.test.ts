@@ -311,3 +311,34 @@ describe('full_id', () => {
     expect(items[0].full_id).toBeNull();
   });
 });
+
+describe('ONIT-71: контрольная точка в очереди', () => {
+  it('эскалация с escalation_reason=checkpoint получает вид checkpoint и своё действие', () => {
+    const items = buildAttentionQueue(baseInput({
+      escalationRows: [
+        {
+          id: 't-cp',
+          title: 'Промежуточный результат',
+          workspace_id: 'ws-1',
+          escalation_reason: 'checkpoint',
+          assigned_agent: 'Onitask',
+          moved_to_column_at: hoursAgo(1),
+        },
+      ],
+    }));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: 'checkpoint:t-cp',
+      kind: 'checkpoint',
+      ref_id: 't-cp',
+      task_id: 't-cp',
+      agent_name: 'Onitask',
+      meta: 'checkpoint',
+      waiting_for: 'human',
+      actions: ['checkpoint'],
+    });
+    const counters = countAttentionItems(items);
+    expect(counters.byKind.checkpoint).toBe(1);
+    expect(counters.byKind.decision).toBe(0);
+  });
+});

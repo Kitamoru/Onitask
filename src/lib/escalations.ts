@@ -5,6 +5,7 @@ const REASON_LABELS: Record<string, string> = {
   out_of_scope: 'Задача выходит за рамки возможностей агента',
   max_attempts: 'Не удалось выполнить задачу после трёх попыток',
   unsupported_task: 'Агент не может выполнить эту задачу',
+  checkpoint: 'Промежуточный результат — ждёт подтверждения',
 };
 
 export function escalationReasonLabel(reason: string | null | undefined): string {

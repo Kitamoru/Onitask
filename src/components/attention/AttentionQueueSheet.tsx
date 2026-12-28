@@ -12,7 +12,13 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button, NotchedPanel, TextArea } from '@/components/ui/desk-ui';
 import { getAttentionQueue, runAttentionAction } from '@/lib/api/attention';
-import { getHandoffTargets, handoffEscalation, retryEscalation } from '@/lib/api/escalations';
+import {
+  checkpointDecision,
+  getCheckpointDetails,
+  getHandoffTargets,
+  handoffEscalation,
+  retryEscalation,
+} from '@/lib/api/escalations';
 import { reviewTask } from '@/lib/api/flow';
 import {
   ATTENTION_ACTION_LABEL,
@@ -24,6 +30,7 @@ import {
   attentionRowText,
   formatAttentionAge,
 } from '@/lib/attention';
+import type { CheckpointDecisionAction } from '@/types/escalations';
 import type {
   AttentionCounters,
   AttentionFilter,
@@ -35,7 +42,7 @@ import type {
 const MAX_ANSWER_LENGTH = 2000;
 const PAGE_SIZE = 20;
 
-type SubSheetKind = 'retry' | 'answer' | 'handoff' | 'reassign' | 'review';
+type SubSheetKind = 'retry' | 'answer' | 'handoff' | 'reassign' | 'review' | 'checkpoint';
 type SubSheet = { kind: SubSheetKind; item: AttentionItem } | null;
 
 export interface AttentionQueueSheetProps {
@@ -79,6 +86,7 @@ export function AttentionQueueSheet({
   const [subSheet, setSubSheet] = useState<SubSheet>(null);
   const [answerText, setAnswerText] = useState('');
   const [reasonText, setReasonText] = useState('');
+  const [checkpointComment, setCheckpointComment] = useState('');
   const [showReason, setShowReason] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; action?: { label: string; run: () => void } } | null>(null);
@@ -172,6 +180,7 @@ export function AttentionQueueSheet({
     setSubSheet(null);
     setAnswerText('');
     setReasonText('');
+    setCheckpointComment('');
     setShowReason(false);
     setActionError(null);
   };
@@ -277,6 +286,30 @@ export function AttentionQueueSheet({
       ),
   });
 
+  const checkpointMutation = useMutation({
+    mutationFn: (params: {
+      taskId: string;
+      action: CheckpointDecisionAction;
+      comment?: string;
+    }) => checkpointDecision(params.taskId, params.action, params.comment),
+    onSuccess: (_result, variables) => {
+      const id = subSheet?.item.full_id ?? subSheet?.item.id ?? variables.taskId;
+      const labels: Record<CheckpointDecisionAction, string> = {
+        continue: `Агент продолжает · ${id}`,
+        accept: `Принято, задача на проверке · ${id}`,
+        return: `Возвращено с комментарием · ${id}`,
+        stop: `Остановлено, артефакты сохранены · ${id}`,
+      };
+      finish(subSheet?.item, labels[variables.action]);
+    },
+    onError: (error) =>
+      setActionError(
+        error instanceof Error
+          ? error.message
+          : 'Не удалось выполнить действие контрольной точки',
+      ),
+  });
+
   const reviewMutation = useMutation({
     mutationFn: (params: {
       taskId: string;
@@ -307,7 +340,17 @@ export function AttentionQueueSheet({
     answerMutation.isPending ||
     handoffMutation.isPending ||
     actionMutation.isPending ||
-    reviewMutation.isPending;
+    reviewMutation.isPending ||
+    checkpointMutation.isPending;
+
+  const checkpointTaskId =
+    subSheet?.kind === 'checkpoint' ? subSheet.item.task_id : null;
+  const checkpointQuery = useQuery({
+    queryKey: ['checkpoint-details', checkpointTaskId],
+    queryFn: () => getCheckpointDetails(checkpointTaskId!),
+    enabled: Boolean(checkpointTaskId),
+    staleTime: 0,
+  });
 
   const targetsQuery = useQuery({
     queryKey: ['attention-targets', subSheet?.item.workspace_id ?? null],
@@ -353,6 +396,7 @@ export function AttentionQueueSheet({
     setActionError(null);
     setAnswerText('');
     setReasonText('');
+    setCheckpointComment('');
     setShowReason(false);
     setSubSheet({ kind, item });
   };
@@ -361,6 +405,10 @@ export function AttentionQueueSheet({
     if (action === 'open') {
       onClose();
       onOpenTask(item);
+      return;
+    }
+    if (action === 'checkpoint') {
+      openSub('checkpoint', item);
       return;
     }
     if (action === 'return_to_work') {
@@ -384,6 +432,17 @@ export function AttentionQueueSheet({
       return;
     }
     openSub(action, item);
+  };
+
+  const submitCheckpoint = (action: CheckpointDecisionAction) => {
+    if (!subSheet || subSheet.kind !== 'checkpoint' || !subSheet.item.task_id || isPending) return;
+    const comment = checkpointComment.trim();
+    if (action === 'return' && comment.length === 0) return;
+    checkpointMutation.mutate({
+      taskId: subSheet.item.task_id,
+      action,
+      comment: comment || undefined,
+    });
   };
 
   const submitSub = (target?: { id: string; name: string }) => {
@@ -784,6 +843,126 @@ export function AttentionQueueSheet({
         </div>
       </BottomSheet>
 
+      {/* ONIT-71: карточка контрольной точки */}
+      <BottomSheet open={subSheet?.kind === 'checkpoint'} onClose={closeSub} stacked>
+        <div className="flex flex-col gap-4 px-4 pb-6">
+          <BackToQueue onClick={closeSub} />
+          <div className="flex flex-col gap-1">
+            <h3 className="text-[17px] font-semibold text-text">
+              Промежуточный результат — продолжить?
+            </h3>
+            <p className="font-mono text-xs text-text-muted">
+              {subSheet ? (subSheet.item.full_id ?? subSheet.item.title) : ''}
+            </p>
+          </div>
+
+          {checkpointQuery.isLoading && (
+            <div
+              className="flex items-center justify-center gap-2 py-6 text-sm text-text-muted"
+              role="status"
+            >
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Загружаем контрольную точку
+            </div>
+          )}
+          {checkpointQuery.isError && (
+            <p className="text-sm text-[var(--color-priority-red-text)]" role="alert">
+              Не удалось загрузить контрольную точку
+            </p>
+          )}
+          {checkpointQuery.data && (
+            <div className="flex flex-col gap-3">
+              {(checkpointQuery.data.report || checkpointQuery.data.summary) && (
+                <p className="whitespace-pre-wrap text-sm leading-5 text-text">
+                  {checkpointQuery.data.report || checkpointQuery.data.summary}
+                </p>
+              )}
+              {checkpointQuery.data.remaining_steps.length > 0 && (
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs font-medium text-text-muted">
+                    Оставшиеся шаги
+                  </span>
+                  <ol className="list-decimal space-y-1 pl-5 text-sm text-text">
+                    {checkpointQuery.data.remaining_steps.map((step, index) => (
+                      <li key={`${index}-${step.slice(0, 20)}`}>{step}</li>
+                    ))}
+                  </ol>
+                </div>
+              )}
+              {checkpointQuery.data.next_action && (
+                <p className="text-sm leading-5 text-text-muted">
+                  Следующее действие: {checkpointQuery.data.next_action}
+                </p>
+              )}
+              {checkpointQuery.data.attachments.length > 0 && (
+                <p className="text-xs leading-4 text-text-muted">
+                  Вложения:{' '}
+                  {checkpointQuery.data.attachments.map((file) => file.filename).join(', ')}
+                </p>
+              )}
+            </div>
+          )}
+
+          <TextArea
+            value={checkpointComment}
+            onChange={setCheckpointComment}
+            placeholder="Комментарий (обязателен для «Вернуть с комментарием»)…"
+            maxLength={MAX_ANSWER_LENGTH}
+            disabled={isPending}
+            aria-label="Комментарий к контрольной точке"
+          />
+          {actionError && (
+            <p className="text-xs text-[var(--color-priority-red-text)]" role="alert">
+              {actionError}
+            </p>
+          )}
+          <div className="flex flex-col gap-2">
+            <Button
+              variant="solid"
+              disabled={isPending || checkpointQuery.isLoading}
+              onClick={() => submitCheckpoint('continue')}
+            >
+              {checkpointMutation.isPending && (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              )}
+              Продолжить
+            </Button>
+            <Button
+              variant="outline"
+              disabled={isPending || checkpointQuery.isLoading}
+              onClick={() => submitCheckpoint('accept')}
+            >
+              Принять как готовое
+            </Button>
+            <Button
+              variant="outline"
+              disabled={
+                isPending ||
+                checkpointQuery.isLoading ||
+                checkpointComment.trim().length === 0
+              }
+              onClick={() => submitCheckpoint('return')}
+            >
+              Вернуть с комментарием
+            </Button>
+            <Button
+              variant="outline"
+              disabled={isPending || checkpointQuery.isLoading}
+              onClick={() => submitCheckpoint('stop')}
+            >
+              Остановить
+            </Button>
+            <p className="text-xs leading-4 text-text-muted">
+              «Остановить» отменит продолжение: артефакты сохранятся, задача вернётся
+              в очередь и не будет выдана агенту, пока человек не снимет метку.
+            </p>
+          </div>
+          <Button variant="outline" disabled={isPending} onClick={closeSub}>
+            Отмена
+          </Button>
+        </div>
+      </BottomSheet>
+
       {/* Тост (прототип .toast) */}
       {toast && (
         <div
@@ -1007,6 +1186,12 @@ function rowActions(item: AttentionItem): Array<{
     case 'review':
       layout.push(
         { action: 'review', variant: 'solid', short: 'Решение' },
+        { action: 'open', variant: 'outline', short: 'Открыть' },
+      );
+      break;
+    case 'checkpoint':
+      layout.push(
+        { action: 'checkpoint', variant: 'solid', short: 'Продолжить?' },
         { action: 'open', variant: 'outline', short: 'Открыть' },
       );
       break;

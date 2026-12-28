@@ -22,6 +22,8 @@ import { persistRunAttachments, resolveGeneratedAttachments } from './persistAtt
 import { nextSupportsTools } from './toolsProbe.ts';
 import { buildRuntimeTools } from './runtimeTools.ts';
 import { buildDeliveryNote, withDeliveryNote } from './deliveryNote.ts';
+import { applyCheckpointPolicyToMetadata, normalizeCheckpointPolicy } from './checkpointPolicy.ts';
+import { buildCheckpointContext } from './checkpointContext.ts';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -55,6 +57,7 @@ interface PendingJob {
   mcp_allowlist: unknown;
   skills: unknown;
   supports_tools: boolean | null;
+  checkpoint_policy?: unknown;
 }
 
 interface DueRun {
@@ -389,6 +392,7 @@ async function handleJob(
       created_at: String(row.created_at ?? ''),
     }));
 
+  const checkpointPolicy = normalizeCheckpointPolicy(job.checkpoint_policy);
   const request: RunRequest = {
     baseUrl: job.base_url,
     apiKey,
@@ -408,6 +412,8 @@ async function handleJob(
     },
     comments,
     subgraph: toArray(subgraphRaw) as Record<string, unknown>[],
+    checkpoint: buildCheckpointContext(task.metadata),
+    checkpointPolicy,
   };
 
   await logEvent(supabase, job, 'agent_run_submitted', { run_id: runId, model: job.model });
@@ -432,7 +438,7 @@ async function handleJob(
             apiKey,
             uploadedBy: agentWorkerId,
           },
-          { timeoutMs, tools: buildRuntimeTools() },
+          { timeoutMs, tools: buildRuntimeTools(), checkpointPolicy },
         );
 
   // ONIT-69: проба support_tools по первому наблюдению; unknown не меняет флаг.
@@ -514,6 +520,10 @@ async function handleJob(
       failed,
     });
     const details = withDeliveryNote(outcome.result.details, deliveryNote);
+    const effectiveMetadata =
+      outcome.result.outcome === 'escalate'
+        ? applyCheckpointPolicyToMetadata(outcome.result.metadata, checkpointPolicy)
+        : outcome.result.metadata;
 
     const { data: terminalData, error: terminalError } = await supabase.rpc('ops_terminal', {
       p_execution_id: leaseJob.execution_id,
@@ -523,7 +533,7 @@ async function handleJob(
       p_outcome: outcome.result.outcome,
       p_summary: outcome.result.summary,
       p_metadata: {
-        ...outcome.result.metadata,
+        ...effectiveMetadata,
         ...(details ? { details } : {}),
         ...(outcome.result.recommendation
           ? { recommendation: outcome.result.recommendation }
@@ -585,6 +595,9 @@ async function handleJob(
           attachments: manifest.length,
           recommendation: outcome.result.recommendation,
           claimed_files: claimed,
+          ...(outcome.result.outcome === 'escalate'
+            ? { checkpoint: effectiveMetadata.checkpoint === true }
+            : {}),
           ...(outcome.diagnostics ? { loop: outcome.diagnostics } : {}),
           ...(outcome.diagnostics?.meter_last ? { meter_last: outcome.diagnostics.meter_last } : {}),
           // Сырой ответ на успехе: без него кейс «агент назвал файл, которого

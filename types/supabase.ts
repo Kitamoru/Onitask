@@ -20,6 +20,7 @@ export type Database = {
           auth_scheme: string
           autonomy: string
           base_url: string
+          checkpoint_policy: string[]
           created_at: string
           created_by: string | null
           id: string
@@ -46,6 +47,7 @@ export type Database = {
           auth_scheme?: string
           autonomy?: string
           base_url: string
+          checkpoint_policy?: string[]
           created_at?: string
           created_by?: string | null
           id?: string
@@ -71,6 +73,7 @@ export type Database = {
           auth_scheme?: string
           autonomy?: string
           base_url?: string
+          checkpoint_policy?: string[]
           created_at?: string
           created_by?: string | null
           id?: string

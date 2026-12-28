@@ -33,6 +33,13 @@ export type TaskCardData = {
    * «подзадача», а ссылка вела в namespace `subtask_`.
    */
   subtask?: SubtaskRef | null;
+  /** ONIT-71: данные контрольной точки из tasks.metadata.checkpoint. */
+  checkpointMeta?: {
+    summary?: string | null;
+    report?: string | null;
+    nextAction?: string | null;
+    remainingSteps?: string[];
+  } | null;
 };
 
 /** Родитель подзадачи в том виде, в каком он нужен карточке. */
@@ -51,6 +58,8 @@ export type NotifyContext =
   | 'done_approved'
   | 'review'
   | 'escalation'
+  /** ONIT-71: промежуточный результат — ждёт решения человека. */
+  | 'checkpoint'
   | 'escalation_resolved'
   | 'deadline'
   | 'deadline_overdue'
@@ -231,6 +240,8 @@ export function buildHeader(
       return `🔎 ${noun} <b>${id}</b> ждет вашей проверки`;
     case 'escalation':
       return `🆘 Эскалация · <b>${id}</b>`;
+    case 'checkpoint':
+      return `⏸ Промежуточный результат · <b>${id}</b>`;
     case 'escalation_resolved':
       return `✅ Эскалация <b>${id}</b> снята`;
     case 'deadline':
@@ -346,7 +357,7 @@ export function buildTaskNotifyCard(
   // Рекомендация идёт после «Результата», но отдельным блоком: на карточке
   // эскалации этот блок не показываем — там уже есть «Предлагаю:» из
   // suggested_action, и две строки с предложением читались бы как дубль.
-  if (extras?.recommendation && context !== 'escalation') {
+  if (extras?.recommendation && context !== 'escalation' && context !== 'checkpoint') {
     extraLines.push(`Рекомендация: ${escapeHtml(truncateForTelegram(extras.recommendation, 500))}`);
   }
 
@@ -359,6 +370,18 @@ export function buildTaskNotifyCard(
     extraLines.push(
       h >= 0 ? `Осталось ${formatRemaining(h)}` : `Просрочено на ${formatRemaining(h)}`
     );
+  }
+  if (context === 'checkpoint') {
+    extraLines.push('');
+    const cp = card.checkpointMeta;
+    const report = cp?.report || cp?.summary;
+    if (report) {
+      extraLines.push(`Отчёт: ${escapeHtml(truncateForTelegram(report, 500))}`);
+    }
+    if (cp?.nextAction) {
+      extraLines.push(`Следующее действие: ${escapeHtml(truncateForTelegram(cp.nextAction, 300))}`);
+    }
+    extraLines.push('Продолжить, принять или вернуть с комментарием — в приложении.');
   }
   if (context === 'escalation_resolved') {
     extraLines.push('');

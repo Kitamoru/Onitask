@@ -382,3 +382,41 @@ describe('bot-notify card: корень эскалации (nack_reason/nack_det
     expect(res.text).not.toContain('Детали:');
   });
 });
+
+describe('ONIT-71: карточка контрольной точки', () => {
+  it('заголовок, отчёт, следующее действие и ссылка в приложение', () => {
+    const res = buildTaskNotifyCard(
+      makeCard({
+        column: 'in_progress',
+        checkpointMeta: {
+          summary: 'Структура готова',
+          report: 'Подробный отчёт агента',
+          nextAction: 'Жду подтверждения структуры',
+          remainingSteps: ['Собрать данные'],
+        },
+      }),
+      'checkpoint',
+    );
+    expect(res.text).toContain('⏸ Промежуточный результат · <b>ONI-42</b>');
+    expect(res.text).toContain('Отчёт: Подробный отчёт агента');
+    expect(res.text).toContain('Следующее действие: Жду подтверждения структуры');
+    expect(res.text).toContain('Продолжить, принять или вернуть с комментарием — в приложении.');
+    const buttons = res.replyMarkup.inline_keyboard.flat();
+    expect(buttons.some((b) => b.url?.includes('task_ONI-42'))).toBe(true);
+  });
+
+  it('отчёт и next_action экранируются', () => {
+    const res = buildTaskNotifyCard(
+      makeCard({
+        checkpointMeta: {
+          report: '<b>hack</b>',
+          nextAction: '<script>x</script>',
+        },
+      }),
+      'checkpoint',
+    );
+    expect(res.text).toContain('&lt;b&gt;hack&lt;/b&gt;');
+    expect(res.text).not.toContain('<b>hack</b>');
+    expect(res.text).not.toContain('<script>');
+  });
+});

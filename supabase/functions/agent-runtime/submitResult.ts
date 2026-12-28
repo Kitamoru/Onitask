@@ -32,7 +32,8 @@ export const SUBMIT_RESULT_DESCRIPTION =
   'outcome=review — готово (нужен непустой details); escalate — нужен человек; ' +
   'handoff — передать другому агенту (нужен next_owner). ' +
   'summary — краткий итог 1–3 предложения; details — развёрнутый человеческий текст; ' +
-  'metadata — служебные поля; attachments — файлы {filename, source_path|content_text|content_base64, caption?}; ' +
+  'metadata — служебные поля; контрольная точка: при outcome=escalate передай metadata {checkpoint:true, remaining_steps:string[], next_action:string}, и человек решит, продолжать ли; ' +
+  'attachments — файлы {filename, source_path|content_text|content_base64, caption?}; ' +
   'attachment_ids — id файлов, созданных инструментами; recommendation — необязательная рекомендация.';
 
 const ATTACHMENT_SHAPE = {
@@ -207,6 +208,7 @@ export function validateSubmitResult(raw: unknown): SubmitResultValidation {
 
   // metadata
   let metadata: Record<string, unknown> = {};
+  let checkpointPayload: { remainingSteps: string[]; nextAction: string } | null = null;
   if (raw.metadata !== undefined && raw.metadata !== null) {
     if (!isPlainObject(raw.metadata)) {
       add('$.metadata', 'metadata должен быть объектом.');
@@ -215,6 +217,56 @@ export function validateSubmitResult(raw: unknown): SubmitResultValidation {
         add('$.metadata', 'metadata больше 8 КБ JSON.');
       } else {
         metadata = raw.metadata;
+      }
+    }
+  }
+
+  // ONIT-71: контрольная точка в metadata (outcome=escalate).
+  if (metadata.checkpoint !== undefined) {
+    if (typeof metadata.checkpoint !== 'boolean') {
+      add('$.metadata.checkpoint', 'checkpoint должен быть boolean.');
+    } else if (metadata.checkpoint === true) {
+      if (outcome && outcome !== 'escalate') {
+        add('$.outcome', 'checkpoint допустим только при outcome=escalate.');
+      }
+      const nextActionRaw = metadata.next_action;
+      let nextAction = '';
+      if (typeof nextActionRaw !== 'string' || !nextActionRaw.trim()) {
+        add('$.metadata.next_action', 'Для checkpoint нужен непустой next_action.');
+      } else {
+        nextAction = nextActionRaw.trim();
+        if (nextAction.length > 500) {
+          add('$.metadata.next_action', 'next_action длиннее 500 символов.');
+        }
+      }
+      const stepsRaw = metadata.remaining_steps;
+      const steps: string[] = [];
+      let stepsTotal = 0;
+      if (!Array.isArray(stepsRaw)) {
+        add('$.metadata.remaining_steps', 'remaining_steps должен быть массивом строк.');
+      } else {
+        if (stepsRaw.length > 20) {
+          add('$.metadata.remaining_steps', 'Не больше 20 шагов.');
+        }
+        stepsRaw.forEach((entry, i) => {
+          if (typeof entry !== 'string' || !entry.trim()) {
+            add(`$.metadata.remaining_steps[${i}]`, 'Шаг должен быть непустой строкой.');
+            return;
+          }
+          const text = entry.trim();
+          if (text.length > 500) {
+            add(`$.metadata.remaining_steps[${i}]`, 'Шаг длиннее 500 символов.');
+            return;
+          }
+          steps.push(text);
+          stepsTotal += text.length;
+        });
+        if (stepsTotal > 4000) {
+          add('$.metadata.remaining_steps', 'Суммарно шаги длиннее 4000 символов.');
+        }
+      }
+      if (nextAction && Array.isArray(stepsRaw)) {
+        checkpointPayload = { remainingSteps: steps, nextAction };
       }
     }
   }
@@ -354,11 +406,21 @@ export function validateSubmitResult(raw: unknown): SubmitResultValidation {
     return { ok: false, issues: [{ path: '$', message: 'Не хватает обязательных полей.' }] };
   }
 
+  const { checkpoint_synthesized: _synthesized, ...cleanMetadata } = metadata;
+  const resultMetadata = checkpointPayload
+    ? {
+        ...cleanMetadata,
+        checkpoint: true,
+        remaining_steps: checkpointPayload.remainingSteps,
+        next_action: checkpointPayload.nextAction,
+      }
+    : cleanMetadata;
+
   const result: import('./provider.ts').AgentRunResult = {
     outcome,
     summary: summaryRaw,
     details,
-    metadata,
+    metadata: resultMetadata,
     nextOwner,
     recommendation,
     attachments,

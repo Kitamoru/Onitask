@@ -581,6 +581,9 @@ async function buildBroadcastCard(job: {
 
   switch (alertType) {
     case 'escalation_alert':
+      if (reason === 'checkpoint') {
+        return buildTaskNotifyCard(card, 'checkpoint');
+      }
       return buildTaskNotifyCard(card, 'escalation', {
         reason,
         suggestedAction,
@@ -718,6 +721,20 @@ async function buildTaskCardData(
       (meta.rewritten_description as string) || task?.description || null;
     const clarityScore =
       typeof meta.clarity_score === 'number' ? meta.clarity_score : null;
+    const cpRaw =
+      meta.checkpoint && typeof meta.checkpoint === 'object' && !Array.isArray(meta.checkpoint)
+        ? (meta.checkpoint as Record<string, unknown>)
+        : null;
+    const checkpointMeta = cpRaw
+      ? {
+          summary: typeof cpRaw.summary === 'string' ? cpRaw.summary : null,
+          report: typeof cpRaw.report === 'string' ? cpRaw.report : null,
+          nextAction: typeof cpRaw.next_action === 'string' ? cpRaw.next_action : null,
+          remainingSteps: Array.isArray(cpRaw.remaining_steps)
+            ? cpRaw.remaining_steps.filter((s): s is string => typeof s === 'string').slice(0, 20)
+            : [],
+        }
+      : null;
 
     const assignedByName = await resolveWorkerDisplayName(
       task?.created_by as string | null
@@ -749,6 +766,7 @@ async function buildTaskCardData(
       workspaceHandle: ws?.name || ws?.slug || '',
       clarityScore,
       subtask,
+      checkpointMeta,
     };
   }
 

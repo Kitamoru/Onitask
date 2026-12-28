@@ -38,6 +38,7 @@ import {
 } from './toolRegistry.ts';
 import { executeToolCall, type ToolExecutorDeps } from './toolExecutor.ts';
 import { resolveGeneratedAttachments } from './persistAttachments.ts';
+import { normalizeCheckpointPolicy } from './checkpointPolicy.ts';
 
 export const MAX_ROUNDS = 6;
 export const ROUND_TIMEOUT_MS = 45_000;
@@ -91,6 +92,8 @@ export interface LoopDeps {
 
 export interface RunToolLoopOptions {
   timeoutMs: number;
+  /** ONIT-71: политика контрольных точек коннектора (сырая или нормализованная). */
+  checkpointPolicy?: unknown;
   /** Дополнительные инструменты (64–67/тесты); submit_result добавляется всегда. */
   tools?: ToolDefinition[];
   deps?: LoopDeps;
@@ -195,6 +198,10 @@ function makeBudgetEscalation(params: {
   lastObservedKeys: string[];
   meterLast?: string | null;
   toolsProbe?: ToolsProbe;
+  /** ONIT-71: исчерпание бюджета оформляется контрольной точкой. */
+  checkpoint?: boolean;
+  /** ONIT-71: файлы, созданные инструментами за прогон. */
+  attachmentIds?: string[];
 }): ProviderOutcome {
   const {
     reason,
@@ -210,6 +217,8 @@ function makeBudgetEscalation(params: {
     lastObservedKeys,
     meterLast = null,
     toolsProbe = 'unknown',
+    checkpoint = false,
+    attachmentIds = [],
   } = params;
 
   const detailLines = [
@@ -220,6 +229,9 @@ function makeBudgetEscalation(params: {
         : 'Причина: исчерпан бюджет времени.',
   ];
   if (lastToolError) detailLines.push(`Последняя ошибка инструмента: ${lastToolError}`);
+  if (checkpoint && attachmentIds.length > 0) {
+    detailLines.push(`Подготовлено файлов к контрольной точке: ${attachmentIds.length}.`);
+  }
   if (lastAssistantText) {
     detailLines.push(
       `Последний ответ модели: ${lastAssistantText.replace(/\s+/g, ' ').trim().slice(0, 600)}`,
@@ -237,20 +249,29 @@ function makeBudgetEscalation(params: {
     metadata.usage_total_tokens = usageTotal.total_tokens;
   }
   if (lastToolError) metadata.last_tool_error = lastToolError.slice(0, 300);
+  if (checkpoint) {
+    metadata.checkpoint = true;
+    metadata.checkpoint_synthesized = true;
+    metadata.remaining_steps = [];
+    metadata.next_action = 'Продолжить выполнение задачи';
+  }
 
+  const baseSummary =
+    reason === 'max_rounds'
+      ? 'Агент не завершил задачу за отведённое число раундов.'
+      : reason === 'token_budget_exhausted'
+        ? 'Агент не завершил задачу в пределах бюджета токенов.'
+        : 'Агент не завершил задачу в отведённое время.';
   const result: AgentRunResult = {
     outcome: 'escalate',
-    summary:
-      reason === 'max_rounds'
-        ? 'Агент не завершил задачу за отведённое число раундов.'
-        : reason === 'token_budget_exhausted'
-          ? 'Агент не завершил задачу в пределах бюджета токенов.'
-          : 'Агент не завершил задачу в отведённое время.',
+    summary: checkpoint
+      ? `Агент приостановил работу на контрольной точке: ${baseSummary.replace('Агент не завершил задачу', 'работа не завершена')}`
+      : baseSummary,
     details,
     metadata,
     nextOwner: null,
     attachments: [],
-    attachmentIds: [],
+    attachmentIds: attachmentIds.slice(0, 20),
     recommendation: null,
     claimedFiles: [],
     coerced: false,
@@ -309,6 +330,8 @@ export async function runAgentWithTools(
     now: options.deps?.now ?? (() => Date.now()),
   };
 
+  const checkpointPolicy = normalizeCheckpointPolicy(options.checkpointPolicy);
+  const createdAttachmentIds: string[] = [];
   const maxRounds = options.maxRounds ?? MAX_ROUNDS;
   const perCallTimeoutMs = options.perCallTimeoutMs ?? ROUND_TIMEOUT_MS;
   const totalBudgetMs = Math.max(
@@ -359,17 +382,21 @@ export async function runAgentWithTools(
   });
 
   const appendMeterForRound = (roundNumber: number): string => {
-    const line = buildMeterLine({
-      roundsLeft: Math.max(0, maxRounds - roundNumber),
-      maxRounds,
-      timeLeftSec: Math.max(0, Math.ceil((deadline - deps.now()) / 1000)),
-      tokensUsed: usageTokens(usageTotal),
-    });
+    const roundsLeft = Math.max(0, maxRounds - roundNumber);
+    const timeLeftSec = Math.max(0, Math.ceil((deadline - deps.now()) / 1000));
+    const tokensUsed = usageTokens(usageTotal);
+    const line = buildMeterLine({ roundsLeft, maxRounds, timeLeftSec, tokensUsed });
+    const nearBudget =
+      checkpointPolicy.budgetSynthesis &&
+      (tokensUsed >= Math.floor(MAX_TOTAL_TOKENS * 0.8) || roundsLeft <= 1 || timeLeftSec <= 15);
+    const contentLine = nearBudget
+      ? `${line}\n[checkpoint] Бюджет на исходе: если задача не завершена, сдай промежуточный результат через submit_result(outcome=escalate, metadata: {checkpoint:true, remaining_steps:["..."], next_action:"..."}).`
+      : line;
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'tool') {
         messages[i] = {
           ...messages[i],
-          content: `${String(messages[i].content ?? '')}\n${line}`,
+          content: `${String(messages[i].content ?? '')}\n${contentLine}`,
         };
         meterLast = line;
         return line;
@@ -378,13 +405,20 @@ export async function runAgentWithTools(
     return line;
   };
 
+  const escalateBudget = (params: Parameters<typeof makeBudgetEscalation>[0]): ProviderOutcome =>
+    makeBudgetEscalation({
+      ...params,
+      checkpoint: checkpointPolicy.budgetSynthesis,
+      attachmentIds: createdAttachmentIds,
+    });
+
   const tokenBudgetExceeded = () => usageTokens(usageTotal) >= MAX_TOTAL_TOKENS;
 
   for (let round = 1; round <= maxRounds; round += 1) {
     rounds = round;
     const remainingBeforeCall = deadline - deps.now();
     if (remainingBeforeCall <= 0) {
-      return makeBudgetEscalation({
+      return escalateBudget({
         reason: 'time_exhausted',
         rounds: round - 1,
         elapsedMs: elapsedMs(),
@@ -458,7 +492,7 @@ export async function runAgentWithTools(
       }
 
       if (roundResult.code === 'timeout' && remainingBeforeCall <= perCallTimeoutMs) {
-        return makeBudgetEscalation({
+        return escalateBudget({
           reason: 'time_exhausted',
           rounds: round,
           elapsedMs: elapsedMs(),
@@ -561,7 +595,7 @@ export async function runAgentWithTools(
         // ONIT-63: метр добавляем после каждого раунда с tool-сообщениями.
         appendMeterForRound(round);
         if (tokenBudgetExceeded()) {
-          return makeBudgetEscalation({
+          return escalateBudget({
             reason: 'token_budget_exhausted',
             rounds: round,
             elapsedMs: elapsedMs(),
@@ -624,7 +658,7 @@ export async function runAgentWithTools(
         lastToolError = `submit_result: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ').slice(0, 300)}`;
         appendMeterForRound(round);
         if (tokenBudgetExceeded()) {
-          return makeBudgetEscalation({
+          return escalateBudget({
             reason: 'token_budget_exhausted',
             rounds: round,
             elapsedMs: elapsedMs(),
@@ -698,6 +732,12 @@ export async function runAgentWithTools(
             lastToolError = `${definition.name}: ${String(
               payload.error ?? payload.message ?? 'tool_failed',
             ).slice(0, 200)}`;
+          } else if (
+            typeof payload.attachment_id === 'string' &&
+            payload.attachment_id &&
+            !createdAttachmentIds.includes(payload.attachment_id)
+          ) {
+            createdAttachmentIds.push(payload.attachment_id);
           }
         }
       }
@@ -708,7 +748,7 @@ export async function runAgentWithTools(
     // tool-сообщение; затем проверяем жёсткий бюджет токенов.
     appendMeterForRound(round);
     if (tokenBudgetExceeded()) {
-      return makeBudgetEscalation({
+      return escalateBudget({
         reason: 'token_budget_exhausted',
         rounds: round,
         elapsedMs: elapsedMs(),
@@ -726,7 +766,7 @@ export async function runAgentWithTools(
     }
   }
 
-  return makeBudgetEscalation({
+  return escalateBudget({
     reason: 'max_rounds',
     rounds,
     elapsedMs: elapsedMs(),

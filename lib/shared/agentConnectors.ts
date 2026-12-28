@@ -11,6 +11,11 @@ export type AgentKind = (typeof AGENT_KINDS)[number];
 export const AGENT_AUTONOMY = ['observer', 'tasks', 'full'] as const;
 export type AgentAutonomy = (typeof AGENT_AUTONOMY)[number];
 
+/** ONIT-71: политики контрольных точек коннектора. */
+export const AGENT_CHECKPOINT_POLICIES = ['plan', 'budget', 'always', 'never'] as const;
+export type AgentCheckpointPolicy = (typeof AGENT_CHECKPOINT_POLICIES)[number];
+export const AGENT_CHECKPOINT_POLICY_DEFAULT: readonly AgentCheckpointPolicy[] = ['plan', 'budget'];
+
 export const AGENT_LIMIT_DEFAULTS = {
   max_runs_per_day: 20,
   max_run_seconds: 900,
@@ -45,6 +50,7 @@ export interface AgentConnectorPublic {
   skills: unknown[];
   mcp_allowlist: string[];
   limits: Record<string, number>;
+  checkpoint_policy: string[];
   is_active: boolean;
   is_paused: boolean;
   secret_hint: string | null;
@@ -80,6 +86,31 @@ export function validateAutonomy(raw: unknown): ValidationOk<AgentAutonomy> | Va
     return { ok: false, message: `autonomy должен быть одним из: ${AGENT_AUTONOMY.join(', ')}.` };
   }
   return { ok: true, value: value as AgentAutonomy };
+}
+
+export function validateCheckpointPolicy(
+  raw: unknown,
+): ValidationOk<AgentCheckpointPolicy[]> | ValidationFail {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: [...AGENT_CHECKPOINT_POLICY_DEFAULT] };
+  }
+  const list = Array.isArray(raw)
+    ? raw
+    : typeof raw === 'string'
+      ? raw.split(/[,\s]+/)
+      : null;
+  if (!list) return { ok: false, message: 'checkpoint_policy должен быть массивом.' };
+  const tokens = list.map((item) => String(item).trim().toLowerCase()).filter(Boolean);
+  if (!tokens.every((token) => (AGENT_CHECKPOINT_POLICIES as readonly string[]).includes(token))) {
+    return {
+      ok: false,
+      message: `checkpoint_policy должен содержать только: ${AGENT_CHECKPOINT_POLICIES.join(', ')}.`,
+    };
+  }
+  return {
+    ok: true,
+    value: Array.from(new Set(tokens)) as AgentCheckpointPolicy[],
+  };
 }
 
 export function validateLimits(raw: unknown): ValidationOk<Record<string, number>> | ValidationFail {
@@ -162,6 +193,10 @@ export function toPublicConnector(row: Record<string, unknown>): AgentConnectorP
       row.limits && typeof row.limits === 'object' && !Array.isArray(row.limits)
         ? (row.limits as Record<string, number>)
         : { ...AGENT_LIMIT_DEFAULTS },
+    checkpoint_policy:
+      Array.isArray(row.checkpoint_policy) && row.checkpoint_policy.length > 0
+        ? row.checkpoint_policy.map(String)
+        : [...AGENT_CHECKPOINT_POLICY_DEFAULT],
     is_active: Boolean(row.is_active),
     is_paused: Boolean(row.is_paused),
     secret_hint: (row.secret_hint as string | null) ?? null,

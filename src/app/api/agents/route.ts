@@ -28,6 +28,7 @@ import {
   validateAgentKind,
   validateAgentName,
   validateAutonomy,
+  validateCheckpointPolicy,
   validateLimits,
   validateMcpAllowlist,
 } from '@core/shared/agentConnectors';
@@ -37,7 +38,7 @@ const ADMIN_ROLES = new Set(['owner', 'admin']);
 /** Публичная проекция: secret_ref никогда не читается. */
 const SELECT_COLUMNS =
   'id, workspace_id, agent_name, worker_id, kind, base_url, model, provider_version, ' +
-  'autonomy, skills, mcp_allowlist, limits, is_active, is_paused, secret_hint, ' +
+  'autonomy, skills, mcp_allowlist, limits, checkpoint_policy, is_active, is_paused, secret_hint, ' +
   'created_at, updated_at';
 
 /** Инструменты, наличие которых у ключа означает «pull-потребитель уже есть». */
@@ -265,6 +266,13 @@ export async function POST(req: NextRequest) {
       typeof body.model === 'string' && body.model.trim()
         ? body.model.trim()
         : probe.suggestedModel;
+    const checkpointPolicy = validateCheckpointPolicy(body.checkpoint_policy);
+    if (!checkpointPolicy.ok) {
+      return NextResponse.json(
+        { success: false, error: 'invalid_checkpoint_policy', message: checkpointPolicy.message },
+        { status: 400 },
+      );
+    }
 
     const { data: inserted, error: insertError } = await supabase
       .from('agent_connectors')
@@ -276,6 +284,7 @@ export async function POST(req: NextRequest) {
         model,
         autonomy: autonomy.value,
         limits: limits.value,
+        checkpoint_policy: checkpointPolicy.value,
         mcp_allowlist: allowlist.value,
         skills: Array.isArray(body.skills) ? body.skills : [],
         provider_version:

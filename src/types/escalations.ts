@@ -65,3 +65,48 @@ export interface HandoffTarget {
   display_name: string | null;
   role_title: string | null;
 }
+
+export type CheckpointDecisionAction = 'continue' | 'accept' | 'return' | 'stop';
+
+export interface CheckpointAttachment {
+  filename: string;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+}
+
+export interface CheckpointDetails {
+  summary: string;
+  report: string | null;
+  remaining_steps: string[];
+  next_action: string | null;
+  attachments: CheckpointAttachment[];
+  created_at: string | null;
+}
+
+export interface CheckpointDetailsResponse {
+  success: true;
+  task_id: string;
+  checkpoint: CheckpointDetails;
+}
+
+export interface CheckpointDecisionResponse {
+  success: true;
+  task_id: string;
+  action: CheckpointDecisionAction;
+  task_status: string;
+  needs_human: false;
+  escalation_reason: null;
+  version: number;
+  dispatch_created?: boolean;
+  dispatch_cancelled?: number;
+  comment_saved?: boolean;
+  already_resolved: boolean;
+}
+
+export interface UnblockTaskResponse {
+  success: true;
+  task_id: string;
+  version: number;
+  dispatch_created: boolean;
+  already_resolved: boolean;
+}

@@ -1,7 +1,12 @@
 import type {
+  CheckpointDecisionAction,
+  CheckpointDecisionResponse,
+  CheckpointDetails,
+  CheckpointDetailsResponse,
   HandoffEscalationResponse,
   HandoffTarget,
   RetryEscalationResponse,
+  UnblockTaskResponse,
 } from '@/types/escalations';
 import { escalationReasonLabel, escalationSummary } from '@/lib/escalations';
 import { getCurrentInitData } from '@/lib/telegramInitData';
@@ -75,3 +80,54 @@ export async function getHandoffTargets(workspaceId: string): Promise<HandoffTar
 }
 
 export { escalationReasonLabel, escalationSummary };
+
+/** ONIT-71: данные контрольной точки для карточки оператора. */
+export async function getCheckpointDetails(taskId: string): Promise<CheckpointDetails> {
+  const initData = getCurrentInitData();
+  const response = await fetch(
+    `/api/tasks/${encodeURIComponent(taskId)}/escalations/checkpoint`,
+    { headers: { 'x-init-data': initData } },
+  );
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(getErrorMessage(payload, 'Не удалось загрузить контрольную точку'));
+  }
+  return (payload as CheckpointDetailsResponse).checkpoint;
+}
+
+/** ONIT-71: решение оператора по контрольной точке (continue|accept|return|stop). */
+export async function checkpointDecision(
+  taskId: string,
+  action: CheckpointDecisionAction,
+  comment?: string,
+): Promise<CheckpointDecisionResponse> {
+  const initData = getCurrentInitData();
+  const trimmed = comment?.trim();
+  const response = await fetch(
+    `/api/tasks/${encodeURIComponent(taskId)}/escalations/checkpoint`,
+    {
+      method: 'POST',
+      headers: { 'x-init-data': initData, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, ...(trimmed ? { comment: trimmed } : {}) }),
+    },
+  );
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(getErrorMessage(payload, 'Не удалось выполнить действие контрольной точки'));
+  }
+  return payload as CheckpointDecisionResponse;
+}
+
+/** ONIT-71: человек снимает метку dispatch_blocked и возвращает задачу в работу. */
+export async function unblockTask(taskId: string): Promise<UnblockTaskResponse> {
+  const initData = getCurrentInitData();
+  const response = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/unblock`, {
+    method: 'POST',
+    headers: { 'x-init-data': initData },
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(getErrorMessage(payload, 'Не удалось снять блокировку задачи'));
+  }
+  return payload as UnblockTaskResponse;
+}

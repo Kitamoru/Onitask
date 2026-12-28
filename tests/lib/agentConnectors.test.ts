@@ -10,6 +10,7 @@ import {
   validateAgentKind,
   validateAgentName,
   validateAutonomy,
+  validateCheckpointPolicy,
   validateLimits,
   validateMcpAllowlist,
 } from '../../lib/shared/agentConnectors';
@@ -122,5 +123,35 @@ describe('toPublicConnector (INV-19)', () => {
   it('подставляет дефолтные лимиты при мусоре', () => {
     const published = toPublicConnector({ ...row, limits: 'oops' });
     expect(published.limits).toEqual({ ...AGENT_LIMIT_DEFAULTS });
+  });
+});
+
+describe('ONIT-71: checkpoint_policy', () => {
+  it('по умолчанию plan+budget, нормализует строку и массив', () => {
+    const def = validateCheckpointPolicy(undefined);
+    expect(def.ok && def.value).toEqual(['plan', 'budget']);
+    const fromString = validateCheckpointPolicy('always, never');
+    expect(fromString.ok && fromString.value).toEqual(['always', 'never']);
+    const dedup = validateCheckpointPolicy(['plan', 'plan', 'budget']);
+    expect(dedup.ok && dedup.value).toEqual(['plan', 'budget']);
+  });
+
+  it('отклоняет неизвестные токены и не-массив', () => {
+    expect(validateCheckpointPolicy(['plan', 'hack']).ok).toBe(false);
+    expect(validateCheckpointPolicy({ plan: true }).ok).toBe(false);
+    expect(validateCheckpointPolicy([123]).ok).toBe(false);
+  });
+
+  it('toPublicConnector отдаёт checkpoint_policy с дефолтом', () => {
+    const base = {
+      id: 'c-1', workspace_id: 'w-1', agent_name: 'Onitask', worker_id: 'k-1',
+      kind: 'openai_chat', base_url: 'https://example.test/v1', model: 'm',
+      provider_version: null, autonomy: 'tasks', skills: [], mcp_allowlist: [],
+      limits: { max_runs_per_day: 20, max_run_seconds: 900 },
+      is_active: true, is_paused: false, secret_hint: null,
+      created_at: '2026-12-28T00:00:00Z', updated_at: '2026-12-28T00:00:00Z',
+    };
+    expect(toPublicConnector(base).checkpoint_policy).toEqual(['plan', 'budget']);
+    expect(toPublicConnector({ ...base, checkpoint_policy: ['always'] }).checkpoint_policy).toEqual(['always']);
   });
 });

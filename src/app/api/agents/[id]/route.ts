@@ -24,6 +24,7 @@ import {
   toPublicConnector,
   validateAgentName,
   validateAutonomy,
+  validateCheckpointPolicy,
   validateLimits,
   validateMcpAllowlist,
 } from '@core/shared/agentConnectors';
@@ -32,7 +33,7 @@ const ADMIN_ROLES = new Set(['owner', 'admin']);
 
 const SELECT_COLUMNS =
   'id, workspace_id, agent_name, worker_id, kind, base_url, model, provider_version, ' +
-  'autonomy, skills, mcp_allowlist, limits, is_active, is_paused, secret_hint, ' +
+  'autonomy, skills, mcp_allowlist, limits, checkpoint_policy, is_active, is_paused, secret_hint, ' +
   'created_at, updated_at';
 
 interface RouteContext {
@@ -110,6 +111,17 @@ export async function PATCH(req: NextRequest, { params }: RouteContext) {
         );
       }
       patch.autonomy = autonomy.value;
+    }
+
+    if (body.checkpoint_policy !== undefined) {
+      const policy = validateCheckpointPolicy(body.checkpoint_policy);
+      if (!policy.ok) {
+        return NextResponse.json(
+          { success: false, error: 'invalid_checkpoint_policy', message: policy.message },
+          { status: 400 },
+        );
+      }
+      patch.checkpoint_policy = policy.value;
     }
 
     if (body.limits !== undefined) {

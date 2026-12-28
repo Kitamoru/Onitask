@@ -13,6 +13,8 @@
 //   * ответ валидируется, мусор не превращается в терминал.
 
 import { ALLOWED_EXTENSIONS } from './attachments.ts';
+import type { CheckpointContext } from './checkpointContext.ts';
+import type { NormalizedCheckpointPolicy } from './checkpointPolicy.ts';
 
 export type RunOutcome = 'review' | 'escalate' | 'handoff';
 
@@ -97,6 +99,10 @@ export interface RunRequest {
   };
   comments: { author: string; body: string; created_at: string }[];
   subgraph: Record<string, unknown>[];
+  /** ONIT-71: предыдущая контрольная точка и решение человека из tasks.metadata. */
+  checkpoint?: CheckpointContext | null;
+  /** ONIT-71: эффективная политика контрольных точек коннектора. */
+  checkpointPolicy?: NormalizedCheckpointPolicy | null;
 }
 
 export interface ProviderUsage {
@@ -217,6 +223,58 @@ export function wrapUntrusted(label: string, value: string): string {
   return `<${label} id="${tag}">\n${value}\n</${label}>`;
 }
 
+function checkpointPromptLines(request: RunRequest): string[] {
+  const cp = request.checkpoint;
+  if (!cp) return [];
+  const lines: string[] = [];
+  const report = cp.report || cp.summary;
+  if (report) lines.push(`Отчёт: ${report}`);
+  if (cp.remainingSteps.length > 0) {
+    lines.push('Оставшиеся шаги:');
+    cp.remainingSteps.forEach((step, index) => lines.push(`${index + 1}. ${step}`));
+  }
+  if (cp.nextAction) lines.push(`Следующее действие: ${cp.nextAction}`);
+  if (cp.attachments.length > 0) {
+    lines.push(`Вложения (уже прикреплены к задаче): ${cp.attachments.join(', ')}`);
+  }
+  if (cp.decisionAction) {
+    const labels: Record<string, string> = {
+      continue: 'Продолжить',
+      accept: 'Принять как готовое',
+      return: 'Вернуть с комментарием',
+      stop: 'Остановить',
+    };
+    lines.push(`Решение человека: ${labels[cp.decisionAction] ?? cp.decisionAction}`);
+    if (cp.decisionComment) lines.push(`Комментарий человека: ${cp.decisionComment}`);
+  }
+  return [
+    '',
+    '=== ПРЕДЫДУЩАЯ КОНТРОЛЬНАЯ ТОЧКА ===',
+    wrapUntrusted('previous_checkpoint', lines.join('\n')),
+    'Продолжай с места остановки; не повторяй уже выполненное.',
+  ];
+}
+
+function checkpointPolicyLines(request: RunRequest, mode: 'legacy' | 'tools'): string[] {
+  const policy = request.checkpointPolicy;
+  if (!policy || policy.never) return [];
+  const lines: string[] = [];
+  if (policy.modelInitiated) {
+    lines.push('');
+    lines.push(
+      mode === 'tools'
+        ? 'Если нужна пауза для подтверждения промежуточного результата, вызови submit_result с outcome=escalate и metadata: {checkpoint:true, remaining_steps:["..."], next_action:"..."}.'
+        : 'Если нужна пауза для подтверждения промежуточного результата, верни outcome=escalate и metadata: {checkpoint:true, remaining_steps:["..."], next_action:"..."}.',
+    );
+  }
+  if (policy.promoteAllEscalations) {
+    lines.push(
+      'Любой outcome=escalate будет показан человеку как контрольная точка: он сможет продолжить, принять, вернуть с комментарием или остановить.',
+    );
+  }
+  return lines;
+}
+
 export function buildLegacyMessages(request: RunRequest): { role: string; content: string }[] {
   // Контракт собирается один раз и уходит в ТЕЛО сообщения, а не в system.
   //
@@ -315,6 +373,9 @@ export function buildLegacyMessages(request: RunRequest): { role: string; conten
     lines.push('', wrapUntrusted('related_tasks', JSON.stringify(request.subgraph, null, 2)));
   }
 
+  lines.push(...checkpointPromptLines(request));
+  lines.push(...checkpointPolicyLines(request, 'legacy'));
+
   lines.push('', 'Верни JSON с результатом.');
 
   return [
@@ -384,6 +445,9 @@ export function buildToolLoopMessages(
   if (request.subgraph.length > 0) {
     lines.push('', wrapUntrusted('related_tasks', JSON.stringify(request.subgraph, null, 2)));
   }
+
+  lines.push(...checkpointPromptLines(request));
+  lines.push(...checkpointPolicyLines(request, 'tools'));
 
   lines.push('', 'Выполни задачу и вызови submit_result.');
 

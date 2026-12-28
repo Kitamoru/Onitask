@@ -7,6 +7,7 @@
 export type AttentionKind =
   | 'question'
   | 'decision'
+  | 'checkpoint'
   | 'failed'
   | 'unblocked'
   | 'review'
@@ -61,6 +62,8 @@ export type AttentionUiAction =
   | 'open'
   | 'retry'
   | 'answer'
+  /** ONIT-71: открыть карточку контрольной точки. */
+  | 'checkpoint'
   | 'handoff'
   | 'return_to_work'
   | 'reassign'
