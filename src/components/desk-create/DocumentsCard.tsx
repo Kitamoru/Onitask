@@ -1,8 +1,9 @@
 "use client";
 
 import { useRef, useState, type ChangeEvent } from "react";
-import { Upload, Download, X, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
+import { Upload, X, Loader2, CheckCircle2, AlertCircle } from "lucide-react";
 import { getCurrentInitData } from '@/lib/telegramInitData';
+import { triggerDocumentDownload } from '@/lib/documentDownload';
 import { Card } from "@/components/ui/desk-ui/Card";
 import { ToggleSwitch } from "@/components/ui/desk-ui/ToggleSwitch";
 import { Button } from "@/components/ui/desk-ui/Button";
@@ -175,11 +176,11 @@ export function DocumentsCard({
     setDocumentDownloadError(null);
     try {
       const res = await fetch(`/api/workspaces/${workspaceId}/documents/${doc.id}`, {
-        method: 'GET',
+        method: 'POST',
         headers: { 'x-telegram-init-data': getCurrentInitData() },
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         const code = typeof data.error === 'string' ? data.error : '';
         throw new Error(
           typeof data.message === 'string'
@@ -187,15 +188,12 @@ export function DocumentsCard({
             : DOCUMENT_DOWNLOAD_ERRORS[code] || 'Не удалось скачать документ'
         );
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = doc.filename;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      URL.revokeObjectURL(url);
+      const url = typeof data.url === 'string' ? data.url : '';
+      const filename =
+        typeof data.filename === 'string' && data.filename ? data.filename : doc.filename;
+      if (!url) throw new Error('Не удалось скачать документ');
+
+      await triggerDocumentDownload(url, filename);
     } catch (err) {
       setDocumentDownloadError(
         err instanceof Error ? err.message : 'Не удалось скачать документ'
@@ -333,14 +331,14 @@ export function DocumentsCard({
                     aria-label={"Скачать " + doc.filename}
                     title={doc.status === "failed" ? "Документ недоступен для скачивания" : "Скачать файл"}
                     className={cn(
-                      "group flex min-w-0 flex-1 items-center gap-2 text-left transition-colors",
+                      "flex min-w-0 flex-1 items-center gap-2 text-left transition-colors",
                       workspaceId && doc.status !== "failed" && downloadingDocId === null
                         ? "cursor-pointer"
                         : "cursor-default"
                     )}
                   >
                     {!readOnly && renderStatusIcon(doc.status)}
-                    <span className="truncate text-[14px] text-text underline-offset-2 group-hover:underline">
+                    <span className="truncate text-[14px] text-text underline decoration-text-faint underline-offset-2">
                       {doc.filename}
                     </span>
                     {!readOnly && (
@@ -348,17 +346,8 @@ export function DocumentsCard({
                         ({Math.round(doc.size_bytes / 1024)} KB)
                       </span>
                     )}
-                    {downloadingDocId === doc.id ? (
+                    {downloadingDocId === doc.id && (
                       <Loader2 className="ml-auto h-4 w-4 shrink-0 animate-spin text-text-muted" />
-                    ) : (
-                      <Download
-                        className={cn(
-                          "ml-auto h-4 w-4 shrink-0 text-text-muted",
-                          workspaceId && doc.status !== "failed"
-                            ? "opacity-60 group-hover:opacity-100"
-                            : "opacity-25"
-                        )}
-                      />
                     )}
                   </button>
                   {/* Right side: status label + delete button (edit mode only) */}

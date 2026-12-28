@@ -52,3 +52,38 @@ export function verifyAttachmentDownloadToken(
   if (expected.length !== sig.length) return false;
   return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));
 }
+
+// ── Документы KB ──────────────────────────────────────────────────────────
+// Тот же принцип для скачивания отдельного документа workspace через
+// Telegram.WebApp.downloadFile: scope привязан к workspace + document.
+
+const DOCUMENT_TOKEN_SCOPE = 'document';
+
+function documentTokenSignature(workspaceId: string, documentId: string, exp: number): string {
+  return crypto
+    .createHmac('sha256', hmacSecret())
+    .update(`${DOCUMENT_TOKEN_SCOPE}:${workspaceId}:${documentId}:${exp}`)
+    .digest('hex');
+}
+
+export function mintDocumentDownloadToken(workspaceId: string, documentId: string): string {
+  const exp = Math.floor(Date.now() / 1000) + ATTACHMENT_DOWNLOAD_TOKEN_TTL;
+  return `${exp}:${documentTokenSignature(workspaceId, documentId, exp)}`;
+}
+
+export function verifyDocumentDownloadToken(
+  token: string | null | undefined,
+  workspaceId: string,
+  documentId: string,
+): boolean {
+  if (!token || !hmacSecret()) return false;
+  const separator = token.indexOf(':');
+  if (separator <= 0) return false;
+  const exp = Number(token.slice(0, separator));
+  const sig = token.slice(separator + 1);
+  if (!Number.isFinite(exp) || !sig) return false;
+  if (Math.floor(Date.now() / 1000) > exp) return false;
+  const expected = documentTokenSignature(workspaceId, documentId, exp);
+  if (expected.length !== sig.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(sig));
+}

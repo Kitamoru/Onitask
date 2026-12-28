@@ -5,6 +5,7 @@ vi.hoisted(() => {
   process.env.TELEGRAM_BOT_TOKEN = 'test-token';
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key';
+  process.env.NEXT_PUBLIC_WEBAPP_URL = 'https://onitask.vercel.app';
 });
 
 vi.mock('@/lib/telegram/validate', () => ({
@@ -12,7 +13,7 @@ vi.mock('@/lib/telegram/validate', () => ({
 }));
 vi.mock('@core/supabase', () => ({ createServerClient: vi.fn() }));
 
-import { GET as downloadGET } from '@/app/api/workspaces/[id]/documents/[documentId]/route';
+import { GET as downloadGET, POST as signPOST } from '@/app/api/workspaces/[id]/documents/[documentId]/route';
 import { createServerClient } from '@core/supabase';
 
 function chain(result: unknown) {
@@ -177,6 +178,66 @@ describe('GET /api/workspaces/[id]/documents/[documentId] (скачивание 
 
     expect(res.status).toBe(403);
     expect(json).toMatchObject({ success: false, error: 'forbidden' });
+    expect(download).not.toHaveBeenCalled();
+  });
+
+  it('POST выдаёт подписанный URL, GET по токену отдаёт файл без initData', async () => {
+    const download = vi.fn(async () => ({
+      data: new Blob(['# Привет'], { type: 'text/markdown' }),
+      error: null,
+    }));
+    const { db } = setupSupabase({
+      doc: {
+        id: 'd-1',
+        filename: 'Гайд.md',
+        file_type: 'markdown',
+        status: 'ready',
+        storage_path: 'ws-1/stored.md',
+      },
+      download,
+    });
+
+    const postRes = await signPOST(reqWithHeader(), params());
+    expect(postRes.status).toBe(200);
+    const postJson = await postRes.json();
+    expect(postJson.success).toBe(true);
+    expect(postJson.filename).toBe('Гайд.md');
+    expect(postJson.url).toMatch(
+      /^https:\/\/onitask\.vercel\.app\/api\/workspaces\/ws-1\/documents\/d-1\?t=/,
+    );
+
+    const url = new URL(postJson.url);
+    (db.from as any).mockClear();
+    const tokenReq = {
+      headers: { get: () => null },
+      nextUrl: { searchParams: url.searchParams },
+    } as unknown as NextRequest;
+
+    const getRes = await downloadGET(tokenReq, params());
+    expect(getRes.status).toBe(200);
+    expect(await getRes.text()).toBe('# Привет');
+    expect(db.from).toHaveBeenCalledWith('workspace_documents');
+    expect(db.from).not.toHaveBeenCalledWith('profiles');
+    expect(db.from).not.toHaveBeenCalledWith('workers');
+    expect(download).toHaveBeenCalledWith('ws-1/stored.md');
+  });
+
+  it('POST не подписывает failed-документ', async () => {
+    const { download } = setupSupabase({
+      doc: {
+        id: 'd-1',
+        filename: 'secret.md',
+        file_type: 'markdown',
+        status: 'failed',
+        storage_path: 'ws-1/secret.md',
+      },
+    });
+
+    const res = await signPOST(reqWithHeader(), params());
+    const json = await res.json();
+
+    expect(res.status).toBe(409);
+    expect(json).toMatchObject({ success: false, error: 'document_not_available' });
     expect(download).not.toHaveBeenCalled();
   });
 });

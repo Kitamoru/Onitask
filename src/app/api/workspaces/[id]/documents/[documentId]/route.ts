@@ -1,6 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { validateTelegramInitData } from '@/lib/telegram/validate';
 import { createServerClient } from '../../../../../../../lib/supabase';
+import {
+  mintDocumentDownloadToken,
+  verifyDocumentDownloadToken,
+} from '../../../../../../../lib/shared/downloadToken';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 
@@ -35,37 +39,41 @@ export async function GET(
 
   try {
     const { id: workspaceId, documentId } = await params;
-    const initData = req.headers.get('x-telegram-init-data') || '';
-    if (!initData) {
-      return NextResponse.json({ success: false, error: 'missing_init_data' }, { status: 400 });
-    }
-
-    const validation = await validateTelegramInitData(initData, TELEGRAM_BOT_TOKEN);
-    if (!validation.valid || !validation.user) {
-      return NextResponse.json({ success: false, error: validation.error || 'invalid_init_data' }, { status: 401 });
-    }
-
+    const token = req.nextUrl?.searchParams?.get('t') ?? null;
+    const tokenAuthorized = verifyDocumentDownloadToken(token, workspaceId, documentId);
     const supabase = createServerClient();
 
-    const { data: profileData } = await supabase
-      .from('profiles')
-      .select('id')
-      .eq('telegram_id', Number(validation.user.id))
-      .maybeSingle();
+    if (!tokenAuthorized) {
+      const initData = req.headers.get('x-telegram-init-data') || '';
+      if (!initData) {
+        return NextResponse.json({ success: false, error: 'missing_init_data' }, { status: 400 });
+      }
 
-    if (!profileData) {
-      return NextResponse.json({ success: false, error: 'profile_not_found' }, { status: 404 });
-    }
+      const validation = await validateTelegramInitData(initData, TELEGRAM_BOT_TOKEN);
+      if (!validation.valid || !validation.user) {
+        return NextResponse.json({ success: false, error: validation.error || 'invalid_init_data' }, { status: 401 });
+      }
 
-    const { data: workerData, error: workerError } = await supabase
-      .from('workers')
-      .select('id')
-      .eq('workspace_id', workspaceId)
-      .eq('source_id', profileData.id)
-      .maybeSingle();
+      const { data: profileData } = await supabase
+        .from('profiles')
+        .select('id')
+        .eq('telegram_id', Number(validation.user.id))
+        .maybeSingle();
 
-    if (workerError || !workerData) {
-      return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
+      if (!profileData) {
+        return NextResponse.json({ success: false, error: 'profile_not_found' }, { status: 404 });
+      }
+
+      const { data: workerData, error: workerError } = await supabase
+        .from('workers')
+        .select('id')
+        .eq('workspace_id', workspaceId)
+        .eq('source_id', profileData.id)
+        .maybeSingle();
+
+      if (workerError || !workerData) {
+        return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
+      }
     }
 
     const { data: docData, error: docError } = await supabase
@@ -117,10 +125,89 @@ export async function GET(
         'Content-Type': getDocumentContentType(filename, doc.file_type),
         'Content-Disposition': buildContentDisposition(filename),
         'Cache-Control': 'private, no-store',
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Content-Disposition',
       },
     });
   } catch (err) {
     console.error('documents: download error', err);
+    return NextResponse.json({ success: false, error: 'internal_error' }, { status: 500 });
+  }
+}
+
+/**
+ * POST /api/workspaces/[id]/documents/[documentId] - Sign single document download URL
+ * Возвращает self-authorizing URL для Telegram.WebApp.downloadFile (без заголовков).
+ */
+export async function POST(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string; documentId: string }> }
+) {
+  if (!TELEGRAM_BOT_TOKEN) {
+    return NextResponse.json({ success: false, error: 'server_configuration_error' }, { status: 500 });
+  }
+
+  try {
+    const { id: workspaceId, documentId } = await params;
+    const initData = req.headers.get('x-telegram-init-data') || '';
+    if (!initData) {
+      return NextResponse.json({ success: false, error: 'missing_init_data' }, { status: 400 });
+    }
+
+    const validation = await validateTelegramInitData(initData, TELEGRAM_BOT_TOKEN);
+    if (!validation.valid || !validation.user) {
+      return NextResponse.json({ success: false, error: validation.error || 'invalid_init_data' }, { status: 401 });
+    }
+
+    const supabase = createServerClient();
+
+    const { data: profileData } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('telegram_id', Number(validation.user.id))
+      .maybeSingle();
+
+    if (!profileData) {
+      return NextResponse.json({ success: false, error: 'profile_not_found' }, { status: 404 });
+    }
+
+    const { data: workerData, error: workerError } = await supabase
+      .from('workers')
+      .select('id')
+      .eq('workspace_id', workspaceId)
+      .eq('source_id', profileData.id)
+      .maybeSingle();
+
+    if (workerError || !workerData) {
+      return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
+    }
+
+    const { data: docData, error: docError } = await supabase
+      .from('workspace_documents')
+      .select('id, filename, status')
+      .eq('id', documentId)
+      .eq('workspace_id', workspaceId)
+      .maybeSingle();
+
+    if (docError || !docData) {
+      return NextResponse.json({ success: false, error: 'document_not_found' }, { status: 404 });
+    }
+
+    const doc = docData as { filename?: string | null; status?: string | null };
+    if (doc.status === 'failed') {
+      return NextResponse.json({ success: false, error: 'document_not_available' }, { status: 409 });
+    }
+
+    const origin =
+      process.env.NEXT_PUBLIC_WEBAPP_URL ||
+      (process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : new URL(req.url).origin);
+    const safeOrigin = origin.replace(/^http:\/\//, 'https://');
+    const token = mintDocumentDownloadToken(workspaceId, documentId);
+    const url = `${safeOrigin}/api/workspaces/${workspaceId}/documents/${documentId}?t=${encodeURIComponent(token)}`;
+
+    return NextResponse.json({ success: true, url, filename: doc.filename || 'document' });
+  } catch (err) {
+    console.error('documents: sign download error', err);
     return NextResponse.json({ success: false, error: 'internal_error' }, { status: 500 });
   }
 }
