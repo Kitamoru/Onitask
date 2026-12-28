@@ -48,9 +48,13 @@ function buildSupabase(
   stampChain.then = (resolve: (v: unknown) => unknown) =>
     resolve({ data: [], error: null });
   const update = () => stampChain;
+  const httpSend = vi.fn(() => Promise.resolve());
+  const channel = vi.fn(() => ({ httpSend }));
   return {
     from: () => ({ select, update }),
     rpc: vi.fn(() => Promise.resolve(rpcResult)),
+    channel,
+    httpSend,
   } as unknown as ReturnType<typeof createServerClient>;
 }
 
@@ -112,6 +116,16 @@ describe('POST /api/tasks/[id]/review — REV-01 (route)', () => {
     expect(supabase.rpc).toHaveBeenCalledWith('review_action', {
       p_task_id: 'task-1', p_action: 'approve', p_version: 1, p_actor_worker_id: 'reviewer-1', p_reason: undefined,
     });
+    expect((supabase as unknown as { channel: ReturnType<typeof vi.fn> }).channel).toHaveBeenCalledWith('flowboard-metrics');
+    expect((supabase as unknown as { httpSend: ReturnType<typeof vi.fn> }).httpSend).toHaveBeenCalledWith(
+      'task_changed',
+      expect.objectContaining({
+        workspace_id: 'ws-1',
+        task_id: 'task-1',
+        review_action: 'approve',
+        source: 'review_route',
+      }),
+    );
   });
 
   it('fix с причиной → 200, RPC p_action=fix + p_reason (backfill-creator)', async () => {

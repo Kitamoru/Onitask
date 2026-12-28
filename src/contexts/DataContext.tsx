@@ -22,6 +22,7 @@ import {
   resolveFullId,
 } from '@/lib/realtime/tasks';
 import { BOARD_COUNTS_QUERY_KEY, fetchBoardCounts } from '@/lib/api/boardCounts';
+import { invalidateAttentionQueries } from '@/lib/api/attentionQuery';
 import { createLatestLoadGuard } from '@/lib/latestLoadGuard';
 import {
   NoInitDataError,
@@ -385,6 +386,23 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
     lastCountsInvalidateRef.current = now;
     void queryClient.invalidateQueries({ queryKey: BOARD_COUNTS_QUERY_KEY });
   }, [queryClient]);
+  // Realtime-события tasks (в т.ч. review_action из Telegram/другой вкладки,
+  // ops_terminal агента, checkpoint) → очередь и счётчики «Требует внимания»
+  // протухают. Дебаунс 1s склеивает пачку изменений одной задачи/прогона.
+  const attentionInvalidateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const invalidateAttentionSoon = useCallback(() => {
+    if (attentionInvalidateTimerRef.current !== null) return;
+    attentionInvalidateTimerRef.current = setTimeout(() => {
+      attentionInvalidateTimerRef.current = null;
+      invalidateAttentionQueries(queryClient);
+    }, 1000);
+  }, [queryClient]);
+  useEffect(() => () => {
+    if (attentionInvalidateTimerRef.current !== null) {
+      clearTimeout(attentionInvalidateTimerRef.current);
+      attentionInvalidateTimerRef.current = null;
+    }
+  }, []);
 
   // BOARD-AGG: prefetch агрегатов «Стола» сразу после первого лоада — первый
   // переход на /boards рисуется мгновенно из кэша (блюр-заглушки не показываются).
@@ -911,6 +929,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         );
         dispatch({ type: 'PATCH_TASK', payload: taskEntity });
         invalidateCountsThrottled();
+        invalidateAttentionSoon();
       } else if (payload.eventType === 'DELETE') {
         const oldTask = payload.old as TasksRow | null;
         if (!oldTask?.id) return;
@@ -919,6 +938,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         }
         dispatch({ type: 'REMOVE_TASK', payload: oldTask.id });
         invalidateCountsThrottled();
+        invalidateAttentionSoon();
       }
     };
 
@@ -943,7 +963,7 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
         console.warn('[DataContext] Failed to remove realtime channel:', err);
       }
     };
-  }, [state.activeWorkspaceId, invalidateCountsThrottled]);
+  }, [state.activeWorkspaceId, invalidateCountsThrottled, invalidateAttentionSoon]);
 
   return (
     <DataContext.Provider

@@ -27,6 +27,15 @@ import {
 import { TASK_FORBIDDEN_EDIT } from '@/lib/taskPermissions';
 import { validateReassignTarget } from '../../../../../lib/server/attentionActions';
 
+/** Best-effort инвалидация очереди/счётчиков на других клиентах. */
+async function broadcastAttentionChanged(supabase: any, payload: Record<string, unknown>): Promise<void> {
+  try {
+    await supabase.channel('flowboard-metrics').httpSend('task_changed', payload);
+  } catch {
+    // Действие уже зафиксировано в БД; сбой broadcast не должен ломать ответ.
+  }
+}
+
 /** Переназначение затрагивает чужие задачи — это операция уровня доски. */
 const REASSIGN_FORBIDDEN =
   'Переназначить задачи участника может только владелец или администратор доски';
@@ -181,6 +190,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'database_error' }, { status: 500 });
     }
 
+    await broadcastAttentionChanged(supabase, {
+      workspace_id: workspaceId,
+      task_id: refId,
+      source: 'attention_return_to_work',
+    });
     return NextResponse.json({
       success: true,
       data: { kind: 'unblocked', action: 'return_to_work', ref_id: refId, task_id: refId },
@@ -259,6 +273,12 @@ async function handleSnooze(params: {
     return NextResponse.json({ error: 'database_error' }, { status: 500 });
   }
 
+  await broadcastAttentionChanged(anySupabase, {
+    workspace_id: workspaceId,
+    item_kind: kind,
+    item_ref: refId,
+    source: snooze ? 'attention_snooze' : 'attention_unsnooze',
+  });
   return NextResponse.json({
     success: true,
     data: {
@@ -401,6 +421,10 @@ async function handleReassign(params: {
     return NextResponse.json({ error: 'database_error' }, { status: 500 });
   }
 
+  await broadcastAttentionChanged(anySupabase, {
+    workspace_id: workspaceId,
+    source: 'attention_reassign',
+  });
   return NextResponse.json({
     success: true,
     data: {
@@ -533,6 +557,11 @@ async function handleReleaseTask(params: {
     return NextResponse.json({ error: 'database_error' }, { status: 500 });
   }
 
+  await broadcastAttentionChanged(anySupabase, {
+    workspace_id: workspaceId,
+    task_id: taskId,
+    source: 'attention_release_task',
+  });
   return NextResponse.json({
     success: true,
     data: {

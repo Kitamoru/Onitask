@@ -6,7 +6,9 @@ import { getAttentionQueue } from '@/lib/api/attention';
 import {
   ATTENTION_COUNTERS_STALE_MS,
   attentionCountersQueryKey,
+  invalidateAttentionQueries,
 } from '@/lib/api/attentionQuery';
+import { getClient } from '@/lib/supabase/client';
 
 /**
  * Префетч очереди «Требует внимания» при загрузке приложения.
@@ -66,6 +68,39 @@ export function AttentionPrefetch({
       }
     })();
   }, [queryClient, scope, workspaceId, enabled, authReady]);
+
+  // Серверные действия (review из карточки/Telegram, эскалации, checkpoint,
+  // submit и т.п.) шлют task_changed в канал flowboard-metrics. Инвалидируем
+  // очередь/счётчики, чтобы они не ждали ручного обновления страницы.
+  useEffect(() => {
+    if (!enabled) return;
+    const supabase = getClient();
+    const channel = supabase
+      .channel('flowboard-metrics')
+      .on(
+        'broadcast',
+        { event: 'task_changed' },
+        ({ payload }: { payload: { workspace_id?: string } }) => {
+          if (
+            scope === 'workspace' &&
+            payload?.workspace_id &&
+            workspaceId &&
+            payload.workspace_id !== workspaceId
+          ) {
+            return;
+          }
+          invalidateAttentionQueries(queryClient);
+        },
+      )
+      .subscribe();
+    return () => {
+      try {
+        supabase.removeChannel(channel);
+      } catch {
+        // Канал мог быть уже удалён при размонтировании.
+      }
+    };
+  }, [queryClient, scope, workspaceId, enabled]);
 
   return null;
 }

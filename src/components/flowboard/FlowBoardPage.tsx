@@ -48,6 +48,7 @@ import type {
 import { uploadTaskAttachments, submitTask } from '@/lib/api/flow';
 import { useQueryClient } from '@tanstack/react-query';
 import { BOARD_COUNTS_QUERY_KEY } from '@/lib/api/boardCounts';
+import { invalidateAttentionQueries } from '@/lib/api/attentionQuery';
 import { useTelegramAuth } from '@/hooks/useTelegramAuth';
 import { useTaskNavigator } from '@/hooks/useTaskNavigator';
 import { useData } from '@/contexts/DataContext';
@@ -1360,6 +1361,7 @@ function FlowBoardPageContent() {
             dispatch({ type: 'PATCH_TASK', payload: updatedTask });
             // review решение закрывает карточку — задача уже сменила колонку.
             invalidateBoardCounts();
+            invalidateAttentionQueries(queryClient);
             handleTaskSheetClose();
           }}
           evaluation={metrics?.evaluation ?? {

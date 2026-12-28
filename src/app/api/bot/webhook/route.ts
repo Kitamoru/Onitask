@@ -1643,6 +1643,16 @@ async function handleReviewAction(
     summary: action === 'approve' ? 'review_approved' : 'review_requested_fix',
     metadata: { action, full_id: fullId, actor_worker_id: worker.id },
   });
+  try {
+    await supabase.channel('flowboard-metrics').httpSend('task_changed', {
+      workspace_id: task.workspace_id,
+      task_id: taskId,
+      review_action: action,
+      source: 'telegram_review',
+    });
+  } catch {
+    // Best-effort: решение уже зафиксировано в БД.
+  }
 
   const confirmation =
     action === 'approve'
@@ -1802,6 +1812,16 @@ async function tryConsumeReviewFixReason(
       reason,
     },
   });
+  try {
+    await supabase.channel('flowboard-metrics').httpSend('task_changed', {
+      workspace_id: row.workspace_id,
+      task_id: row.task_id,
+      review_action: 'fix',
+      source: 'telegram_review_fix',
+    });
+  } catch {
+    // Best-effort: решение уже зафиксировано в БД.
+  }
 
   await finishWithCard(
     `🔧 <b>${escapeHtml(fullIdStr)}</b> возвращена на доработку\nПричина: ${escapeHtml(reason)}`

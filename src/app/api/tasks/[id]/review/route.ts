@@ -165,6 +165,20 @@ export async function POST(
     return NextResponse.json({ error: 'Не удалось прочитать задачу' }, { status: 500 });
   }
 
+  // Инвалидация flow-метрик и очереди «Требует внимания» в других вкладках:
+  // review_action меняет колонку/needs_human, а кэш клиента обновится по
+  // broadcast даже если Realtime-событие tasks ещё не пришло.
+  try {
+    await supabase.channel('flowboard-metrics').httpSend('task_changed', {
+      workspace_id: taskRow.workspace_id,
+      task_id: taskId,
+      review_action: action,
+      source: 'review_route',
+    });
+  } catch {
+    // Best-effort: решение уже зафиксировано в БД.
+  }
+
   return NextResponse.json({
     task: await enrichTaskRow(updated as TasksRow),
     new_column: rpc.new_column ?? (action === 'approve' ? 'done' : 'in_progress'),

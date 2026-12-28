@@ -12,6 +12,7 @@ import { ChevronDown, Loader2 } from 'lucide-react';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button, NotchedPanel, TextArea } from '@/components/ui/desk-ui';
 import { getAttentionQueue, runAttentionAction } from '@/lib/api/attention';
+import { invalidateAttentionQueries } from '@/lib/api/attentionQuery';
 import {
   checkpointDecision,
   getCheckpointDetails,
@@ -124,14 +125,9 @@ export function AttentionQueueSheet({
   const counters = query.data?.pages[0]?.counters;
 
   const invalidate = () => {
-    // Шторка и счётчик виджета живут под разными ключами (разная форма данных),
-    // поэтому инвалидируем оба.
-    void queryClient.invalidateQueries({
-      queryKey: ['attention-queue', scope, workspaceId ?? 'all'],
-    });
-    void queryClient.invalidateQueries({
-      queryKey: ['attention-counters', scope, workspaceId ?? 'all'],
-    });
+    // Шторка, счётчик виджета и любые другие scope очереди — один общий
+    // инвалидатор, чтобы не оставить протухшую копию в соседнем кэше.
+    invalidateAttentionQueries(queryClient);
   };
 
   /**
