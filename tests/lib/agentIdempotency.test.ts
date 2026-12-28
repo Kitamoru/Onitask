@@ -322,6 +322,48 @@ describe('идемпотентность — повтор не выполняе�
   });
 });
 
+describe('dry_run и идемпотентность', () => {
+  it('dry_run не занимает и не сохраняет idempotency-ключ', async () => {
+    const run = vi.fn(async () => ({
+      success: true,
+      dry_run: true,
+      preview: { action: 'create_task' },
+    }));
+    const args = { title: 'X', idempotency_key: 'dry-key', dry_run: true };
+
+    const first = await runIdempotentTool({
+      workspaceId: WS,
+      agentName: AGENT,
+      tool: 'create_task',
+      args,
+      run,
+    });
+    const second = await runIdempotentTool({
+      workspaceId: WS,
+      agentName: AGENT,
+      tool: 'create_task',
+      args,
+      run,
+    });
+
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(first.replayed).toBe(false);
+    expect(second.replayed).toBe(false);
+  });
+
+  it('невалидный ключ по-прежнему отклоняется при dry_run', async () => {
+    await expect(
+      runIdempotentTool({
+        workspaceId: WS,
+        agentName: AGENT,
+        tool: 'create_task',
+        args: { title: 'X', idempotency_key: '   ', dry_run: true },
+        run: async () => ({ success: true }),
+      }),
+    ).rejects.toMatchObject({ type: 'invalid_params' });
+  });
+});
+
 describe('канонизация нагрузки', () => {
   it('порядок ключей не влияет на хеш', async () => {
     await expect(hashRequestPayload({ a: 1, b: 2 })).resolves.toBe(

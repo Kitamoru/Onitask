@@ -23,6 +23,7 @@ import {
   IDEMPOTENCY_SUPPORTED_TOOLS,
   runIdempotentTool,
 } from '../../../../lib/shared/idempotency';
+import { DRY_RUN_SUPPORTED_TOOLS } from '../../../../lib/shared/dryRun';
 import { SUPPORTED_LIST_FIELDS } from '../../../../lib/shared/taskFields';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import {
@@ -582,17 +583,23 @@ const IDEMPOTENCY_KEY_PROPERTY = {
     'The same key with different arguments is rejected.',
 };
 
+const DRY_RUN_PROPERTY = {
+  type: 'boolean',
+  description:
+    'Validate arguments, permissions and guards and return a preview of what would be written without writing to the DB, bumping version, spending quota, or storing idempotency keys.',
+};
+
 const TOOLS = TOOL_DEFINITIONS.map((tool) => {
-  const supportsIdempotency = IDEMPOTENCY_SUPPORTED_TOOLS.has(tool.name);
-  const inputSchema = supportsIdempotency
-    ? {
-        ...tool.inputSchema,
-        properties: {
-          ...tool.inputSchema.properties,
-          idempotency_key: IDEMPOTENCY_KEY_PROPERTY,
-        },
-      }
-    : tool.inputSchema;
+  const properties: Record<string, unknown> = {
+    ...(tool.inputSchema.properties as Record<string, unknown>),
+  };
+  if (IDEMPOTENCY_SUPPORTED_TOOLS.has(tool.name)) {
+    properties.idempotency_key = IDEMPOTENCY_KEY_PROPERTY;
+  }
+  if (DRY_RUN_SUPPORTED_TOOLS.has(tool.name)) {
+    properties.dry_run = DRY_RUN_PROPERTY;
+  }
+  const inputSchema = { ...tool.inputSchema, properties };
 
   return {
     ...tool,
@@ -810,6 +817,7 @@ async function dispatchTool(
         priority: args.priority as never,
         complexity: args.complexity as 1 | 2 | 3 | undefined,
         blocked_by: args.blocked_by as string | undefined,
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'update_task':
       return updateTask({
@@ -823,6 +831,7 @@ async function dispatchTool(
         tags: args.tags as string[] | undefined,
         complexity: args.complexity as 1 | 2 | 3 | undefined,
         assignee: args.assignee as string | null | undefined,
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'get_subtasks':
       return getSubtasks({ ...base, task_id: args.task_id as string });
@@ -834,6 +843,7 @@ async function dispatchTool(
         version: args.version as number,
         reason: args.reason as string | undefined,
         claim: args.claim as boolean | undefined,
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'escalate_task':
       return escalateTask({
@@ -841,6 +851,7 @@ async function dispatchTool(
         task_id: args.task_id as string,
         reason: args.reason as never,
         suggested_action: args.suggested_action as string | undefined,
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'handoff_task':
       return handoffTask({
@@ -849,6 +860,7 @@ async function dispatchTool(
         target_agent: args.target_agent as string,
         handoff_notes: args.handoff_notes as string,
         move_to_column: args.move_to_column as string | undefined,
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'send_message_to_chat':
       return sendMessageToChat({
@@ -893,6 +905,7 @@ async function dispatchTool(
         task_id: args.task_id as string,
         related_task_id: args.related_task_id as string,
         direction: args.direction as 'blocked_by' | 'blocks',
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'remove_relation':
       return removeRelation({
@@ -900,12 +913,14 @@ async function dispatchTool(
         task_id: args.task_id as string,
         related_task_id: args.related_task_id as string,
         direction: args.direction as 'blocked_by' | 'blocks',
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'add_comment':
       return addComment({
         ...base,
         task_id: args.task_id as string,
         body: args.body as string,
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'get_agent_status':
       return getAgentStatus(base);
@@ -954,6 +969,7 @@ async function dispatchTool(
         ...base,
         task_id: args.task_id as string,
         version: args.version as number,
+        dry_run: args.dry_run as boolean | undefined,
       });
     case 'undo':
       return undo({ ...base, event_id: args.event_id as string });
@@ -1124,6 +1140,19 @@ export async function POST(req: Request) {
             id,
             `Invalid arguments for ${toolName}.`,
             issues.map((issue) => `${issue.path}: ${issue.message}`),
+            protocolHeaders
+          );
+        }
+
+        if (
+          TOOL_INPUT_SCHEMAS.has(toolName) &&
+          args.dry_run !== undefined &&
+          !DRY_RUN_SUPPORTED_TOOLS.has(toolName)
+        ) {
+          return invalidParamsResponse(
+            id,
+            `dry_run is not supported by '${toolName}'.`,
+            [`dry_run: dry_run is not supported by '${toolName}'`],
             protocolHeaders
           );
         }

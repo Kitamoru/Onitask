@@ -26,11 +26,18 @@ import type {
   HandoffTaskParams,
   HandoffTaskResult,
   DomainResult,
+  DryRunResult,
 } from '../../shared/types';
 
 export async function handoffTask(
+  params: HandoffTaskParams & { dry_run: true }
+): Promise<DomainResult<DryRunResult>>;
+export async function handoffTask(
   params: HandoffTaskParams
-): Promise<DomainResult<HandoffTaskResult>> {
+): Promise<DomainResult<HandoffTaskResult>>;
+export async function handoffTask(
+  params: HandoffTaskParams
+): Promise<DomainResult<HandoffTaskResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -47,7 +54,9 @@ export async function handoffTask(
   }
 
   // --- Atomic quota (A-3) ------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName);
+  if (!params.dry_run) {
+    await checkAndDecrementQuota(workspaceId, agentName);
+  }
 
   // --- Current state ---------------------------------------------------------------
   const { data: currentTask } = await supabase
@@ -111,6 +120,27 @@ export async function handoffTask(
     }
     updateData.column = params.move_to_column;
     updateData.is_inbox = false;
+  }
+
+  if (params.dry_run) {
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'handoff_task',
+        task_id: params.task_id,
+        target_agent: params.target_agent,
+        target_worker_id: targetWorker.id,
+        move_to_column: params.move_to_column ?? null,
+        before: {
+          handoff_to: currentTask.handoff_to,
+          handoff_notes: currentTask.handoff_notes,
+          column: currentTask.column,
+          version: currentTask.version,
+        },
+        changes: updateData,
+      },
+    };
   }
 
   const { data: updatedRows, error: updateError } = await supabase

@@ -36,6 +36,7 @@ import type {
   UpdateTaskParams,
   UpdateTaskResult,
   DomainResult,
+  DryRunResult,
 } from '../../shared/types';
 
 const VALID_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const;
@@ -132,8 +133,14 @@ export function buildTaskPatch(
 }
 
 export async function updateTask(
+  params: UpdateTaskParams & { dry_run: true },
+): Promise<DomainResult<DryRunResult>>;
+export async function updateTask(
   params: UpdateTaskParams,
-): Promise<DomainResult<UpdateTaskResult>> {
+): Promise<DomainResult<UpdateTaskResult>>;
+export async function updateTask(
+  params: UpdateTaskParams,
+): Promise<DomainResult<UpdateTaskResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -190,9 +197,6 @@ export async function updateTask(
     }
   }
 
-  // --- Квота (A-3) -------------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName, 'board');
-
   const updatedFields = Object.keys(patch);
 
   // Memento: снимок ДО по тем же полям (для undo).
@@ -200,6 +204,25 @@ export async function updateTask(
   for (const field of updatedFields) {
     stateBefore[field] = (task as unknown as Record<string, unknown>)[field] ?? null;
   }
+
+  if (params.dry_run) {
+    if (task.version !== params.version) throw versionConflict();
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'update_task',
+        task_id: params.task_id,
+        version: params.version,
+        updated_fields: updatedFields,
+        before: stateBefore,
+        changes: patch,
+      },
+    };
+  }
+
+  // --- Квота (A-3) -------------------------------------------------------------
+  await checkAndDecrementQuota(workspaceId, agentName, 'board');
 
   const updatedAt = new Date().toISOString();
   const { data: updatedRows, error: updateError } = await supabase

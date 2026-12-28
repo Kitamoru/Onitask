@@ -23,6 +23,7 @@ import type {
   EscalateTaskParams,
   EscalateTaskResult,
   DomainResult,
+  DryRunResult,
 } from '../../shared/types';
 
 const VALID_REASONS = [
@@ -33,8 +34,14 @@ const VALID_REASONS = [
 ] as const;
 
 export async function escalateTask(
+  params: EscalateTaskParams & { dry_run: true }
+): Promise<DomainResult<DryRunResult>>;
+export async function escalateTask(
   params: EscalateTaskParams
-): Promise<DomainResult<EscalateTaskResult>> {
+): Promise<DomainResult<EscalateTaskResult>>;
+export async function escalateTask(
+  params: EscalateTaskParams
+): Promise<DomainResult<EscalateTaskResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -47,7 +54,9 @@ export async function escalateTask(
   }
 
   // --- Atomic quota (A-3) ------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName);
+  if (!params.dry_run) {
+    await checkAndDecrementQuota(workspaceId, agentName);
+  }
 
   // --- Current state (for Memento) ------------------------------------------------
   const { data: currentTask } = await supabase
@@ -68,6 +77,27 @@ export async function escalateTask(
     currentTask.parent_task_id as string | null,
   );
   assertAgentCanEdit(currentTask, parent, agentWorkerId, keyOwnerFromContext(key));
+
+  if (params.dry_run) {
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'escalate_task',
+        task_id: params.task_id,
+        before: {
+          needs_human: currentTask.needs_human,
+          escalation_reason: currentTask.escalation_reason,
+          version: currentTask.version,
+        },
+        changes: {
+          needs_human: true,
+          escalation_reason: params.reason,
+          suggested_action: params.suggested_action ?? null,
+        },
+      },
+    };
+  }
 
   // --- Update ------------------------------------------------------------------------
   // suggested_action persists on tasks.metadata so that trg_escalation_alert can

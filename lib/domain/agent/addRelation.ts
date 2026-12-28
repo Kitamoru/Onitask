@@ -40,13 +40,20 @@ import type {
   RelationParams,
   AddRelationResult,
   DomainResult,
+  DryRunResult,
 } from '../../shared/types';
 
 const DIRECTIONS = ['blocked_by', 'blocks'] as const;
 
 export async function addRelation(
+  params: RelationParams & { dry_run: true },
+): Promise<DomainResult<DryRunResult>>;
+export async function addRelation(
   params: RelationParams,
-): Promise<DomainResult<AddRelationResult>> {
+): Promise<DomainResult<AddRelationResult>>;
+export async function addRelation(
+  params: RelationParams,
+): Promise<DomainResult<AddRelationResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -106,6 +113,30 @@ export async function addRelation(
 
   // --- Дубликат: идемпотентный ответ без мутации и без аудита -----------------
   const existing = await findBlocksRelation(workspaceId, fromTaskId, toTaskId);
+  if (params.dry_run) {
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'add_relation',
+        task_id: params.task_id,
+        related_task_id: params.related_task_id,
+        direction: params.direction,
+        from_task_id: fromTaskId,
+        to_task_id: toTaskId,
+        already_exists: !!existing,
+        relation_id: existing ? existing.id : null,
+        changes: existing
+          ? null
+          : {
+              relation_type: 'blocks',
+              from_task_id: fromTaskId,
+              to_task_id: toTaskId,
+              created_by: agentWorkerId,
+            },
+      },
+    };
+  }
   if (existing) {
     return {
       success: true,

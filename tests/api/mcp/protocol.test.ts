@@ -137,6 +137,16 @@ function validateAgainst(
     });
   }
 
+  if (Array.isArray(schema.anyOf)) {
+    const branchErrors = schema.anyOf.map((branch: Record<string, any>) =>
+      validateAgainst(branch, value, path),
+    );
+    if (!branchErrors.some((errs) => errs.length === 0)) {
+      const best = branchErrors.reduce((a, b) => (a.length <= b.length ? a : b));
+      errors.push(...best);
+    }
+  }
+
   return errors;
 }
 
@@ -324,6 +334,64 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
     };
 
     expect(validateAgainst(schema, payload.result.structuredContent)).toEqual([]);
+  });
+
+  it('dry_run объявлен у 9 мутирующих инструментов и не объявлен у undo/ops/read', async () => {
+    const tools = await toolsList();
+    const supported = [
+      'create_task',
+      'update_task',
+      'move_task',
+      'delete_task',
+      'escalate_task',
+      'handoff_task',
+      'add_relation',
+      'remove_relation',
+      'add_comment',
+    ];
+    for (const name of supported) {
+      const tool = tools.find((item) => item.name === name);
+      expect(tool?.inputSchema.properties?.dry_run, name).toBeTruthy();
+    }
+    for (const name of ['undo', 'ops_lease', 'ops_terminal', 'send_message_to_chat', 'get_agent_status']) {
+      const tool = tools.find((item) => item.name === name);
+      expect(tool?.inputSchema.properties?.dry_run, name).toBeUndefined();
+    }
+  });
+
+  it('create_task с dry_run передаёт флаг в домен, а preview проходит outputSchema', async () => {
+    const dry = {
+      success: true,
+      dry_run: true,
+      preview: { action: 'create_task', task: { title: 'Задача' } },
+    };
+    mockCreateTask.mockResolvedValue(dry);
+    const response = await POST(
+      callToolStructured('create_task', { title: 'Задача', dry_run: true }, 31),
+    );
+    const payload = (await response.json()) as {
+      result: { structuredContent: unknown };
+    };
+    expect(mockCreateTask).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Задача', dry_run: true }),
+    );
+    expect(payload.result.structuredContent).toEqual(dry);
+    const tools = await toolsList();
+    const schema = tools.find((item) => item.name === 'create_task')?.outputSchema;
+    expect(validateAgainst(schema, payload.result.structuredContent)).toEqual([]);
+  });
+
+  it('dry_run у неподдерживаемого инструмента — 400 invalid_params', async () => {
+    const response = await POST(
+      callToolStructured('undo', { event_id: 'event-1', dry_run: true }, 32),
+    );
+    const payload = (await response.json()) as {
+      error?: { code?: number; message?: string; data?: { type?: string } };
+    };
+    expect(response.status).toBe(400);
+    expect(payload.error?.code).toBe(-32602);
+    expect(payload.error?.message).toContain('dry_run is not supported');
+    expect(payload.error?.data?.type).toBe('invalid_params');
   });
 
   const TASK_ID = '11111111-1111-4111-8111-111111111111';

@@ -41,13 +41,20 @@ import type {
   RelationParams,
   RemoveRelationResult,
   DomainResult,
+  DryRunResult,
 } from '../../shared/types';
 
 const DIRECTIONS = ['blocked_by', 'blocks'] as const;
 
 export async function removeRelation(
+  params: RelationParams & { dry_run: true },
+): Promise<DomainResult<DryRunResult>>;
+export async function removeRelation(
   params: RelationParams,
-): Promise<DomainResult<RemoveRelationResult>> {
+): Promise<DomainResult<RemoveRelationResult>>;
+export async function removeRelation(
+  params: RelationParams,
+): Promise<DomainResult<RemoveRelationResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -106,6 +113,24 @@ export async function removeRelation(
       .filter((row) => busy.includes(row.id))
       .map((row) => `"${row.title}"`);
     throw relationActiveExecution(`an execution is open on ${labels.join(', ')}`);
+  }
+
+  if (params.dry_run) {
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'remove_relation',
+        task_id: params.task_id,
+        related_task_id: params.related_task_id,
+        direction: params.direction,
+        from_task_id: fromTaskId,
+        to_task_id: toTaskId,
+        relation_id: relation ? relation.id : null,
+        already_removed: !relation,
+        changes: relation ? { remove_relation_id: relation.id } : null,
+      },
+    };
   }
 
   // --- Связи уже нет: идемпотентный ответ без мутации и без аудита -------------

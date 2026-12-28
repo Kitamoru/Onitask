@@ -425,6 +425,11 @@ export async function runIdempotentTool<T>(opts: {
 
   assertIdempotencySupported(opts.tool);
 
+  // dry_run — только предпросмотр: ключ не занимается и не сохраняется.
+  if (opts.args.dry_run === true) {
+    return { result: await opts.run(), replayed: false };
+  }
+
   const payload = { ...opts.args };
   delete payload.idempotency_key;
 

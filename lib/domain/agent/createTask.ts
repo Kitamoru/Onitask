@@ -23,14 +23,21 @@ import type {
   CreateTaskParams,
   CreateTaskResult,
   DomainResult,
+  DryRunResult,
 } from '../../shared/types';
 
 const VALID_COLUMNS = ['backlog', 'in_progress', 'review'] as const;
 const VALID_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const;
 
 export async function createTask(
+  params: CreateTaskParams & { dry_run: true }
+): Promise<DomainResult<DryRunResult>>;
+export async function createTask(
   params: CreateTaskParams
-): Promise<DomainResult<CreateTaskResult>> {
+): Promise<DomainResult<CreateTaskResult>>;
+export async function createTask(
+  params: CreateTaskParams
+): Promise<DomainResult<CreateTaskResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -90,7 +97,9 @@ export async function createTask(
   }
 
   // --- Atomic quota (A-3) ----------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName);
+  if (!params.dry_run) {
+    await checkAndDecrementQuota(workspaceId, agentName);
+  }
 
   // --- Resolve assignee -------------------------------------------------------
   let assignedTo: string | null = null;
@@ -128,6 +137,34 @@ export async function createTask(
   const resolvedComplexity =
     params.complexity ?? inferComplexity(params.description);
   const resolvedPriority = params.priority ?? 'medium';
+  const resolvedDeadline = params.deadline
+    ? new Date(params.deadline).toISOString()
+    : null;
+
+  if (params.dry_run) {
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'create_task',
+        task: {
+          title: params.title,
+          description: params.description ?? null,
+          column: resolvedColumn,
+          priority: resolvedPriority,
+          assigned_to: assignedTo,
+          tags: params.tags ?? [],
+          deadline: resolvedDeadline,
+          complexity: resolvedComplexity,
+          is_inbox: isInbox,
+          is_blocked: !!params.blocked_by,
+          source: 'mcp',
+          version: 1,
+        },
+        blocked_by: params.blocked_by ?? null,
+      },
+    };
+  }
 
   const { data: counterData, error: counterError } = await supabase.rpc(
     'next_task_number',
@@ -151,9 +188,7 @@ ${params.description ?? ''}`,
       assigned_to: assignedTo,
       created_by: authorWorkerId ?? null,
       tags: params.tags ?? [],
-      deadline: params.deadline
-        ? new Date(params.deadline).toISOString()
-        : null,
+      deadline: resolvedDeadline,
       complexity: resolvedComplexity,
       is_inbox: isInbox,
       is_blocked: !!params.blocked_by,

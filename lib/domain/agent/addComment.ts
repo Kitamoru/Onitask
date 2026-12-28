@@ -25,14 +25,21 @@ import type {
   AddCommentParams,
   AddCommentResult,
   DomainResult,
+  DryRunResult,
 } from '../../shared/types';
 
 const MAX_BODY_LENGTH = 2000; // CHECK task_comments_body_check
 const MAX_AUTHOR_NAME_LENGTH = 100; // CHECK task_comments_author_name_check
 
 export async function addComment(
+  params: AddCommentParams & { dry_run: true },
+): Promise<DomainResult<DryRunResult>>;
+export async function addComment(
   params: AddCommentParams,
-): Promise<DomainResult<AddCommentResult>> {
+): Promise<DomainResult<AddCommentResult>>;
+export async function addComment(
+  params: AddCommentParams,
+): Promise<DomainResult<AddCommentResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -61,6 +68,24 @@ export async function addComment(
     await loadAgentTaskParent(workspaceId, task.parent_task_id),
     agentWorkerId,
   );
+
+  if (params.dry_run) {
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'add_comment',
+        task_id: task.id,
+        task_title: task.title,
+        comment: {
+          author_name: agentName.slice(0, MAX_AUTHOR_NAME_LENGTH),
+          author_type: 'agent',
+          body,
+          source: 'mcp',
+        },
+      },
+    };
+  }
 
   // --- Запись -----------------------------------------------------------------
   // author_type='agent' + source='mcp' — значения уже разрешены CHECK'ами

@@ -44,11 +44,18 @@ import type {
   DeleteTaskParams,
   DeleteTaskResult,
   DomainResult,
+  DryRunResult,
 } from '../../shared/types';
 
 export async function deleteTask(
+  params: DeleteTaskParams & { dry_run: true },
+): Promise<DomainResult<DryRunResult>>;
+export async function deleteTask(
   params: DeleteTaskParams,
-): Promise<DomainResult<DeleteTaskResult>> {
+): Promise<DomainResult<DeleteTaskResult>>;
+export async function deleteTask(
+  params: DeleteTaskParams,
+): Promise<DomainResult<DeleteTaskResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -91,6 +98,24 @@ export async function deleteTask(
     taskId: params.task_id,
     agentWorkerId,
   });
+
+  if (params.dry_run) {
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'delete_task',
+        task_id: params.task_id,
+        version: params.version,
+        task: {
+          id: task.id,
+          title: task.title,
+          column: task.column,
+          version: task.version,
+        },
+      },
+    };
+  }
 
   // --- Квота (A-3) ------------------------------------------------------------
   await checkAndDecrementQuota(workspaceId, agentName, 'board');

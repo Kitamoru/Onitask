@@ -3,6 +3,7 @@
 // workspace_id is always resolved from the key (AgentKeyContext), never trusted from body.
 
 import type { AgentKeyContext } from './mcpAuth';
+import type { DryRunToolName } from './dryRun';
 
 // ============================================================================
 // Common
@@ -82,6 +83,15 @@ export interface DomainContext {
 export type DomainResult<T> =
   | ({ success: true } & T)
   | { success: false; error: { code: number; type: string; message: string } };
+
+/**
+ * Ответ мутирующего инструмента в режиме dry_run: успешная валидация и
+ * предпросмотр без записи в БД, инкремента version, списания квоты и аудита.
+ */
+export interface DryRunResult {
+  dry_run: true;
+  preview: { action: DryRunToolName } & Record<string, unknown>;
+}
 
 // ============================================================================
 // get_tasks_by_column (§4.1)
@@ -177,6 +187,8 @@ export interface CreateTaskParams extends DomainContext {
   priority?: 'low' | 'medium' | 'high' | 'critical';
   complexity?: 1 | 2 | 3;
   blocked_by?: string; // UUID of blocker
+  /** Валидация и предпросмотр без записи. */
+  dry_run?: boolean;
 }
 
 export interface CreateTaskResult {
@@ -217,6 +229,8 @@ export interface UpdateTaskParams extends DomainContext {
   complexity?: 1 | 2 | 3;
   /** workers.source_id (профиль-uuid или имя агента); null — снять исполнителя. */
   assignee?: string | null;
+  /** Валидация и предпросмотр без записи. */
+  dry_run?: boolean;
 }
 
 export interface UpdateTaskResult {
@@ -264,6 +278,8 @@ export interface MoveTaskParams extends DomainContext {
   version: number; // REQUIRED (v0.8.0 breaking)
   reason?: string;
   claim?: boolean;
+  /** Валидация и предпросмотр без записи. */
+  dry_run?: boolean;
 }
 
 export interface MoveTaskResult {
@@ -291,6 +307,8 @@ export interface EscalateTaskParams extends DomainContext {
   task_id: string;
   reason: EscalationReason;
   suggested_action?: string;
+  /** Валидация и предпросмотр без записи. */
+  dry_run?: boolean;
 }
 
 export interface EscalateTaskResult {
@@ -446,6 +464,8 @@ export interface HandoffTaskParams extends DomainContext {
   target_agent: string;
   handoff_notes: string; // required, max 1000
   move_to_column?: string;
+  /** Валидация и предпросмотр без записи. */
+  dry_run?: boolean;
 }
 
 export interface HandoffTaskResult {
@@ -475,6 +495,8 @@ export interface DeleteTaskParams extends DomainContext {
   task_id: string;
   /** REQUIRED (INV-09): оптимистичная блокировка — нельзя удалить то, что человек уже поправил. */
   version: number;
+  /** Валидация и предпросмотр без записи. */
+  dry_run?: boolean;
 }
 
 export interface DeleteTaskResult {
@@ -500,6 +522,8 @@ export interface RelationParams extends DomainContext {
   task_id: string;
   related_task_id: string;
   direction: RelationDirection;
+  /** Валидация и предпросмотр без записи. */
+  dry_run?: boolean;
 }
 
 /** Зависимая задача (to_task_id): её is_blocked и version меняет связь. */
@@ -531,6 +555,8 @@ export interface AddCommentParams extends DomainContext {
   task_id: string;
   /** 1..2000 символов (CHECK task_comments_body_check). */
   body: string;
+  /** Валидация и предпросмотр без записи. */
+  dry_run?: boolean;
 }
 
 export interface AddCommentResult {

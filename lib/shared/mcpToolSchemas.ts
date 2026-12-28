@@ -1,3 +1,5 @@
+import { DRY_RUN_SUPPORTED_TOOLS } from './dryRun';
+
 /**
  * Аннотации и схемы ответов инструментов MCP (2025-03-26 / 2025-06-18).
  *
@@ -29,6 +31,7 @@ export interface McpJsonSchema {
   required?: string[];
   enum?: unknown[];
   additionalProperties?: boolean;
+  anyOf?: McpJsonSchema[];
 }
 
 const TASK_PREVIEW_SCHEMA: McpJsonSchema = {
@@ -228,7 +231,7 @@ export const TOOL_ANNOTATIONS: Record<string, McpToolAnnotations> = {
  * верхнеуровневые поля и ключевые вложенные структуры; дополнительные поля
  * допустимы.
  */
-export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
+const BASE_TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
   get_tasks_by_column: TASK_LIST_SCHEMA,
   find_tasks: TASK_LIST_SCHEMA,
 
@@ -714,3 +717,47 @@ export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
     required: ['success', 'restored'],
   },
 };
+
+const DRY_RUN_PREVIEW_SCHEMA: McpJsonSchema = {
+  type: 'object',
+  properties: {
+    action: { type: 'string' },
+  },
+  required: ['action'],
+};
+
+/**
+ * Мутирующий инструмент с dry_run возвращает либо обычный результат, либо
+ * конверт { success: true, dry_run: true, preview }. anyOf описывает оба
+ * варианта и сохраняет обязательные поля обычного ответа.
+ */
+function withDryRun(schema: McpJsonSchema): McpJsonSchema {
+  return {
+    type: 'object',
+    properties: {
+      ...(schema.properties ?? {}),
+      dry_run: { type: 'boolean' },
+      preview: DRY_RUN_PREVIEW_SCHEMA,
+    },
+    required: ['success'],
+    anyOf: [
+      schema,
+      {
+        type: 'object',
+        properties: {
+          success: { type: 'boolean' },
+          dry_run: { type: 'boolean' },
+          preview: DRY_RUN_PREVIEW_SCHEMA,
+        },
+        required: ['success', 'dry_run', 'preview'],
+      },
+    ],
+  };
+}
+
+export const TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = Object.fromEntries(
+  Object.entries(BASE_TOOL_OUTPUT_SCHEMAS).map(([name, schema]) => [
+    name,
+    DRY_RUN_SUPPORTED_TOOLS.has(name) ? withDryRun(schema) : schema,
+  ]),
+);

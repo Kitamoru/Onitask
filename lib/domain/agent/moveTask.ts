@@ -33,14 +33,21 @@ import type {
   MoveTaskParams,
   MoveTaskResult,
   DomainResult,
+  DryRunResult,
   TaskColumn,
 } from '../../shared/types';
 
 const VALID_COLUMNS: TaskColumn[] = ['backlog', 'in_progress', 'review', 'done'];
 
 export async function moveTask(
+  params: MoveTaskParams & { dry_run: true }
+): Promise<DomainResult<DryRunResult>>;
+export async function moveTask(
   params: MoveTaskParams
-): Promise<DomainResult<MoveTaskResult>> {
+): Promise<DomainResult<MoveTaskResult>>;
+export async function moveTask(
+  params: MoveTaskParams
+): Promise<DomainResult<MoveTaskResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
   const supabase = getSupabaseClient();
@@ -164,12 +171,6 @@ export async function moveTask(
     is_inbox: currentTask.is_inbox,
   };
 
-  // --- Atomic quota (A-3) ------------------------------------------------------
-  // Здесь, а не в начале: вызов, отклонённый правами или гвардом выше, квоту
-  // не списывает.
-  await checkAndDecrementQuota(workspaceId, agentName);
-
-  // --- Optimistic update (INV-09): WHERE id AND version ------------------------------
   const updateData: Record<string, unknown> = {
     column: params.target_column,
     is_inbox: false,
@@ -187,6 +188,30 @@ export async function moveTask(
     updateData.handoff_notes = null;
   }
 
+  if (params.dry_run) {
+    if (currentTask.version !== params.version) throw versionConflict();
+    return {
+      success: true,
+      dry_run: true,
+      preview: {
+        action: 'move_task',
+        task_id: params.task_id,
+        version: params.version,
+        from_column: currentTask.column,
+        to_column: params.target_column,
+        claimed,
+        before: stateBefore,
+        changes: updateData,
+      },
+    };
+  }
+
+  // --- Atomic quota (A-3) ------------------------------------------------------
+  // Здесь, а не в начале: вызов, отклонённый правами или гвардом выше, квоту
+  // не списывает.
+  await checkAndDecrementQuota(workspaceId, agentName);
+
+  // --- Optimistic update (INV-09): WHERE id AND version ------------------------------
   const { data: updatedRows, error: updateError } = await supabase
     .from('tasks')
     .update(updateData)
