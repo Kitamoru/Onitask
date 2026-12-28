@@ -30,6 +30,7 @@ import {
   splitMarkdownSections,
   type DocumentLintResult,
 } from '../_shared/docKnowledge.ts';
+import { iterateChunks } from '../_shared/docChunking.ts';
 
 // ─────────────────────────────────────────────────────────────
 interface EnrichmentJob {
@@ -95,125 +96,6 @@ const ALLOWED_TEXT_TYPES = new Set([
 // ─────────────────────────────────────────────────────────────
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Улучшенный чанкер с приоритетом смысловых границ.
- * Порядок:
- * 1. \n\n (абзац)
- * 2. \n   (строка)
- * 3. . ! ? (конец предложения)
- * 4. ; : 
- * 5. любой whitespace (чтобы не резать слово)
- * 6. hard cut — только если вообще нет пробелов в разумном диапазоне
- */
-function* iterateChunks(
-  text: string,
-  size: number,
-  overlap: number,
-): Generator<string> {
-  let start = 0;
-
-  while (start < text.length) {
-    const end = Math.min(start + size, text.length);
-    let chunkEnd = end;
-
-    if (end < text.length) {
-      // Минимальная позиция, ниже которой границу почти не принимаем
-      // (чтобы чанки не становились слишком короткими)
-      const minPos = start + Math.floor(size * 0.28);
-
-      // 1. Абзац
-      const paragraphBreak = text.lastIndexOf('\n\n', end - 1);
-      if (paragraphBreak >= minPos) {
-        chunkEnd = paragraphBreak;
-      } else {
-        // 2. Строка
-        const lineBreak = text.lastIndexOf('\n', end - 1);
-        if (lineBreak >= minPos) {
-          chunkEnd = lineBreak;
-        } else {
-          // 3. Конец предложения (. ! ?)
-          let sentenceEnd = -1;
-          for (const ch of ['.', '!', '?']) {
-            let pos = text.lastIndexOf(ch, end - 1);
-            while (pos >= minPos) {
-              const next = text[pos + 1];
-              // После знака должен быть пробел, перенос или конец
-              if (
-                next === undefined ||
-                next === ' ' ||
-                next === '\n' ||
-                next === '\r' ||
-                next === '\t'
-              ) {
-                sentenceEnd = Math.max(sentenceEnd, pos + 1);
-                break;
-              }
-              pos = text.lastIndexOf(ch, pos - 1);
-            }
-          }
-
-          if (sentenceEnd >= minPos) {
-            chunkEnd = sentenceEnd;
-          } else {
-            // 4. ; или :
-            let punctEnd = -1;
-            for (const ch of [';', ':']) {
-              const pos = text.lastIndexOf(ch, end - 1);
-              if (pos >= minPos) {
-                punctEnd = Math.max(punctEnd, pos + 1);
-              }
-            }
-
-            if (punctEnd >= minPos) {
-              chunkEnd = punctEnd;
-            } else {
-              // 5. Любой whitespace (самое важное — не резать слово)
-              // Ищем с конца максимально близко к end
-              let spacePos = -1;
-              for (let i = end - 1; i >= minPos; i--) {
-                const c = text[i];
-                if (c === ' ' || c === '\t' || c === '\n' || c === '\r') {
-                  spacePos = i;
-                  break;
-                }
-              }
-
-              if (spacePos >= minPos) {
-                chunkEnd = spacePos;
-              } else {
-                // 6. Расширенный поиск пробела (даже раньше minPos)
-                // Лучше более короткий чанк, чем разрез слова
-                for (let i = end - 1; i > start + 20; i--) {
-                  const c = text[i];
-                  if (c === ' ' || c === '\t' || c === '\n' || c === '\r') {
-                    chunkEnd = i;
-                    break;
-                  }
-                }
-                // Если и тут ничего — оставляем hard cut (крайне редко)
-              }
-            }
-          }
-        }
-      }
-    }
-
-    const chunk = text.slice(start, chunkEnd).trim();
-    if (chunk.length >= MINIMUM_CHUNK_LENGTH) {
-      yield chunk;
-    }
-
-    // Следующая позиция с overlap
-    let nextStart = chunkEnd - overlap;
-    if (nextStart <= start) {
-      nextStart = chunkEnd; // защита от бесконечного цикла
-    }
-    start = nextStart;
-
-    if (start >= text.length) break;
-  }
 }
 
 function extractMetaHeaders(chunk: string): Record<string, unknown> {
@@ -785,7 +667,7 @@ serve(async (_req: Request) => {
       let truncated = false;
       sectionsLoop: for (const section of sections) {
         const meta = buildChunkMetaHeaders(section);
-        for (const chunk of iterateChunks(section.content, CHUNK_SIZE, CHUNK_OVERLAP)) {
+        for (const chunk of iterateChunks(section.content, CHUNK_SIZE, CHUNK_OVERLAP, MINIMUM_CHUNK_LENGTH)) {
           if (Date.now() - startedAt > SOFT_TIMEOUT_MS) {
             processingFailed = true;
             break sectionsLoop;
