@@ -205,6 +205,49 @@ export interface CreateTaskResult {
 }
 
 // ============================================================================
+// create_tasks / update_tasks — пакетные мутации (ONIT-93)
+// ============================================================================
+
+export interface BatchItemError {
+  code: number;
+  type: string;
+  message: string;
+}
+
+export type CreateTaskBatchItem = Omit<
+  CreateTaskParams,
+  keyof DomainContext | 'dry_run'
+> & {
+  /** Временный ключ элемента пакета; на него может ссылаться blocked_by. */
+  temp_key?: string;
+};
+
+export interface CreateTasksParams extends DomainContext {
+  tasks: CreateTaskBatchItem[];
+  dry_run?: boolean;
+}
+
+export type CreateTasksItemResult =
+  | {
+      index: number;
+      temp_key: string | null;
+      success: true;
+      task: CreateTaskResult['task'];
+    }
+  | {
+      index: number;
+      temp_key: string | null;
+      success: false;
+      error: BatchItemError;
+    };
+
+export interface CreateTasksResult {
+  results: CreateTasksItemResult[];
+  created_count: number;
+  failed_count: number;
+}
+
+// ============================================================================
 // update_task (§4.10) — редактирование полей задачи агентом
 // ============================================================================
 
@@ -242,6 +285,34 @@ export interface UpdateTaskResult {
   task: TaskSnapshot;
 }
 
+export type UpdateTaskBatchItem = Omit<
+  UpdateTaskParams,
+  keyof DomainContext | 'dry_run'
+>;
+
+export interface UpdateTasksParams extends DomainContext {
+  /** Основное имя массива правок. */
+  updates?: UpdateTaskBatchItem[];
+  /** Алиас для клиентов, которые называют массив tasks. */
+  tasks?: UpdateTaskBatchItem[];
+  dry_run?: boolean;
+}
+
+export type UpdateTasksItemResult =
+  | ({ index: number; success: true } & UpdateTaskResult)
+  | {
+      index: number;
+      task_id: string | null;
+      success: false;
+      error: BatchItemError;
+    };
+
+export interface UpdateTasksResult {
+  results: UpdateTasksItemResult[];
+  updated_count: number;
+  failed_count: number;
+}
+
 // ============================================================================
 // get_subtasks (SUB-01)
 // ============================================================================
@@ -261,11 +332,21 @@ export interface SubtaskPreview {
 }
 
 export interface GetSubtasksParams extends DomainContext {
-  task_id: string;
+  task_id?: string;
+  /** Пакетный режим: родители, по которым нужны подзадачи. */
+  task_ids?: string[];
 }
 
 export interface GetSubtasksResult {
   subtasks: SubtaskPreview[];
+}
+
+export type GetSubtasksBatchItem =
+  | { task_id: string; success: true; subtasks: SubtaskPreview[] }
+  | { task_id: string; success: false; error: BatchItemError };
+
+export interface GetSubtasksBatchResult {
+  results: GetSubtasksBatchItem[];
 }
 
 // ============================================================================

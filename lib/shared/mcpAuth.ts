@@ -395,7 +395,7 @@ export async function checkTaskCreationRateLimit(
     .select('id', { count: 'exact', head: true })
     .eq('workspace_id', workspaceId)
     .eq('agent_name', agentName)
-    .eq('tool', 'create_task')
+    .in('tool', ['create_task', 'create_tasks'])
     .gte(
       'created_at',
       new Date(Date.now() - RATE_LIMIT_WINDOW_SECONDS * 1000).toISOString()

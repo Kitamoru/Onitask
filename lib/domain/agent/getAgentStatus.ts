@@ -23,6 +23,7 @@ import type {
  */
 export const QUOTA_WORK_TOOLS = [
   'create_task',
+  'create_tasks',
   'move_task',
   'escalate_task',
   'handoff_task',
@@ -33,6 +34,7 @@ export const QUOTA_WORK_TOOLS = [
 
 export const QUOTA_BOARD_TOOLS = [
   'update_task',
+  'update_tasks',
   'delete_task',
   'add_relation',
   'remove_relation',

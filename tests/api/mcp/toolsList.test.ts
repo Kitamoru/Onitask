@@ -68,6 +68,10 @@ describe('MCP: инструменты подзадач убраны с аген�
     expect(names).not.toContain('complete_subtask');
     // Чтение подзадач остаётся: агент видит подпункты задачи.
     expect(names).toContain('get_subtasks');
+    // ONIT-93: пакетные инструменты добавлены, create_subtasks по-прежнему нет.
+    expect(names).toContain('create_tasks');
+    expect(names).toContain('update_tasks');
+    expect(names).not.toContain('create_subtasks');
   });
 
   it('вызов create_subtask отклоняется как неизвестный инструмент', async () => {

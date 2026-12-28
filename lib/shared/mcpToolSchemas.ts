@@ -89,6 +89,16 @@ const TASK_LIST_SCHEMA: McpJsonSchema = {
   required: ['success', 'tasks', 'total', 'truncated', 'next_cursor'],
 };
 
+const BATCH_ERROR_SCHEMA: McpJsonSchema = {
+  type: 'object',
+  properties: {
+    code: { type: 'number' },
+    type: { type: 'string' },
+    message: { type: 'string' },
+  },
+  required: ['code', 'type', 'message'],
+};
+
 const SUBTASK_SCHEMA: McpJsonSchema = {
   type: 'object',
   properties: {
@@ -116,6 +126,17 @@ const AFFECTED_TASK_SCHEMA: McpJsonSchema = {
     version: { type: 'number' },
   },
   required: ['id', 'is_blocked', 'version'],
+};
+
+const SUBTASKS_BATCH_ITEM_SCHEMA: McpJsonSchema = {
+  type: 'object',
+  properties: {
+    task_id: { type: 'string' },
+    success: { type: 'boolean' },
+    subtasks: { type: 'array', items: SUBTASK_SCHEMA },
+    error: BATCH_ERROR_SCHEMA,
+  },
+  required: ['task_id', 'success'],
 };
 
 const COMMENT_ITEM_SCHEMA: McpJsonSchema = {
@@ -203,6 +224,8 @@ export const TOOL_ANNOTATIONS: Record<string, McpToolAnnotations> = {
 
   create_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   update_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  create_tasks: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  update_tasks: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   move_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   escalate_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
   handoff_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -276,8 +299,27 @@ const BASE_TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
     properties: {
       success: { type: 'boolean' },
       subtasks: { type: 'array', items: SUBTASK_SCHEMA },
+      results: { type: 'array', items: SUBTASKS_BATCH_ITEM_SCHEMA },
     },
-    required: ['success', 'subtasks'],
+    required: ['success'],
+    anyOf: [
+      {
+        type: 'object',
+        properties: {
+          success: { type: 'boolean' },
+          subtasks: { type: 'array', items: SUBTASK_SCHEMA },
+        },
+        required: ['success', 'subtasks'],
+      },
+      {
+        type: 'object',
+        properties: {
+          success: { type: 'boolean' },
+          results: { type: 'array', items: SUBTASKS_BATCH_ITEM_SCHEMA },
+        },
+        required: ['success', 'results'],
+      },
+    ],
   },
 
   create_task: {
@@ -706,6 +748,78 @@ const BASE_TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
       'created_document',
       'warnings',
     ],
+  },
+
+  create_tasks: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      results: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            index: { type: 'number' },
+            temp_key: { type: ['string', 'null'] },
+            success: { type: 'boolean' },
+            task: {
+              type: 'object',
+              properties: {
+                task_id: { type: 'string' },
+                task_number: { type: 'number' },
+                full_id: { type: 'string' },
+                title: { type: 'string' },
+                column: { type: 'string' },
+                created_at: { type: 'string' },
+                version: { type: 'number' },
+                relation_created: { type: 'boolean' },
+              },
+              required: [
+                'task_id',
+                'task_number',
+                'full_id',
+                'title',
+                'column',
+                'created_at',
+                'version',
+              ],
+            },
+            error: BATCH_ERROR_SCHEMA,
+          },
+          required: ['index', 'success'],
+        },
+      },
+      created_count: { type: 'number' },
+      failed_count: { type: 'number' },
+    },
+    required: ['success', 'results', 'created_count', 'failed_count'],
+  },
+
+  update_tasks: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      results: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            index: { type: 'number' },
+            success: { type: 'boolean' },
+            task_id: { type: ['string', 'null'] },
+            version: { type: 'number' },
+            updated_fields: { type: 'array', items: { type: 'string' } },
+            updated_at: { type: 'string' },
+            task: TASK_SNAPSHOT_SCHEMA,
+            error: BATCH_ERROR_SCHEMA,
+          },
+          required: ['index', 'success'],
+        },
+      },
+      updated_count: { type: 'number' },
+      failed_count: { type: 'number' },
+    },
+    required: ['success', 'results', 'updated_count', 'failed_count'],
   },
 
   undo: {

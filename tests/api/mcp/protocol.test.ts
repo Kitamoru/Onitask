@@ -5,6 +5,9 @@ const mockResolveAgentWorkerId = vi.hoisted(() => vi.fn());
 const mockRecordToolUsage = vi.hoisted(() => vi.fn());
 const mockGetAgentStatus = vi.hoisted(() => vi.fn());
 const mockCreateTask = vi.hoisted(() => vi.fn());
+const mockCreateTasks = vi.hoisted(() => vi.fn());
+const mockUpdateTasks = vi.hoisted(() => vi.fn());
+const mockGetSubtasks = vi.hoisted(() => vi.fn());
 const mockHandoffTask = vi.hoisted(() => vi.fn());
 const mockSendMessageToChat = vi.hoisted(() => vi.fn());
 const mockGetTaskContext = vi.hoisted(() => vi.fn());
@@ -32,6 +35,9 @@ vi.mock('@core/shared/mcpAuth', async (importOriginal) => {
 vi.mock('@core/shared/toolUsage', () => ({ recordToolUsage: mockRecordToolUsage }));
 vi.mock('@core/domain/agent/getAgentStatus', () => ({ getAgentStatus: mockGetAgentStatus }));
 vi.mock('@core/domain/agent/createTask', () => ({ createTask: mockCreateTask }));
+vi.mock('@core/domain/agent/createTasks', () => ({ createTasks: mockCreateTasks }));
+vi.mock('@core/domain/agent/updateTasks', () => ({ updateTasks: mockUpdateTasks }));
+vi.mock('@core/domain/agent/getSubtasks', () => ({ getSubtasks: mockGetSubtasks }));
 vi.mock('@core/domain/agent/handoffTask', () => ({ handoffTask: mockHandoffTask }));
 vi.mock('@core/domain/agent/sendMessageToChat', () => ({ sendMessageToChat: mockSendMessageToChat }));
 vi.mock('@core/domain/agent/getTaskContext', () => ({ getTaskContext: mockGetTaskContext }));
@@ -336,11 +342,13 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
     expect(validateAgainst(schema, payload.result.structuredContent)).toEqual([]);
   });
 
-  it('dry_run объявлен у 9 мутирующих инструментов и не объявлен у undo/ops/read', async () => {
+  it('dry_run объявлен у 11 мутирующих инструментов и не объявлен у undo/ops/read', async () => {
     const tools = await toolsList();
     const supported = [
       'create_task',
       'update_task',
+      'create_tasks',
+      'update_tasks',
       'move_task',
       'delete_task',
       'escalate_task',
@@ -677,6 +685,77 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
         next_cursor: null,
       },
     },
+    {
+      tool: 'create_tasks',
+      args: { tasks: [{ title: 'Задача' }] },
+      mock: mockCreateTasks,
+      result: {
+        success: true,
+        results: [
+          {
+            index: 0,
+            temp_key: null,
+            success: true,
+            task: {
+              task_id: 't-1',
+              task_number: 41,
+              full_id: 'ALP-41',
+              title: 'Задача',
+              column: 'backlog',
+              created_at: '2026-12-13T10:00:00.000Z',
+              version: 1,
+              relation_created: false,
+            },
+          },
+          { index: 1, temp_key: null, success: false, error: { code: 400, type: 'invalid_params', message: 'bad' } },
+        ],
+        created_count: 1,
+        failed_count: 1,
+      },
+    },
+    {
+      tool: 'update_tasks',
+      args: { updates: [{ task_id: TASK_ID, version: 7, title: 'Новое' }] },
+      mock: mockUpdateTasks,
+      result: {
+        success: true,
+        results: [
+          {
+            index: 0,
+            success: true,
+            task_id: TASK_ID,
+            version: 8,
+            updated_fields: ['title'],
+            updated_at: '2026-12-13T10:00:00.000Z',
+            task: {
+              id: TASK_ID,
+              full_id: 'ALP-41',
+              title: 'Новое',
+              column: 'backlog',
+              version: 8,
+              priority: 'medium',
+              deadline: null,
+              tags: [],
+              complexity: 1,
+              assigned_to: null,
+              reviewer_id: null,
+              is_inbox: false,
+              is_blocked: false,
+              needs_human: false,
+              updated_at: '2026-12-13T10:00:00.000Z',
+            },
+          },
+        ],
+        updated_count: 1,
+        failed_count: 0,
+      },
+    },
+    {
+      tool: 'get_subtasks',
+      args: { task_id: TASK_ID },
+      mock: mockGetSubtasks,
+      result: { success: true, subtasks: [] },
+    },
   ];
 
   it.each(remainingTools)(
@@ -705,6 +784,29 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
       ).toEqual([]);
     },
   );
+
+  it('схема get_subtasks описывает пакетный ответ с частичным успехом', async () => {
+    mockGetSubtasks.mockResolvedValue({
+      success: true,
+      results: [
+        { task_id: TASK_ID, success: true, subtasks: [] },
+        {
+          task_id: RELATED_TASK_ID,
+          success: false,
+          error: { code: 404, type: 'task_not_found', message: 'not found' },
+        },
+      ],
+    });
+    const response = await POST(
+      callToolStructured('get_subtasks', { task_ids: [TASK_ID, RELATED_TASK_ID] }),
+    );
+    const payload = (await response.json()) as {
+      result: { structuredContent: unknown };
+    };
+    const tools = await toolsList();
+    const schema = tools.find((item) => item.name === 'get_subtasks')?.outputSchema;
+    expect(validateAgainst(schema, payload.result.structuredContent)).toEqual([]);
+  });
 });
 
 describe('MCP: ошибки инструмента', () => {

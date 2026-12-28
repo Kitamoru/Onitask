@@ -217,7 +217,9 @@ describe('get_agent_status', () => {
       },
     });
     expect(result.counted_tools.work).toContain('create_task');
+    expect(result.counted_tools.work).toContain('create_tasks');
     expect(result.counted_tools.work).toContain('move_task');
+    expect(result.counted_tools.board).toContain('update_tasks');
     expect(result.counted_tools.board).toContain('add_relation');
     expect(result.counted_tools.board).toContain('remove_relation');
     // Комментарий не меняет состояние задачи — квоту не расходует.

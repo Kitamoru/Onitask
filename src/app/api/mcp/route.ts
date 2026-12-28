@@ -42,7 +42,9 @@ import { getTasksByColumn } from '../../../../lib/domain/agent/getTasksByColumn'
 import { findTasks } from '../../../../lib/domain/agent/findTasks';
 import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceSettings';
 import { createTask } from '../../../../lib/domain/agent/createTask';
+import { createTasks } from '../../../../lib/domain/agent/createTasks';
 import { updateTask } from '../../../../lib/domain/agent/updateTask';
+import { updateTasks } from '../../../../lib/domain/agent/updateTasks';
 import { deleteTask } from '../../../../lib/domain/agent/deleteTask';
 import { getSubtasks } from '../../../../lib/domain/agent/getSubtasks';
 import { moveTask } from '../../../../lib/domain/agent/moveTask';
@@ -158,6 +160,46 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: 'create_tasks',
+    description:
+      'Create up to 50 tasks in one call. One request counts as one work quota unit; partial success — see results per item. ' +
+      'blocked_by may be a task UUID or temp_key of another item in this batch (blockers are created first). ' +
+      'The task creation rate limit counts batch requests, not elements. Pass dry_run: true to validate and preview without writing.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tasks: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              description: { type: 'string' },
+              column: { type: 'string', enum: ['backlog', 'in_progress', 'review'] },
+              assignee: { type: 'string' },
+              tags: { type: 'array', items: { type: 'string' } },
+              deadline: { type: 'string', description: 'ISO 8601' },
+              priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+              complexity: { type: 'number', enum: [1, 2, 3] },
+              blocked_by: {
+                type: 'string',
+                description: 'Blocker task UUID or temp_key of another item in this batch',
+              },
+              temp_key: {
+                type: 'string',
+                maxLength: 100,
+                description: 'Temporary key for referencing this item from blocked_by inside the batch',
+              },
+            },
+          },
+        },
+      },
+      required: ['tasks'],
+    },
+  },
+  {
     name: 'update_task',
     description:
       'Edit fields of an existing task: title, description, priority, deadline, tags, complexity, assignee. ' +
@@ -185,13 +227,62 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
-    name: 'get_subtasks',
+    name: 'update_tasks',
     description:
-      'List subtasks of a parent task (ordered by position). Read-only, no quota cost.',
+      'Edit fields of up to 50 tasks in one call. One request counts as one board quota unit; partial success — see results per item. ' +
+      'Each item needs task_id and version (optimistic locking) and follows the same permission rules as update_task. ' +
+      'Pass dry_run: true to validate and preview without writing.',
     inputSchema: {
       type: 'object',
-      properties: { task_id: { type: 'string' } },
-      required: ['task_id'],
+      properties: {
+        updates: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: {
+            type: 'object',
+            properties: {
+              task_id: { type: 'string' },
+              version: { type: 'number', description: 'Current task version (CAS).' },
+              title: { type: 'string', maxLength: 500 },
+              description: { type: 'string' },
+              priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+              deadline: { type: ['string', 'null'], description: 'ISO 8601; null clears the deadline.' },
+              tags: { type: 'array', items: { type: 'string' }, maxItems: 50 },
+              complexity: { type: 'number', enum: [1, 2, 3] },
+              assignee: {
+                type: ['string', 'null'],
+                description: 'workers.source_id; null clears the assignee.',
+              },
+            },
+          },
+        },
+        tasks: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: { type: 'object' },
+          description: 'Alias for updates.',
+        },
+      },
+    },
+  },
+  {
+    name: 'get_subtasks',
+    description:
+      'List subtasks of one parent task or up to 50 parents in one call (task_ids, partial success per parent). ' +
+      'Read-only, no quota cost.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string' },
+        task_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          minItems: 1,
+          maxItems: 50,
+        },
+      },
     },
   },
   {
@@ -819,6 +910,12 @@ async function dispatchTool(
         blocked_by: args.blocked_by as string | undefined,
         dry_run: args.dry_run as boolean | undefined,
       });
+    case 'create_tasks':
+      return createTasks({
+        ...base,
+        tasks: args.tasks as never,
+        dry_run: args.dry_run as boolean | undefined,
+      });
     case 'update_task':
       return updateTask({
         ...base,
@@ -833,8 +930,18 @@ async function dispatchTool(
         assignee: args.assignee as string | null | undefined,
         dry_run: args.dry_run as boolean | undefined,
       });
+    case 'update_tasks':
+      return updateTasks({
+        ...base,
+        updates: (args.updates ?? args.tasks) as never,
+        dry_run: args.dry_run as boolean | undefined,
+      });
     case 'get_subtasks':
-      return getSubtasks({ ...base, task_id: args.task_id as string });
+      return getSubtasks({
+        ...base,
+        task_id: args.task_id as string | undefined,
+        task_ids: args.task_ids as string[] | undefined,
+      });
     case 'move_task':
       return moveTask({
         ...base,

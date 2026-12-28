@@ -4,6 +4,8 @@
 export const DRY_RUN_TOOL_NAMES = [
   'create_task',
   'update_task',
+  'create_tasks',
+  'update_tasks',
   'move_task',
   'delete_task',
   'escalate_task',

@@ -37,6 +37,8 @@ import { DomainError, invalidParams, internalError } from './errors';
 export const IDEMPOTENCY_SUPPORTED_TOOLS = new Set([
   'create_task',
   'update_task',
+  'create_tasks',
+  'update_tasks',
   'move_task',
   'escalate_task',
   'handoff_task',

@@ -29,14 +29,28 @@ import type {
 const VALID_COLUMNS = ['backlog', 'in_progress', 'review'] as const;
 const VALID_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const;
 
+export interface CreateTaskOptions {
+  /** Пакет create_tasks: запросный лимит уже проверен на уровне пакета. */
+  skipRateLimit?: boolean;
+  /** Пакет create_tasks: квота проверяется/списывается один раз на пакет. */
+  skipQuota?: boolean;
+  /** Пакет create_tasks: аудит пишется одним событием пакета. */
+  skipAudit?: boolean;
+  /** Пакетный dry_run: blocked_by — temp_key другого элемента, без проверки в БД. */
+  tempBlockerKey?: string | null;
+}
+
 export async function createTask(
-  params: CreateTaskParams & { dry_run: true }
+  params: CreateTaskParams & { dry_run: true },
+  options?: CreateTaskOptions
 ): Promise<DomainResult<DryRunResult>>;
 export async function createTask(
-  params: CreateTaskParams
+  params: CreateTaskParams,
+  options?: CreateTaskOptions
 ): Promise<DomainResult<CreateTaskResult>>;
 export async function createTask(
-  params: CreateTaskParams
+  params: CreateTaskParams,
+  options: CreateTaskOptions = {}
 ): Promise<DomainResult<CreateTaskResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
@@ -67,18 +81,21 @@ export async function createTask(
   }
 
   // --- Rate limit (Postgres count over agent_events, 60s rolling window) ----
-  await checkTaskCreationRateLimit(
-    workspaceId,
-    agentName,
-    key.maxTasksPerMinute
-  );
+  if (!options.skipRateLimit) {
+    await checkTaskCreationRateLimit(
+      workspaceId,
+      agentName,
+      key.maxTasksPerMinute
+    );
+  }
 
   // --- Blocker checks BEFORE any INSERT --------------------------------------
   // RPC create_task_block_relation откажет завершённому блокеру уже ПОСЛЕ
   // вставки задачи, поэтому проверяем заранее: отказ до записи не оставляет
   // сироты.
   let relationCreated = false;
-  if (params.blocked_by) {
+  const effectiveBlockedBy = options.tempBlockerKey ?? params.blocked_by ?? null;
+  if (params.blocked_by && !options.tempBlockerKey) {
     const { data: blockerTask } = await supabase
       .from('tasks')
       .select('id, "column"')
@@ -97,7 +114,7 @@ export async function createTask(
   }
 
   // --- Atomic quota (A-3) ----------------------------------------------------
-  if (!params.dry_run) {
+  if (!params.dry_run && !options.skipQuota) {
     await checkAndDecrementQuota(workspaceId, agentName);
   }
 
@@ -157,11 +174,11 @@ export async function createTask(
           deadline: resolvedDeadline,
           complexity: resolvedComplexity,
           is_inbox: isInbox,
-          is_blocked: !!params.blocked_by,
+          is_blocked: !!effectiveBlockedBy,
           source: 'mcp',
           version: 1,
         },
-        blocked_by: params.blocked_by ?? null,
+        blocked_by: effectiveBlockedBy,
       },
     };
   }
@@ -191,7 +208,7 @@ ${params.description ?? ''}`,
       deadline: resolvedDeadline,
       complexity: resolvedComplexity,
       is_inbox: isInbox,
-      is_blocked: !!params.blocked_by,
+      is_blocked: !!effectiveBlockedBy,
       source: 'mcp',
       enrichment_strategy: 'standard',
       cognitive_weight: 1, // updated later by F-03
@@ -246,21 +263,23 @@ ${params.description ?? ''}`,
   }
 
   // --- Memento / audit trail -----------------------------------------------------
-  await logAgentEvent(
-    workspaceId,
-    agentName,
-    'create_task',
-    newTask.id as string,
-    `Created task: ${params.title}`,
-    {
-      column: resolvedColumn,
-      priority: resolvedPriority,
-      complexity: resolvedComplexity,
-      blocked_by: params.blocked_by ?? null,
-      relation_created: relationCreated,
-    },
-    null
-  );
+  if (!options.skipAudit) {
+    await logAgentEvent(
+      workspaceId,
+      agentName,
+      'create_task',
+      newTask.id as string,
+      `Created task: ${params.title}`,
+      {
+        column: resolvedColumn,
+        priority: resolvedPriority,
+        complexity: resolvedComplexity,
+        blocked_by: params.blocked_by ?? null,
+        relation_created: relationCreated,
+      },
+      null
+    );
+  }
 
   return {
     success: true,

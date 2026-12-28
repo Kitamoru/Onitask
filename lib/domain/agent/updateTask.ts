@@ -41,6 +41,13 @@ import type {
 
 const VALID_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const;
 
+export interface UpdateTaskOptions {
+  /** Пакет update_tasks: квота проверяется/списывается один раз на пакет. */
+  skipQuota?: boolean;
+  /** Пакет update_tasks: аудит пишется одним событием пакета. */
+  skipAudit?: boolean;
+}
+
 /** CHECK tasks_title_check: char_length(title) BETWEEN 1 AND 500. */
 const TITLE_MAX = 500;
 /** Потолок на список тегов: защита от мусорного payload, а не продуктовое правило. */
@@ -134,12 +141,15 @@ export function buildTaskPatch(
 
 export async function updateTask(
   params: UpdateTaskParams & { dry_run: true },
+  options?: UpdateTaskOptions,
 ): Promise<DomainResult<DryRunResult>>;
 export async function updateTask(
   params: UpdateTaskParams,
+  options?: UpdateTaskOptions,
 ): Promise<DomainResult<UpdateTaskResult>>;
 export async function updateTask(
   params: UpdateTaskParams,
+  options: UpdateTaskOptions = {},
 ): Promise<DomainResult<UpdateTaskResult | DryRunResult>> {
   const { key, agentName } = params;
   const workspaceId = key.workspaceId;
@@ -222,7 +232,9 @@ export async function updateTask(
   }
 
   // --- Квота (A-3) -------------------------------------------------------------
-  await checkAndDecrementQuota(workspaceId, agentName, 'board');
+  if (!options.skipQuota) {
+    await checkAndDecrementQuota(workspaceId, agentName, 'board');
+  }
 
   const updatedAt = new Date().toISOString();
   const { data: updatedRows, error: updateError } = await supabase
@@ -252,15 +264,17 @@ export async function updateTask(
   const newVersion = snapshot.version;
 
   // --- Аудит ---------------------------------------------------------------------
-  await logAgentEvent(
-    workspaceId,
-    agentName,
-    'update_task',
-    params.task_id,
-    `Updated task fields: ${updatedFields.join(', ')}`,
-    { updated_fields: updatedFields },
-    stateBefore,
-  );
+  if (!options.skipAudit) {
+    await logAgentEvent(
+      workspaceId,
+      agentName,
+      'update_task',
+      params.task_id,
+      `Updated task fields: ${updatedFields.join(', ')}`,
+      { updated_fields: updatedFields },
+      stateBefore,
+    );
+  }
 
   return {
     success: true,

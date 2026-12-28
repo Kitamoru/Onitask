@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   recordToolUsage: vi.fn(),
   createTask: vi.fn(),
   updateTask: vi.fn(),
+  createTasks: vi.fn(),
+  updateTasks: vi.fn(),
   moveTask: vi.fn(),
   deleteTask: vi.fn(),
   escalateTask: vi.fn(),
@@ -26,6 +28,8 @@ vi.mock('@core/shared/mcpAuth', async (importOriginal) => {
 vi.mock('@core/shared/toolUsage', () => ({ recordToolUsage: mocks.recordToolUsage }));
 vi.mock('@core/domain/agent/createTask', () => ({ createTask: mocks.createTask }));
 vi.mock('@core/domain/agent/updateTask', () => ({ updateTask: mocks.updateTask }));
+vi.mock('@core/domain/agent/createTasks', () => ({ createTasks: mocks.createTasks }));
+vi.mock('@core/domain/agent/updateTasks', () => ({ updateTasks: mocks.updateTasks }));
 vi.mock('@core/domain/agent/moveTask', () => ({ moveTask: mocks.moveTask }));
 vi.mock('@core/domain/agent/deleteTask', () => ({ deleteTask: mocks.deleteTask }));
 vi.mock('@core/domain/agent/escalateTask', () => ({ escalateTask: mocks.escalateTask }));
@@ -54,6 +58,12 @@ const RELATED_ID = '21111111-2111-4111-8111-111111111111';
 const cases = [
   { tool: 'create_task', mock: mocks.createTask, args: { title: 'T' } },
   { tool: 'update_task', mock: mocks.updateTask, args: { task_id: TASK_ID, version: 1, title: 'T2' } },
+  { tool: 'create_tasks', mock: mocks.createTasks, args: { tasks: [{ title: 'T' }] } },
+  {
+    tool: 'update_tasks',
+    mock: mocks.updateTasks,
+    args: { updates: [{ task_id: TASK_ID, version: 1, title: 'T2' }] },
+  },
   { tool: 'move_task', mock: mocks.moveTask, args: { task_id: TASK_ID, target_column: 'review', version: 1 } },
   { tool: 'delete_task', mock: mocks.deleteTask, args: { task_id: TASK_ID, version: 1 } },
   { tool: 'escalate_task', mock: mocks.escalateTask, args: { task_id: TASK_ID, reason: 'out_of_scope' } },
