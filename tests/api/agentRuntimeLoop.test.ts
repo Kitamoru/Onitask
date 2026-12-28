@@ -1,0 +1,425 @@
+// ONIT-62: цикл инструментов agent-runtime.
+import { describe, it, expect, vi } from 'vitest';
+import { runAgentWithTools } from '../../supabase/functions/agent-runtime/loop';
+import type { ProviderRoundOutcome, ProviderUsage } from '../../supabase/functions/agent-runtime/provider';
+import type { ToolExecutionResult } from '../../supabase/functions/agent-runtime/toolRegistry';
+
+const makeRequest = () => ({
+  baseUrl: 'https://example.test',
+  apiKey: 'secret-key',
+  model: null,
+  skills: [],
+  autonomy: 'tasks',
+  workspaceName: 'Доска',
+  task: {
+    full_id: 'ONIT-61',
+    title: 'Сделать цикл',
+    description: 'Описание задачи',
+    column: 'in_progress',
+    priority: 'high',
+    deadline: null,
+    is_blocked: false,
+    metadata: {},
+  },
+  comments: [],
+  subgraph: [],
+});
+
+const makeContext = () => ({
+  supabase: {} as never,
+  workspaceId: 'ws-1',
+  taskId: 'task-1',
+  executionId: 'exec-1',
+  runId: 'run-1',
+  agentName: 'agent-1',
+  baseUrl: 'https://example.test',
+  apiKey: 'secret-key',
+  uploadedBy: 'worker-1',
+});
+
+const usage = (total: number, model = 'test-model'): ProviderUsage => ({
+  model,
+  prompt_tokens: total - 10,
+  completion_tokens: 10,
+  total_tokens: total,
+});
+
+const roundOutcome = (
+  over: Partial<ProviderRoundOutcome>,
+): ProviderRoundOutcome => ({
+  ok: true,
+  content: '',
+  toolCalls: [],
+  usage: usage(100),
+  providerRunId: 'run-provider',
+  finishReason: 'stop',
+  rawLength: 10,
+  rawPreview: 'raw',
+  observedKeys: ['choices'],
+  ...over,
+});
+
+const submitArgs = (over: Record<string, unknown> = {}) =>
+  JSON.stringify({
+    outcome: 'review',
+    summary: 'Готово',
+    details: 'Подробный результат работы',
+    ...over,
+  });
+
+const submitRound = (args = submitArgs(), id = 'submit-1') =>
+  roundOutcome({
+    toolCalls: [{ id, name: 'submit_result', argumentsRaw: args }],
+    finishReason: 'tool_calls',
+  });
+
+function messagesOf(mockFn: unknown, callIndex: number): Array<Record<string, unknown>> {
+  const calls = (mockFn as { mock: { calls: unknown[][] } }).mock.calls;
+  const arg = calls[callIndex][0] as { messages: Array<Record<string, unknown>> };
+  return arg.messages;
+}
+
+const echoTool = () => {
+  const execute = vi.fn(
+    async (_ctx: unknown, args: Record<string, unknown>): Promise<ToolExecutionResult> => ({
+      ok: true,
+      result: { echoed: args.text },
+    }),
+  );
+  return {
+    tool: {
+      name: 'echo',
+      description: 'Вернуть текст',
+      parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      governance: 'runtime' as const,
+      quotaKind: 'none' as const,
+      execute,
+    },
+    execute,
+  };
+};
+
+const baseExecutorDeps = {
+  checkRateLimit: async () => null,
+  logToolCall: async () => {},
+};
+
+describe('runAgentWithTools', () => {
+  it('доходит до submit_result с первого раунда и передаёт tools в провайдера', async () => {
+    const chatRound = vi.fn(async () => submitRound());
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      deps: { chatRound: chatRound as never },
+    });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.result.outcome).toBe('review');
+    expect(outcome.diagnostics).toMatchObject({ path: 'submit_result', rounds: 1 });
+    const options = (chatRound as never as { mock: { calls: unknown[][] } }).mock.calls[0][0] as {
+      tools: Array<{ function: { name: string } }>;
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(options.tools.some((t) => t.function.name === 'submit_result')).toBe(true);
+    expect(options.messages[1].content).toContain('Выполни задачу и вызови submit_result');
+    expect(options.messages[1].content).not.toContain('=== ПРАВИЛА И СХЕМА ВАЛИДАЦИИ JSON ===');
+  });
+
+  it('выполняет инструмент, передаёт tool-сообщение в следующем раунде и суммирует usage', async () => {
+    const { tool, execute } = echoTool();
+    const chatRound = vi
+      .fn()
+      .mockResolvedValueOnce(
+        roundOutcome({
+          toolCalls: [{ id: 'call-1', name: 'echo', argumentsRaw: '{"text":"привет"}' }],
+          finishReason: 'tool_calls',
+        }),
+      )
+      .mockResolvedValueOnce(submitRound());
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      tools: [tool],
+      deps: {
+        chatRound: chatRound as never,
+        toolExecutorDeps: baseExecutorDeps,
+      },
+    });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(outcome.usage).toMatchObject({ total_tokens: 200 });
+    expect(outcome.diagnostics).toMatchObject({
+      path: 'submit_result',
+      rounds: 2,
+      tools_called: ['echo'],
+    });
+    const secondMessages = messagesOf(chatRound, 1);
+    const assistant = secondMessages.find((m) => m.role === 'assistant' && Array.isArray(m.tool_calls));
+    expect(assistant?.tool_calls).toHaveLength(1);
+    const toolMsg = secondMessages.find((m) => m.role === 'tool');
+    expect(toolMsg?.tool_call_id).toBe('call-1');
+    expect(String(toolMsg?.content)).toMatch(/^<tool_result id="[0-9a-f-]{36}">/);
+    expect(String(toolMsg?.content)).toContain('привет');
+  });
+
+  it('невалидный submit_result возвращается как tool-ошибка, модель исправляется', async () => {
+    const chatRound = vi
+      .fn()
+      .mockResolvedValueOnce(submitRound(submitArgs({ extra_key: true })))
+      .mockResolvedValueOnce(submitRound());
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      deps: { chatRound: chatRound as never },
+    });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.diagnostics?.rounds).toBe(2);
+    const second = messagesOf(chatRound, 1);
+    const toolMsg = second.filter((m) => m.role === 'tool').at(-1);
+    expect(String(toolMsg?.content)).toContain('invalid_arguments');
+    expect(String(toolMsg?.content)).toContain('extra_key');
+  });
+
+  it('неизвестный инструмент и ошибка инструмента возвращаются модели, цикл продолжается', async () => {
+    const { tool } = echoTool();
+    tool.execute.mockResolvedValueOnce({ ok: false, error: 'boom', message: 'Не вышло' });
+    const chatRound = vi
+      .fn()
+      .mockResolvedValueOnce(
+        roundOutcome({
+          toolCalls: [
+            { id: 'call-1', name: 'echo', argumentsRaw: '{"text":"a"}' },
+            { id: 'call-2', name: 'nope', argumentsRaw: '{}' },
+          ],
+          finishReason: 'tool_calls',
+        }),
+      )
+      .mockResolvedValueOnce(submitRound());
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      tools: [tool],
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps },
+    });
+
+    expect(outcome.ok).toBe(true);
+    const second = messagesOf(chatRound, 1);
+    const toolsMsgs = second.filter((m) => m.role === 'tool');
+    expect(String(toolsMsgs[0].content)).toContain('boom');
+    expect(String(toolsMsgs[1].content)).toContain('unknown_tool');
+  });
+
+  it('смешивать submit_result с другим инструментом нельзя', async () => {
+    const { tool, execute } = echoTool();
+    const chatRound = vi
+      .fn()
+      .mockResolvedValueOnce(
+        roundOutcome({
+          toolCalls: [
+            { id: 'call-1', name: 'submit_result', argumentsRaw: submitArgs() },
+            { id: 'call-2', name: 'echo', argumentsRaw: '{"text":"x"}' },
+          ],
+          finishReason: 'tool_calls',
+        }),
+      )
+      .mockResolvedValueOnce(submitRound());
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      tools: [tool],
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps },
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+    const second = messagesOf(chatRound, 1);
+    expect(second.some((m) => String(m.content).includes('submit_result_must_be_alone'))).toBe(true);
+    expect(second.some((m) => String(m.content).includes('not_executed'))).toBe(true);
+  });
+
+  it('невалидный attachment_id возвращается модели как ошибка аргументов', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const resolveAttachmentIds = vi
+      .fn()
+      .mockResolvedValueOnce({ manifest: [], missing: [id] })
+      .mockResolvedValueOnce({ manifest: [], missing: [] });
+    const chatRound = vi
+      .fn()
+      .mockResolvedValueOnce(submitRound(submitArgs({ attachment_ids: [id] })))
+      .mockResolvedValueOnce(submitRound(submitArgs({ attachment_ids: [] })));
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      deps: { chatRound: chatRound as never, resolveAttachmentIds },
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(resolveAttachmentIds).toHaveBeenCalledTimes(1);
+    const second = messagesOf(chatRound, 1);
+    expect(String(second.at(-1)?.content)).toContain('attachment_id');
+  });
+
+  it('исчерпание MAX_ROUNDS → синтетический escalate с причиной', async () => {
+    const { tool } = echoTool();
+    const chatRound = vi.fn(async () =>
+      roundOutcome({
+        toolCalls: [{ id: 'call-x', name: 'echo', argumentsRaw: '{"text":"loop"}' }],
+        finishReason: 'tool_calls',
+      }),
+    );
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      maxRounds: 2,
+      tools: [tool],
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps },
+    });
+
+    expect(chatRound).toHaveBeenCalledTimes(2);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.result.outcome).toBe('escalate');
+    expect(outcome.result.metadata).toMatchObject({
+      escalation_reason: 'max_rounds',
+      rounds: 2,
+      tools_called: ['echo', 'echo'],
+    });
+    expect(outcome.result.details).toContain('лимит раундов');
+    expect(outcome.diagnostics).toMatchObject({ path: 'budget_escalated', budget_reason: 'max_rounds' });
+  });
+
+  it('исчерпание времени → escalate time_exhausted', async () => {
+    let now = 0;
+    const { tool } = echoTool();
+    const chatRound = vi.fn(async () => {
+      now = 1000;
+      return roundOutcome({
+        toolCalls: [{ id: 'call-x', name: 'echo', argumentsRaw: '{"text":"slow"}' }],
+        finishReason: 'tool_calls',
+      });
+    });
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 1000,
+      maxTotalTimeoutMs: 1000,
+      tools: [tool],
+      deps: {
+        chatRound: chatRound as never,
+        now: () => now,
+        toolExecutorDeps: baseExecutorDeps,
+      },
+    });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.result.outcome).toBe('escalate');
+    expect(outcome.result.metadata).toMatchObject({ escalation_reason: 'time_exhausted' });
+    expect(outcome.result.details).toContain('бюджет времени');
+  });
+
+  it('таймаут раунда в пределах общего бюджета → ProviderFailure(timeout)', async () => {
+    const chatRound = vi.fn(async () => ({
+      ok: false,
+      code: 'timeout',
+      message: 'timeout',
+      usage: null,
+    }));
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      perCallTimeoutMs: 45_000,
+      deps: { chatRound: chatRound as never },
+    });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.code).toBe('timeout');
+    expect(outcome.diagnostics).toMatchObject({ path: 'tool_loop_failed', rounds: 1 });
+  });
+
+  it('toolsUnsupported на первом раунде → fallback на legacy runAgent', async () => {
+    const chatRound = vi.fn(async () => ({
+      ok: false,
+      code: 'bad_response',
+      message: 'tools not supported',
+      status: 400,
+      toolsUnsupported: true,
+    }));
+    const legacyResult = {
+      outcome: 'review',
+      summary: 'Legacy result',
+      details: 'Legacy details',
+      metadata: {},
+      nextOwner: null,
+      attachments: [],
+      recommendation: null,
+      claimedFiles: [],
+      coerced: false,
+    };
+    const runLegacy = vi.fn(async () => ({
+      ok: true,
+      result: legacyResult,
+      usage: usage(50),
+      providerRunId: 'legacy-run',
+      rawLength: 10,
+      rawPreview: 'legacy',
+      observedKeys: ['outcome'],
+    }));
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      deps: { chatRound: chatRound as never, runLegacy: runLegacy as never },
+    });
+
+    expect(runLegacy).toHaveBeenCalledTimes(1);
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.result.summary).toBe('Legacy result');
+    expect(outcome.diagnostics).toMatchObject({
+      path: 'legacy_fallback',
+      fallback_reason: 'tools_unsupported',
+    });
+  });
+
+  it('ответ без tool_calls, но с legacy JSON → результат path legacy_json', async () => {
+    const chatRound = vi.fn(async () =>
+      roundOutcome({
+        content: JSON.stringify({
+          outcome: 'review',
+          summary: 'Готово',
+          details: 'Подробности',
+        }),
+      }),
+    );
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      deps: { chatRound: chatRound as never },
+    });
+
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.result.summary).toBe('Готово');
+    expect(outcome.diagnostics).toMatchObject({ path: 'legacy_json' });
+  });
+
+  it('ответ без tool_calls и без JSON → bad_response', async () => {
+    const chatRound = vi.fn(async () =>
+      roundOutcome({ content: 'Просто текст, игнорирую инструменты' }),
+    );
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      deps: { chatRound: chatRound as never },
+    });
+
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.code).toBe('bad_response');
+    expect(outcome.message).toContain('проигнорировала инструменты');
+  });
+});

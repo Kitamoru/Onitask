@@ -16,8 +16,9 @@
 // timing-safe) — ops_* RPC и доступ к Vault открыты исключительно этой роли.
 
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { runAgent, type RunRequest } from './provider.ts';
-import { persistRunAttachments } from './persistAttachments.ts';
+import { type RunRequest } from './provider.ts';
+import { runAgentWithTools } from './loop.ts';
+import { persistRunAttachments, resolveGeneratedAttachments } from './persistAttachments.ts';
 import { buildDeliveryNote, withDeliveryNote } from './deliveryNote.ts';
 
 const CORS_HEADERS = {
@@ -408,13 +409,42 @@ async function handleJob(
 
   await logEvent(supabase, job, 'agent_run_submitted', { run_id: runId, model: job.model });
 
-  // 6. Прогон у агента (синхронный, с нашим таймаутом).
-  const outcome = await runAgent(request, { timeoutMs });
+  // 6. Прогон у агента: ONIT-62 — цикл инструментов (submit_result + tools),
+  // с fallback на legacy JSON-путь внутри runAgentWithTools.
+  const agentWorkerId = await resolveAgentWorkerId(supabase, job.workspace_id, job.agent_name);
+  const outcome = await runAgentWithTools(
+    request,
+    {
+      supabase,
+      workspaceId: job.workspace_id,
+      taskId: task.id,
+      executionId: leaseJob.execution_id,
+      runId,
+      agentName: job.agent_name,
+      baseUrl: job.base_url,
+      apiKey,
+      uploadedBy: agentWorkerId,
+    },
+    { timeoutMs },
+  );
 
   if (outcome.ok) {
     // 7a. Успех: единый терминал контура (INV-04) + receipt.
     // Файлы агента — ДО терминала: манифест уходит в metadata прогона (как в
     // MCP-пути opsTerminalCore), bot-notify отправит их вместе с карточкой.
+    // ONIT-61/68: сначала резолвим attachment_ids (файлы, созданные runtime-
+    // инструментами в этом исполнении), затем обычные attachments с дедупом.
+    const generatedIds = outcome.result.attachmentIds ?? [];
+    const generated =
+      generatedIds.length > 0
+        ? await resolveGeneratedAttachments(supabase, {
+            workspaceId: job.workspace_id,
+            taskId: task.id,
+            executionId: leaseJob.execution_id,
+            ids: generatedIds,
+          })
+        : { manifest: [], missing: [] };
+
     const files = await persistRunAttachments(supabase, {
       workspaceId: job.workspace_id,
       taskId: task.id,
@@ -425,14 +455,25 @@ async function handleJob(
       apiKey,
       // Авторство вложения: без uploaded_by агент не мог удалить собственную
       // задачу (delete_task считает NULL чужим).
-      uploadedBy: await resolveAgentWorkerId(supabase, job.workspace_id, job.agent_name),
+      uploadedBy: agentWorkerId,
+      existingManifest: generated.manifest,
     });
 
-    if (files.rejected.length > 0 || files.failed.length > 0) {
+    const manifest = [...generated.manifest, ...files.manifest];
+    const rejected = [
+      ...files.rejected,
+      ...generated.missing.map((id) => ({
+        filename: id,
+        reason: 'attachment_id не найден в этом исполнении',
+      })),
+    ];
+    const failed = files.failed;
+
+    if (rejected.length > 0 || failed.length > 0) {
       await logEvent(supabase, job, 'agent_attachments_dropped', {
         run_id: runId,
-        rejected: files.rejected,
-        failed: files.failed,
+        rejected,
+        failed,
       });
     }
 
@@ -447,10 +488,10 @@ async function handleJob(
     // только в agent_runs: до сих пор потеря была видна лишь в метаданных
     // прогона, которые никто не читает (deliveryNote.ts).
     const deliveryNote = buildDeliveryNote({
-      manifestCount: files.manifest.length,
+      manifestCount: manifest.length,
       claimed,
-      rejected: files.rejected,
-      failed: files.failed,
+      rejected,
+      failed,
     });
     const details = withDeliveryNote(outcome.result.details, deliveryNote);
 
@@ -472,9 +513,9 @@ async function handleJob(
         run_id: runId,
         model: outcome.usage.model ?? job.model,
         usage: outcome.usage,
-        ...(files.manifest.length > 0 ? { attachments: files.manifest } : {}),
-        ...(files.rejected.length > 0 ? { attachments_rejected: files.rejected } : {}),
-        ...(files.failed.length > 0 ? { attachments_failed: files.failed } : {}),
+        ...(manifest.length > 0 ? { attachments: manifest } : {}),
+        ...(rejected.length > 0 ? { attachments_rejected: rejected } : {}),
+        ...(failed.length > 0 ? { attachments_failed: failed } : {}),
       },
       p_next_owner: outcome.result.nextOwner,
     });
@@ -521,9 +562,10 @@ async function handleJob(
           next_owner: outcome.result.nextOwner,
           // Мягкий разбор конверта не должен быть молчаливым (provider.ts).
           coerced: outcome.result.coerced,
-          attachments: files.manifest.length,
+          attachments: manifest.length,
           recommendation: outcome.result.recommendation,
           claimed_files: claimed,
+          ...(outcome.diagnostics ? { loop: outcome.diagnostics } : {}),
           // Сырой ответ на успехе: без него кейс «агент назвал файл, которого
           // нет» невозможно отличить от «файл был, но не распарсился».
           // Раньше raw_preview писался только на провале — это и был дефект.
@@ -574,6 +616,7 @@ async function handleJob(
         status: outcome.status ?? null,
         raw_preview: outcome.rawPreview ?? null,
         observed_keys: outcome.observedKeys ?? null,
+        ...(outcome.diagnostics ? { loop: outcome.diagnostics } : {}),
       },
       finished_at: new Date().toISOString(),
       next_poll_at: null,

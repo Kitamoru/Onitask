@@ -1,0 +1,603 @@
+// @ts-nocheck — Supabase Edge Function uses Deno runtime, not Node.js
+// supabase/functions/agent-runtime/loop.ts
+//
+// ONIT-62: цикл инструментов hosted-агента.
+//   запрос с tools → tool_calls → выполнение → role=tool → повтор → submit_result.
+// Бюджеты: MAX_ROUNDS=6, таймаут раунда 45 с, общий min(runTimeoutMs, 120 с).
+// Fallback: если провайдер отклонил tools — legacy JSON-путь (runAgent);
+// если модель вернула legacy JSON без tool_calls — принимаем его; если просто
+// текст — bad_response.
+
+import {
+  buildToolLoopMessages,
+  chatCompletionRound,
+  extractJson,
+  normalizeResult,
+  runAgent,
+  stripProviderMarkers,
+  wrapUntrusted,
+  type AgentRunResult,
+  type LoopDiagnostics,
+  type ProviderFailure,
+  type ProviderOutcome,
+  type ProviderRoundOutcome,
+  type ProviderUsage,
+  type RunRequest,
+} from './provider.ts';
+import {
+  SUBMIT_RESULT_TOOL_NAME,
+  validateSubmitResult,
+  type SubmitResultIssue,
+} from './submitResult.ts';
+import {
+  buildToolDefinitions,
+  buildToolPromptSummaries,
+  toOpenAiTools,
+  type ToolContext,
+  type ToolDefinition,
+} from './toolRegistry.ts';
+import { executeToolCall, type ToolExecutorDeps } from './toolExecutor.ts';
+import { resolveGeneratedAttachments } from './persistAttachments.ts';
+
+export const MAX_ROUNDS = 6;
+export const ROUND_TIMEOUT_MS = 45_000;
+export const MAX_TOTAL_TIMEOUT_MS = 120_000;
+const MAX_TOOL_RESULT_CHARS = 20_000;
+
+export interface LoopDeps {
+  chatRound?: typeof chatCompletionRound;
+  runLegacy?: (
+    request: RunRequest,
+    options: { timeoutMs: number },
+  ) => Promise<ProviderOutcome | ProviderFailure>;
+  executeTool?: typeof executeToolCall;
+  toolExecutorDeps?: ToolExecutorDeps;
+  resolveAttachmentIds?: (
+    context: ToolContext,
+    ids: string[],
+  ) => Promise<{ manifest: unknown[]; missing: string[] }>;
+  now?: () => number;
+}
+
+export interface RunToolLoopOptions {
+  timeoutMs: number;
+  /** Дополнительные инструменты (64–67/тесты); submit_result добавляется всегда. */
+  tools?: ToolDefinition[];
+  deps?: LoopDeps;
+  maxRounds?: number;
+  perCallTimeoutMs?: number;
+  maxTotalTimeoutMs?: number;
+}
+
+function emptyUsage(): ProviderUsage {
+  return { model: null, prompt_tokens: null, completion_tokens: null, total_tokens: null };
+}
+
+function sumNullable(a: number | null, b: number | null): number | null {
+  if (typeof a === 'number' && typeof b === 'number') return a + b;
+  if (typeof b === 'number') return b;
+  if (typeof a === 'number') return a;
+  return null;
+}
+
+function addUsage(total: ProviderUsage, next: ProviderUsage | null | undefined): ProviderUsage {
+  if (!next) return total;
+  return {
+    model: next.model ?? total.model ?? null,
+    prompt_tokens: sumNullable(total.prompt_tokens, next.prompt_tokens),
+    completion_tokens: sumNullable(total.completion_tokens, next.completion_tokens),
+    total_tokens: sumNullable(total.total_tokens, next.total_tokens),
+  };
+}
+
+function hasUsage(usage: ProviderUsage): boolean {
+  return (
+    typeof usage.prompt_tokens === 'number' ||
+    typeof usage.completion_tokens === 'number' ||
+    typeof usage.total_tokens === 'number'
+  );
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseToolArguments(raw: string): { ok: true; value: Record<string, unknown> } | { ok: false; error: string } {
+  const text = stripProviderMarkers(typeof raw === 'string' ? raw : '').trim() || '{}';
+  try {
+    const parsed = JSON.parse(text);
+    if (!isPlainObject(parsed)) {
+      return { ok: false, error: 'Аргументы инструмента должны быть JSON-объектом.' };
+    }
+    return { ok: true, value: parsed };
+  } catch {
+    return { ok: false, error: 'Аргументы инструмента не являются валидным JSON.' };
+  }
+}
+
+function assistantMessage(round: ProviderRoundOutcome): Record<string, unknown> {
+  return {
+    role: 'assistant',
+    content: round.content || null,
+    tool_calls: round.toolCalls.map((call) => ({
+      id: call.id,
+      type: 'function',
+      function: { name: call.name, arguments: call.argumentsRaw },
+    })),
+  };
+}
+
+function clipToolResult(text: string): string {
+  if (text.length <= MAX_TOOL_RESULT_CHARS) return text;
+  return JSON.stringify({
+    truncated: true,
+    preview: text.slice(0, MAX_TOOL_RESULT_CHARS - 120),
+  });
+}
+
+function toolMessage(toolCallId: string, payload: unknown): Record<string, unknown> {
+  const json = clipToolResult(JSON.stringify(payload));
+  return {
+    role: 'tool',
+    tool_call_id: toolCallId,
+    content: wrapUntrusted('tool_result', json),
+  };
+}
+
+function parseLegacyResultContent(content: string): AgentRunResult | null {
+  const cleaned = stripProviderMarkers(content ?? '').trim();
+  if (!cleaned) return null;
+  const parsed = extractJson(cleaned);
+  return normalizeResult(parsed);
+}
+
+function makeBudgetEscalation(params: {
+  reason: 'max_rounds' | 'time_exhausted';
+  rounds: number;
+  elapsedMs: number;
+  usageByRound: ProviderUsage[];
+  usageTotal: ProviderUsage;
+  toolsCalled: string[];
+  lastToolError: string | null;
+  lastAssistantText: string;
+  providerRunId: string | null;
+  lastRawPreview: string;
+  lastObservedKeys: string[];
+}): ProviderOutcome {
+  const {
+    reason,
+    rounds,
+    elapsedMs,
+    usageByRound,
+    usageTotal,
+    toolsCalled,
+    lastToolError,
+    lastAssistantText,
+    providerRunId,
+    lastRawPreview,
+    lastObservedKeys,
+  } = params;
+
+  const detailLines = [
+    reason === 'max_rounds'
+      ? `Причина: исчерпан лимит раундов (${rounds}).`
+      : 'Причина: исчерпан бюджет времени.',
+  ];
+  if (lastToolError) detailLines.push(`Последняя ошибка инструмента: ${lastToolError}`);
+  if (lastAssistantText) {
+    detailLines.push(
+      `Последний ответ модели: ${lastAssistantText.replace(/\s+/g, ' ').trim().slice(0, 600)}`,
+    );
+  }
+  const details = detailLines.join('\n').slice(0, 1900);
+
+  const metadata: Record<string, unknown> = {
+    escalation_reason: reason,
+    rounds,
+    elapsed_ms: elapsedMs,
+    tools_called: toolsCalled.slice(0, 20),
+  };
+  if (typeof usageTotal.total_tokens === 'number') {
+    metadata.usage_total_tokens = usageTotal.total_tokens;
+  }
+  if (lastToolError) metadata.last_tool_error = lastToolError.slice(0, 300);
+
+  const result: AgentRunResult = {
+    outcome: 'escalate',
+    summary:
+      reason === 'max_rounds'
+        ? 'Агент не завершил задачу за отведённое число раундов.'
+        : 'Агент не завершил задачу в отведённое время.',
+    details,
+    metadata,
+    nextOwner: null,
+    attachments: [],
+    attachmentIds: [],
+    recommendation: null,
+    claimedFiles: [],
+    coerced: false,
+  };
+
+  const diagnostics: LoopDiagnostics = {
+    path: 'budget_escalated',
+    rounds,
+    usage_by_round: usageByRound,
+    tools_called: toolsCalled,
+    budget_reason: reason,
+    elapsed_ms: elapsedMs,
+  };
+
+  return {
+    ok: true,
+    result,
+    usage: usageTotal,
+    providerRunId,
+    rawLength: lastAssistantText.length,
+    rawPreview: lastRawPreview,
+    observedKeys: lastObservedKeys,
+    diagnostics,
+  };
+}
+
+/**
+ * ONIT-62: основной цикл с инструментами.
+ *
+ * Контекст инструментов передаётся отдельно от RunRequest: модель не видит
+ * ключи/workspace, а исполнители (submit_result/будущие create_*) получают
+ * Supabase и координаты исполнения только на сервере.
+ */
+export async function runAgentWithTools(
+  request: RunRequest,
+  context: ToolContext,
+  options: RunToolLoopOptions,
+): Promise<ProviderOutcome | ProviderFailure> {
+  const deps: Required<Pick<LoopDeps, 'chatRound' | 'runLegacy' | 'executeTool' | 'resolveAttachmentIds' | 'now'>> &
+    Pick<LoopDeps, 'toolExecutorDeps'> = {
+    chatRound: options.deps?.chatRound ?? chatCompletionRound,
+    runLegacy: options.deps?.runLegacy ?? runAgent,
+    executeTool: options.deps?.executeTool ?? executeToolCall,
+    resolveAttachmentIds:
+      options.deps?.resolveAttachmentIds ??
+      ((ctx, ids) =>
+        resolveGeneratedAttachments(ctx.supabase, {
+          workspaceId: ctx.workspaceId,
+          taskId: ctx.taskId,
+          executionId: ctx.executionId,
+          ids,
+        })),
+    toolExecutorDeps: options.deps?.toolExecutorDeps,
+    now: options.deps?.now ?? (() => Date.now()),
+  };
+
+  const maxRounds = options.maxRounds ?? MAX_ROUNDS;
+  const perCallTimeoutMs = options.perCallTimeoutMs ?? ROUND_TIMEOUT_MS;
+  const totalBudgetMs = Math.max(
+    1,
+    Math.min(options.timeoutMs, options.maxTotalTimeoutMs ?? MAX_TOTAL_TIMEOUT_MS),
+  );
+  const startedAt = deps.now();
+  const deadline = startedAt + totalBudgetMs;
+  const elapsedMs = () => Math.max(0, deps.now() - startedAt);
+
+  const tools = buildToolDefinitions(options.tools ?? []);
+  const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
+  const openAiTools = toOpenAiTools(tools);
+  const messages: Array<Record<string, unknown>> = buildToolLoopMessages(
+    request,
+    buildToolPromptSummaries(tools),
+  );
+
+  let usageTotal = emptyUsage();
+  const usageByRound: ProviderUsage[] = [];
+  const toolsCalled: string[] = [];
+  let rounds = 0;
+  let providerRunId: string | null = null;
+  let lastRawPreview = '';
+  let lastObservedKeys: string[] = [];
+  let lastToolError: string | null = null;
+  let lastAssistantText = '';
+
+  const failureWithDiagnostics = (
+    failure: ProviderFailure,
+    path: LoopDiagnostics['path'],
+    extra: Partial<LoopDiagnostics> = {},
+  ): ProviderFailure => ({
+    ...failure,
+    usage: failure.usage ?? (hasUsage(usageTotal) ? usageTotal : null),
+    diagnostics: {
+      path,
+      rounds,
+      usage_by_round: usageByRound,
+      tools_called: toolsCalled,
+      elapsed_ms: elapsedMs(),
+      ...extra,
+    },
+  });
+
+  for (let round = 1; round <= maxRounds; round += 1) {
+    rounds = round;
+    const remainingBeforeCall = deadline - deps.now();
+    if (remainingBeforeCall <= 0) {
+      return makeBudgetEscalation({
+        reason: 'time_exhausted',
+        rounds: round - 1,
+        elapsedMs: elapsedMs(),
+        usageByRound,
+        usageTotal,
+        toolsCalled,
+        lastToolError,
+        lastAssistantText,
+        providerRunId,
+        lastRawPreview,
+        lastObservedKeys,
+      });
+    }
+
+    const callTimeout = Math.min(perCallTimeoutMs, remainingBeforeCall);
+    let roundResult: ProviderRoundOutcome | ProviderFailure;
+    try {
+      roundResult = await deps.chatRound({
+        request,
+        messages,
+        tools: openAiTools,
+        timeoutMs: callTimeout,
+      });
+    } catch (err) {
+      return failureWithDiagnostics(
+        {
+          ok: false,
+          code: 'unreachable',
+          message: err instanceof Error ? err.message : 'Не удалось подключиться к агенту.',
+        },
+        'tool_loop_failed',
+      );
+    }
+
+    if (!roundResult.ok) {
+      // Fallback на существующий JSON-путь: только если провайдер отверг tools
+      // на первом раунде (400/422) или коннектор заранее помечен как без tools.
+      if (roundResult.toolsUnsupported && round === 1) {
+        const fallbackTimeout = Math.max(1, deadline - deps.now());
+        const legacy = await deps.runLegacy(request, { timeoutMs: fallbackTimeout });
+        if (legacy.ok) {
+          return {
+            ...legacy,
+            diagnostics: {
+              path: 'legacy_fallback',
+              rounds: 0,
+              usage_by_round: [],
+              tools_called: [],
+              fallback_reason: 'tools_unsupported',
+              elapsed_ms: elapsedMs(),
+            },
+          };
+        }
+        return {
+          ...legacy,
+          diagnostics: {
+            path: 'tool_loop_failed',
+            rounds: 0,
+            usage_by_round: [],
+            tools_called: [],
+            fallback_reason: 'tools_unsupported',
+            elapsed_ms: elapsedMs(),
+          },
+        };
+      }
+
+      if (roundResult.code === 'timeout' && remainingBeforeCall <= perCallTimeoutMs) {
+        return makeBudgetEscalation({
+          reason: 'time_exhausted',
+          rounds: round,
+          elapsedMs: elapsedMs(),
+          usageByRound,
+          usageTotal,
+          toolsCalled,
+          lastToolError,
+          lastAssistantText,
+          providerRunId,
+          lastRawPreview,
+          lastObservedKeys,
+        });
+      }
+
+      lastRawPreview = roundResult.rawPreview || lastRawPreview;
+      if (roundResult.observedKeys?.length) lastObservedKeys = roundResult.observedKeys;
+      return failureWithDiagnostics(roundResult, 'tool_loop_failed');
+    }
+
+    usageTotal = addUsage(usageTotal, roundResult.usage);
+    usageByRound.push(roundResult.usage);
+    providerRunId = roundResult.providerRunId ?? providerRunId;
+    lastRawPreview = roundResult.rawPreview || lastRawPreview;
+    if (roundResult.observedKeys.length) lastObservedKeys = roundResult.observedKeys;
+    if (roundResult.content) lastAssistantText = roundResult.content;
+
+    // Модель не вызвала инструменты: либо legacy JSON (fallback), либо
+    // игнорирование tools → bad_response.
+    if (roundResult.toolCalls.length === 0) {
+      const legacyResult = parseLegacyResultContent(roundResult.content);
+      if (legacyResult) {
+        return {
+          ok: true,
+          result: legacyResult,
+          usage: usageTotal,
+          providerRunId,
+          rawLength: roundResult.rawLength,
+          rawPreview: roundResult.rawPreview,
+          observedKeys: roundResult.observedKeys,
+          diagnostics: {
+            path: 'legacy_json',
+            rounds,
+            usage_by_round: usageByRound,
+            tools_called: toolsCalled,
+            fallback_reason: 'no_tool_calls',
+            elapsed_ms: elapsedMs(),
+          },
+        };
+      }
+      const message =
+        roundResult.finishReason === 'length'
+          ? 'Ответ обрезан по лимиту токенов (finish_reason=length) — submit_result не вызван.'
+          : 'Модель проигнорировала инструменты и не вызвала submit_result.';
+      return failureWithDiagnostics(
+        {
+          ok: false,
+          code: 'bad_response',
+          message,
+          usage: usageTotal,
+          rawPreview: roundResult.rawPreview,
+          observedKeys: roundResult.observedKeys,
+        },
+        'tool_loop_failed',
+      );
+    }
+
+    const submitCalls = roundResult.toolCalls.filter(
+      (call) => call.name === SUBMIT_RESULT_TOOL_NAME,
+    );
+
+    if (submitCalls.length > 0) {
+      if (roundResult.toolCalls.length > 1) {
+        messages.push(assistantMessage(roundResult));
+        for (const call of roundResult.toolCalls) {
+          messages.push(
+            toolMessage(
+              call.id,
+              call.name === SUBMIT_RESULT_TOOL_NAME
+                ? {
+                    ok: false,
+                    error: 'submit_result_must_be_alone',
+                    message: 'submit_result должен быть единственным вызовом в ответе.',
+                  }
+                : {
+                    ok: false,
+                    error: 'not_executed',
+                    message: 'Вызов не выполнен: в ответе смешан submit_result.',
+                  },
+            ),
+          );
+        }
+        lastToolError = 'submit_result must be the only tool call';
+        continue;
+      }
+
+      const call = submitCalls[0];
+      const parsedArgs = parseToolArguments(call.argumentsRaw);
+      let issues: SubmitResultIssue[] = [];
+      let validation: ReturnType<typeof validateSubmitResult> | null = null;
+
+      if (!parsedArgs.ok) {
+        issues = [{ path: '$', message: parsedArgs.error }];
+      } else {
+        validation = validateSubmitResult(parsedArgs.value);
+        if (!validation.ok) issues = validation.issues;
+      }
+
+      if (validation?.ok && (validation.value.attachmentIds?.length ?? 0) > 0) {
+        let missing: string[] = [];
+        try {
+          const resolved = await deps.resolveAttachmentIds(
+            context,
+            validation.value.attachmentIds,
+          );
+          missing = resolved.missing ?? [];
+        } catch (err) {
+          console.error('[agent-runtime] resolveAttachmentIds failed:', err);
+          missing = validation.value.attachmentIds;
+        }
+        if (missing.length > 0) {
+          issues = missing.map((id) => ({
+            path: '$.attachment_ids',
+            message: `attachment_id ${id} не найден в этом исполнении.`,
+          }));
+        }
+      }
+
+      if (issues.length > 0 || !validation?.ok) {
+        messages.push(assistantMessage(roundResult));
+        messages.push(
+          toolMessage(call.id, {
+            ok: false,
+            error: 'invalid_arguments',
+            issues: issues.length > 0 ? issues : [{ path: '$', message: 'Невалидные аргументы.' }],
+          }),
+        );
+        lastToolError = `submit_result: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ').slice(0, 300)}`;
+        continue;
+      }
+
+      const result = validation.value.result;
+      return {
+        ok: true,
+        result,
+        usage: usageTotal,
+        providerRunId,
+        rawLength: roundResult.rawLength,
+        rawPreview: roundResult.rawPreview,
+        observedKeys: roundResult.observedKeys,
+        diagnostics: {
+          path: 'submit_result',
+          rounds,
+          usage_by_round: usageByRound,
+          tools_called: toolsCalled,
+          elapsed_ms: elapsedMs(),
+          attachment_ids: validation.value.attachmentIds,
+        },
+      };
+    }
+
+    // Обычные инструменты: выполняем последовательно, результат — untrusted.
+    messages.push(assistantMessage(roundResult));
+    for (const call of roundResult.toolCalls) {
+      const definition = toolMap.get(call.name);
+      let payload: Record<string, unknown>;
+
+      if (!definition) {
+        payload = {
+          ok: false,
+          error: 'unknown_tool',
+          message: `Неизвестный инструмент: ${call.name}. Доступны: ${tools.map((t) => t.name).join(', ')}.`,
+        };
+      } else {
+        const parsedArgs = parseToolArguments(call.argumentsRaw);
+        if (!parsedArgs.ok) {
+          payload = { ok: false, error: 'invalid_arguments', message: parsedArgs.error };
+        } else {
+          toolsCalled.push(definition.name);
+          const exec = await deps.executeTool(
+            definition,
+            context,
+            parsedArgs.value,
+            { round },
+            deps.toolExecutorDeps,
+          );
+          payload =
+            exec && typeof exec === 'object'
+              ? (exec as Record<string, unknown>)
+              : { ok: false, error: 'tool_failed', message: 'Инструмент вернул пустой результат.' };
+          if (payload.ok === false) {
+            lastToolError = `${definition.name}: ${String(
+              payload.error ?? payload.message ?? 'tool_failed',
+            ).slice(0, 200)}`;
+          }
+        }
+      }
+      messages.push(toolMessage(call.id, payload));
+    }
+  }
+
+  return makeBudgetEscalation({
+    reason: 'max_rounds',
+    rounds,
+    elapsedMs: elapsedMs(),
+    usageByRound,
+    usageTotal,
+    toolsCalled,
+    lastToolError,
+    lastAssistantText,
+    providerRunId,
+    lastRawPreview,
+    lastObservedKeys,
+  });
+}

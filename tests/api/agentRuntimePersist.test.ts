@@ -9,6 +9,8 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   persistRunAttachments,
   resolveArtifactUrl,
+  resolveGeneratedAttachments,
+  uploadGeneratedArtifact,
 } from '../../supabase/functions/agent-runtime/persistAttachments';
 
 const TEXT = Buffer.from('привет, мир', 'utf8').toString('base64');
@@ -402,5 +404,244 @@ describe('persistRunAttachments: текстовый канал (content_text)', 
     expect(result.manifest).toEqual([]);
     expect(log.uploads).toEqual([]);
     expect(result.rejected[0].reason).toMatch(/only allowed for csv, txt, md/);
+  });
+});
+
+// ============================================================================
+// ONIT-68: uploadGeneratedArtifact / resolveGeneratedAttachments / лимит total
+// ============================================================================
+
+const DOCX_BYTES = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
+
+function makeArtifactClient(opts: {
+  existingRow?: Record<string, unknown> | null;
+  rows?: Record<string, unknown>[];
+  failUpload?: boolean;
+  failInsert?: boolean;
+} = {}) {
+  const log = {
+    uploads: [] as string[],
+    uploadBytes: [] as Uint8Array[],
+    inserts: [] as Record<string, unknown>[],
+    removes: [] as string[],
+    filters: [] as Array<[string, unknown]>,
+  };
+  const client = {
+    storage: {
+      from: () => ({
+        upload: async (path: string, bytes: Uint8Array) => {
+          if (opts.failUpload) return { error: { message: 'storage down' } };
+          log.uploads.push(path);
+          log.uploadBytes.push(bytes);
+          return { error: null };
+        },
+        remove: async (paths: string[]) => {
+          log.removes.push(...paths);
+          return { error: null };
+        },
+      }),
+    },
+    from: (table: string) => {
+      if (table !== 'task_attachments') throw new Error('unexpected table ' + table);
+      return {
+        select: () => {
+          const chain: Record<string, unknown> = {};
+          chain.eq = (col: string, val: unknown) => {
+            log.filters.push([col, val]);
+            return chain;
+          };
+          chain.in = (col: string, vals: unknown) => {
+            log.filters.push([col, vals]);
+            return chain;
+          };
+          chain.maybeSingle = async () => ({ data: opts.existingRow ?? null, error: null });
+          chain.then = (resolve: (v: unknown) => unknown) =>
+            resolve({ data: opts.rows ?? [], error: null });
+          return chain;
+        },
+        insert: (row: Record<string, unknown>) => {
+          log.inserts.push(row);
+          const result = async () =>
+            opts.failInsert
+              ? { data: null, error: { message: 'insert failed' } }
+              : { data: { id: 'att-new' }, error: null };
+          return {
+            select: () => ({ single: result }),
+            then: (resolve: (v: unknown) => unknown) => resolve(result()),
+          };
+        },
+      };
+    },
+  };
+  return { client: client as never, log };
+}
+
+describe('ONIT-68: uploadGeneratedArtifact', () => {
+  const base = {
+    workspaceId: 'ws-1',
+    taskId: 'task-1',
+    executionId: 'exec-1',
+    filename: 'report.docx',
+    bytes: DOCX_BYTES,
+    uploadedBy: 'worker-agent',
+  };
+
+  it('загружает байты в Storage, путь строит сервер, пишет задачу/исполнение/автора', async () => {
+    const { client, log } = makeArtifactClient();
+    const res = await uploadGeneratedArtifact(client, base);
+
+    expect(res.ok).toBe(true);
+    expect(res.attachment).toMatchObject({
+      id: 'att-new',
+      filename: 'report.docx',
+      mime_type:
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      size_bytes: DOCX_BYTES.length,
+    });
+    expect(res.attachment?.storage_path).toMatch(/^ws-1\/task-1\/[0-9a-f]+\.docx$/);
+    expect(log.uploads).toHaveLength(1);
+    expect(log.uploads[0]).not.toContain('report.docx');
+    expect(log.inserts[0]).toMatchObject({
+      workspace_id: 'ws-1',
+      task_id: 'task-1',
+      execution_id: 'exec-1',
+      filename: 'report.docx',
+      uploaded_by: 'worker-agent',
+      author_type: 'agent',
+      source: 'hosted_runtime',
+    });
+  });
+
+  it('повторный вызов с тем же filename в том же исполнении идемпотентен', async () => {
+    const { client, log } = makeArtifactClient({
+      existingRow: {
+        id: 'att-existing',
+        filename: 'report.docx',
+        mime_type: 'application/docx',
+        size_bytes: 4,
+        storage_path: 'ws-1/task-1/existing.docx',
+      },
+    });
+    const res = await uploadGeneratedArtifact(client, base);
+
+    expect(res.ok).toBe(true);
+    expect(res.attachment?.id).toBe('att-existing');
+    expect(log.uploads).toHaveLength(0);
+    expect(log.inserts).toHaveLength(0);
+    expect(log.filters).toContainEqual(['execution_id', 'exec-1']);
+    expect(log.filters).toContainEqual(['filename', 'report.docx']);
+  });
+
+  it('отклоняет неподдерживаемое расширение, пустые байты и неверную магию', async () => {
+    const { client } = makeArtifactClient();
+    expect((await uploadGeneratedArtifact(client, { ...base, filename: 'a.exe' })).ok).toBe(false);
+    expect((await uploadGeneratedArtifact(client, { ...base, bytes: new Uint8Array() })).ok).toBe(false);
+    expect(
+      (await uploadGeneratedArtifact(client, { ...base, bytes: new Uint8Array([1, 2, 3]) })).ok,
+    ).toBe(false);
+  });
+
+  it('ошибка вставки откатывает объект из Storage', async () => {
+    const { client, log } = makeArtifactClient({ failInsert: true });
+    const res = await uploadGeneratedArtifact(client, base);
+    expect(res.ok).toBe(false);
+    expect(log.uploads).toHaveLength(1);
+    expect(log.removes).toEqual(log.uploads);
+  });
+});
+
+describe('ONIT-68: resolveGeneratedAttachments', () => {
+  it('возвращает манифест только своих вложений и missing для чужих/неизвестных id', async () => {
+    const { client, log } = makeArtifactClient({
+      rows: [
+        {
+          id: 'att-1',
+          filename: 'report.docx',
+          mime_type: 'application/docx',
+          size_bytes: 10,
+          storage_path: 'ws-1/task-1/r.docx',
+        },
+        {
+          id: 'att-2',
+          filename: 'report.docx',
+          mime_type: 'application/docx',
+          size_bytes: 10,
+          storage_path: 'ws-1/task-1/dup.docx',
+        },
+      ],
+    });
+    const res = await resolveGeneratedAttachments(client, {
+      workspaceId: 'ws-1',
+      taskId: 'task-1',
+      executionId: 'exec-1',
+      ids: ['att-1', 'att-2', 'att-missing', 'att-1'],
+    });
+
+    expect(res.missing).toEqual(['att-missing']);
+    expect(res.manifest).toEqual([
+      {
+        filename: 'report.docx',
+        mime_type: 'application/docx',
+        size_bytes: 10,
+        storage_path: 'ws-1/task-1/r.docx',
+      },
+    ]);
+    expect(log.filters).toContainEqual(['workspace_id', 'ws-1']);
+    expect(log.filters).toContainEqual(['task_id', 'task-1']);
+    expect(log.filters).toContainEqual(['execution_id', 'exec-1']);
+  });
+});
+
+describe('ONIT-68: persistRunAttachments + existingManifest', () => {
+  const makeSimpleClient = (existingFilenames: string[]) => {
+    const uploaded: string[] = [];
+    const inserted: Record<string, unknown>[] = [];
+    const client = {
+      storage: {
+        from: () => ({
+          upload: async (path: string) => {
+            uploaded.push(path);
+            return { error: null };
+          },
+          remove: async () => ({ error: null }),
+        }),
+      },
+      from: () => ({
+        select: () => ({ eq: async () => ({ data: existingFilenames.map((filename) => ({ filename })), error: null }) }),
+        insert: async (row: Record<string, unknown>) => {
+          inserted.push(row);
+          return { error: null };
+        },
+      }),
+    };
+    return { client: client as never, uploaded, inserted };
+  };
+
+  it('дедуплицирует имена из манифеста и соблюдает общий лимит 5 файлов', async () => {
+    const existingManifest = Array.from({ length: 4 }, (_, i) => ({
+      filename: `f${i}.txt`,
+      mime_type: 'text/plain',
+      size_bytes: 1,
+      storage_path: `ws-1/task-1/f${i}.txt`,
+    }));
+    const { client, uploaded, inserted } = makeSimpleClient([]);
+    const raw = [
+      { filename: 'f0.txt', content_base64: TEXT },
+      { filename: 'e.txt', content_base64: TEXT },
+      { filename: 'f.txt', content_base64: TEXT },
+    ];
+    const res = await persistRunAttachments(client, {
+      ...baseOpts,
+      raw,
+      existingManifest,
+    });
+
+    expect(res.manifest.map((m) => m.filename)).toEqual(['e.txt']);
+    expect(res.rejected).toEqual([
+      { filename: 'f.txt', reason: 'more than 5 files total' },
+    ]);
+    expect(uploaded).toHaveLength(1);
+    expect(inserted).toHaveLength(1);
+    expect(inserted[0].filename).toBe('e.txt');
   });
 });

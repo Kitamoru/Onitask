@@ -9,10 +9,13 @@
 // пришлось бы проверять регуляркой по тексту (AGENTS.md §5).
 import type { SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
+  ALLOWED_EXTENSIONS,
   base64ToBytes,
   EXTENSION_MIME,
   extensionOf,
+  MAX_ATTACHMENTS,
   reviewAttachments,
+  sanitizeFilename,
   sniffMatches,
   textToBytes,
   type RuntimeAttachmentMeta,
@@ -142,10 +145,17 @@ export async function persistRunAttachments(
      * вложение без автора: delete_task считает такое чужим (fail-closed).
      */
     uploadedBy?: string | null;
+    /**
+     * Уже существующий манифест этого исполнения (например, файлы, созданные
+     * инструментами и переданные через submit_result.attachment_ids).
+     * Нужен для дедупа по имени и общего лимита MAX_ATTACHMENTS.
+     */
+    existingManifest?: RuntimeAttachmentMeta[];
   },
 ): Promise<AttachmentIngest> {
   const review = reviewAttachments(opts.raw);
-  if (review.accepted.length === 0) {
+  const existingManifest = opts.existingManifest ?? [];
+  if (review.accepted.length === 0 && existingManifest.length === 0) {
     return { manifest: [], rejected: review.rejected, failed: [] };
   }
 
@@ -153,15 +163,25 @@ export async function persistRunAttachments(
     .from('task_attachments')
     .select('filename')
     .eq('execution_id', opts.executionId);
-  const already = new Set(
-    ((existing as { filename: string }[] | null) ?? []).map((row) => row.filename),
-  );
+  const already = new Set<string>([
+    ...((existing as { filename: string }[] | null) ?? []).map((row) => row.filename),
+    ...existingManifest.map((row) => row.filename),
+  ]);
 
   const manifest: RuntimeAttachmentMeta[] = [];
   const failed: { filename: string; reason: string }[] = [];
+  const maxNew = Math.max(0, MAX_ATTACHMENTS - existingManifest.length);
+  let newCount = 0;
 
   for (const attachment of review.accepted) {
     if (already.has(attachment.filename)) continue;
+    if (newCount >= maxNew) {
+      review.rejected.push({
+        filename: attachment.filename,
+        reason: `more than ${MAX_ATTACHMENTS} files total`,
+      });
+      continue;
+    }
 
     const ext = extensionOf(attachment.filename);
     const mime = EXTENSION_MIME[ext] ?? 'application/octet-stream';
@@ -237,6 +257,7 @@ export async function persistRunAttachments(
       size_bytes: bytes.length,
       storage_path: storagePath,
     });
+    newCount += 1;
     // Имя добавляем в `already` СРАЗУ. Иначе два элемента с одинаковым именем
     // в одной пачке (например, из `attachments` и из `report`) дают вторую
     // вставку, которая ловит UNIQUE(execution_id, filename) и попадает в
@@ -245,4 +266,166 @@ export async function persistRunAttachments(
   }
 
   return { manifest, rejected: review.rejected, failed };
+}
+
+/**
+ * ONIT-68: загрузка артефакта, сгенерированного runtime-инструментом
+ * (create_docx/xlsx/pdf/pptx), в Storage + манифест task_attachments.
+ *
+ * Путь в бакете строит сервер; модель называет только filename. Повторный
+ * вызов с тем же filename в том же execution_id идемпотентен: возвращается
+ * уже созданная строка (дедуп по execution_id+filename).
+ */
+export interface UploadGeneratedArtifactResult {
+  ok: boolean;
+  attachment?: RuntimeAttachmentMeta & { id: string };
+  error?: string;
+}
+
+export async function uploadGeneratedArtifact(
+  supabase: SupabaseClient,
+  opts: {
+    workspaceId: string;
+    taskId: string;
+    executionId: string;
+    filename: string;
+    bytes: Uint8Array;
+    uploadedBy?: string | null;
+  },
+): Promise<UploadGeneratedArtifactResult> {
+  const filename = sanitizeFilename(opts.filename ?? '');
+  if (!filename) return { ok: false, error: 'artifact filename is empty' };
+  const ext = extensionOf(filename);
+  if (!ALLOWED_EXTENSIONS.has(ext)) {
+    return { ok: false, error: `unsupported extension: ${ext || '—'}` };
+  }
+  if (!opts.bytes || opts.bytes.length === 0) {
+    return { ok: false, error: 'artifact is empty' };
+  }
+  if (opts.bytes.length > MAX_ARTIFACT_BYTES) {
+    return {
+      ok: false,
+      error: `artifact is larger than the 2MB bucket limit (${opts.bytes.length} bytes)`,
+    };
+  }
+  const mime = EXTENSION_MIME[ext] ?? 'application/octet-stream';
+  if (!sniffMatches(mime, opts.bytes)) {
+    return { ok: false, error: `content does not match declared type: ${ext}` };
+  }
+
+  const { data: existingRow } = await supabase
+    .from('task_attachments')
+    .select('id, filename, mime_type, size_bytes, storage_path')
+    .eq('execution_id', opts.executionId)
+    .eq('filename', filename)
+    .maybeSingle();
+  if (existingRow) {
+    const row = existingRow as Record<string, unknown>;
+    return {
+      ok: true,
+      attachment: {
+        id: String(row.id),
+        filename: String(row.filename),
+        mime_type: String(row.mime_type),
+        size_bytes: Number(row.size_bytes ?? 0),
+        storage_path: String(row.storage_path),
+      },
+    };
+  }
+
+  const storagePath = `${opts.workspaceId}/${opts.taskId}/${crypto.randomUUID().replace(/-/g, '')}.${ext}`;
+  const { error: uploadError } = await supabase.storage
+    .from('task-attachments')
+    .upload(storagePath, opts.bytes, { contentType: mime, upsert: false });
+  if (uploadError) return { ok: false, error: uploadError.message };
+
+  const { data: inserted, error: insertError } = await supabase
+    .from('task_attachments')
+    .insert({
+      workspace_id: opts.workspaceId,
+      task_id: opts.taskId,
+      execution_id: opts.executionId,
+      filename,
+      mime_type: mime,
+      size_bytes: opts.bytes.length,
+      storage_path: storagePath,
+      uploaded_by: opts.uploadedBy ?? null,
+      author_type: 'agent',
+      source: 'hosted_runtime',
+    })
+    .select('id')
+    .single();
+  if (insertError || !inserted) {
+    await supabase.storage.from('task-attachments').remove([storagePath]);
+    return { ok: false, error: insertError?.message ?? 'attachment insert failed' };
+  }
+
+  const id = String((inserted as Record<string, unknown>).id);
+  return {
+    ok: true,
+    attachment: {
+      id,
+      filename,
+      mime_type: mime,
+      size_bytes: opts.bytes.length,
+      storage_path: storagePath,
+    },
+  };
+}
+
+/**
+ * Разрешает attachment_ids из submit_result в манифест task_attachments.
+ * Fail-closed: id чужого исполнения/задачи/воркспейса или отсутствующий id
+ * попадает в missing; loop возвращает это модели как ошибку аргументов.
+ */
+export async function resolveGeneratedAttachments(
+  supabase: SupabaseClient,
+  opts: {
+    workspaceId: string;
+    taskId: string;
+    executionId: string;
+    ids: string[];
+  },
+): Promise<{ manifest: RuntimeAttachmentMeta[]; missing: string[] }> {
+  const ids = Array.from(new Set((opts.ids ?? []).filter(Boolean)));
+  if (ids.length === 0) return { manifest: [], missing: [] };
+
+  const { data, error } = await supabase
+    .from('task_attachments')
+    .select('id, filename, mime_type, size_bytes, storage_path')
+    .eq('workspace_id', opts.workspaceId)
+    .eq('task_id', opts.taskId)
+    .eq('execution_id', opts.executionId)
+    .in('id', ids);
+
+  if (error) {
+    console.error('[agent-runtime] resolveGeneratedAttachments failed:', error.message);
+    return { manifest: [], missing: ids };
+  }
+
+  const byId = new Map<string, RuntimeAttachmentMeta>();
+  for (const row of (data as Record<string, unknown>[] | null) ?? []) {
+    const id = String(row.id);
+    byId.set(id, {
+      filename: String(row.filename),
+      mime_type: String(row.mime_type),
+      size_bytes: Number(row.size_bytes ?? 0),
+      storage_path: String(row.storage_path),
+    });
+  }
+
+  const manifest: RuntimeAttachmentMeta[] = [];
+  const missing: string[] = [];
+  const seenNames = new Set<string>();
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (!row) {
+      missing.push(id);
+      continue;
+    }
+    if (seenNames.has(row.filename)) continue;
+    seenNames.add(row.filename);
+    manifest.push(row);
+  }
+  return { manifest, missing };
 }
