@@ -16,9 +16,11 @@
 // timing-safe) — ops_* RPC и доступ к Vault открыты исключительно этой роли.
 
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { type RunRequest } from './provider.ts';
+import { runAgent, type RunRequest } from './provider.ts';
 import { runAgentWithTools } from './loop.ts';
 import { persistRunAttachments, resolveGeneratedAttachments } from './persistAttachments.ts';
+import { nextSupportsTools } from './toolsProbe.ts';
+import { buildRuntimeTools } from './runtimeTools.ts';
 import { buildDeliveryNote, withDeliveryNote } from './deliveryNote.ts';
 
 const CORS_HEADERS = {
@@ -52,6 +54,7 @@ interface PendingJob {
   limits: Record<string, unknown> | null;
   mcp_allowlist: unknown;
   skills: unknown;
+  supports_tools: boolean | null;
 }
 
 interface DueRun {
@@ -412,21 +415,38 @@ async function handleJob(
   // 6. Прогон у агента: ONIT-62 — цикл инструментов (submit_result + tools),
   // с fallback на legacy JSON-путь внутри runAgentWithTools.
   const agentWorkerId = await resolveAgentWorkerId(supabase, job.workspace_id, job.agent_name);
-  const outcome = await runAgentWithTools(
-    request,
-    {
-      supabase,
-      workspaceId: job.workspace_id,
-      taskId: task.id,
-      executionId: leaseJob.execution_id,
-      runId,
-      agentName: job.agent_name,
-      baseUrl: job.base_url,
-      apiKey,
-      uploadedBy: agentWorkerId,
-    },
-    { timeoutMs },
-  );
+  const supportsTools = job.supports_tools ?? null;
+  const outcome =
+    supportsTools === false
+      ? await runAgent(request, { timeoutMs })
+      : await runAgentWithTools(
+          request,
+          {
+            supabase,
+            workspaceId: job.workspace_id,
+            taskId: task.id,
+            executionId: leaseJob.execution_id,
+            runId,
+            agentName: job.agent_name,
+            baseUrl: job.base_url,
+            apiKey,
+            uploadedBy: agentWorkerId,
+          },
+          { timeoutMs, tools: buildRuntimeTools() },
+        );
+
+  // ONIT-69: проба support_tools по первому наблюдению; unknown не меняет флаг.
+  const toolsProbe = outcome.diagnostics?.tools_probe ?? 'unknown';
+  const nextSupports = nextSupportsTools(supportsTools, toolsProbe);
+  if (nextSupports !== supportsTools) {
+    const { error: probeUpdateError } = await supabase
+      .from('agent_connectors')
+      .update({ supports_tools: nextSupports })
+      .eq('id', job.connector_id);
+    if (probeUpdateError) {
+      console.error('[agent-runtime] supports_tools update failed:', probeUpdateError.message);
+    }
+  }
 
   if (outcome.ok) {
     // 7a. Успех: единый терминал контура (INV-04) + receipt.
@@ -566,6 +586,7 @@ async function handleJob(
           recommendation: outcome.result.recommendation,
           claimed_files: claimed,
           ...(outcome.diagnostics ? { loop: outcome.diagnostics } : {}),
+          ...(outcome.diagnostics?.meter_last ? { meter_last: outcome.diagnostics.meter_last } : {}),
           // Сырой ответ на успехе: без него кейс «агент назвал файл, которого
           // нет» невозможно отличить от «файл был, но не распарсился».
           // Раньше raw_preview писался только на провале — это и был дефект.
@@ -617,6 +638,7 @@ async function handleJob(
         raw_preview: outcome.rawPreview ?? null,
         observed_keys: outcome.observedKeys ?? null,
         ...(outcome.diagnostics ? { loop: outcome.diagnostics } : {}),
+        ...(outcome.diagnostics?.meter_last ? { meter_last: outcome.diagnostics.meter_last } : {}),
       },
       finished_at: new Date().toISOString(),
       next_poll_at: null,

@@ -35,6 +35,7 @@ export type Database = {
           secret_hint: string | null
           secret_ref: string | null
           skills: NonNullable<Json>
+          supports_tools: boolean | null
           updated_at: string
           worker_id: string | null
           workspace_id: string
@@ -60,6 +61,7 @@ export type Database = {
           secret_hint?: string | null
           secret_ref?: string | null
           skills?: NonNullable<Json>
+          supports_tools?: boolean | null
           updated_at?: string
           worker_id?: string | null
           workspace_id: string
@@ -84,6 +86,7 @@ export type Database = {
           secret_hint?: string | null
           secret_ref?: string | null
           skills?: NonNullable<Json>
+          supports_tools?: boolean | null
           updated_at?: string
           worker_id?: string | null
           workspace_id?: string

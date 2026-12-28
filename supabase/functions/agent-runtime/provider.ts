@@ -116,6 +116,10 @@ export interface LoopDiagnostics {
   budget_reason?: string;
   elapsed_ms: number;
   attachment_ids?: string[];
+  /** ONIT-63: последняя строка [meter] (раунды/время/токены). */
+  meter_last?: string | null;
+  /** ONIT-69: результат первого наблюдения поддержки tools. */
+  tools_probe?: 'supported' | 'unsupported' | 'unknown';
 }
 
 export interface ProviderOutcome {

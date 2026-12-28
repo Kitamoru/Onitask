@@ -22,7 +22,7 @@ import {
 } from './attachments.ts';
 
 /** Потолок забора: ровно лимит бакета task-attachments (file_size_limit). */
-const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024;
+export const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024;
 /** Таймаут одного GET. Согласовано с потолком прогона, но не занимает его. */
 const ARTIFACT_FETCH_TIMEOUT_MS = 15_000;
 

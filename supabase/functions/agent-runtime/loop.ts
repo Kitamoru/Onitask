@@ -42,7 +42,37 @@ import { resolveGeneratedAttachments } from './persistAttachments.ts';
 export const MAX_ROUNDS = 6;
 export const ROUND_TIMEOUT_MS = 45_000;
 export const MAX_TOTAL_TIMEOUT_MS = 120_000;
+/** ONIT-63: жёсткий бюджет токенов прогона (ориентир техплана 1.5.2). */
+export const MAX_TOTAL_TOKENS = 60_000;
 const MAX_TOOL_RESULT_CHARS = 20_000;
+
+type ToolsProbe = 'supported' | 'unsupported' | 'unknown';
+
+export function formatGroupedNumber(value: number): string {
+  return String(Math.max(0, Math.round(value))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
+
+export function buildMeterLine(params: {
+  roundsLeft: number;
+  maxRounds: number;
+  timeLeftSec: number;
+  tokensUsed: number;
+  maxTokens?: number;
+}): string {
+  const maxTokens = params.maxTokens ?? MAX_TOTAL_TOKENS;
+  return (
+    `[meter] раундов осталось: ${params.roundsLeft} из ${params.maxRounds} · ` +
+    `времени: ${Math.max(0, params.timeLeftSec)} с · ` +
+    `токенов: ${formatGroupedNumber(params.tokensUsed)} из ${formatGroupedNumber(maxTokens)}`
+  );
+}
+
+function usageTokens(usage: ProviderUsage): number {
+  if (typeof usage.total_tokens === 'number') return usage.total_tokens;
+  const prompt = typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : 0;
+  const completion = typeof usage.completion_tokens === 'number' ? usage.completion_tokens : 0;
+  return prompt + completion;
+}
 
 export interface LoopDeps {
   chatRound?: typeof chatCompletionRound;
@@ -152,7 +182,7 @@ function parseLegacyResultContent(content: string): AgentRunResult | null {
 }
 
 function makeBudgetEscalation(params: {
-  reason: 'max_rounds' | 'time_exhausted';
+  reason: 'max_rounds' | 'time_exhausted' | 'token_budget_exhausted';
   rounds: number;
   elapsedMs: number;
   usageByRound: ProviderUsage[];
@@ -163,6 +193,8 @@ function makeBudgetEscalation(params: {
   providerRunId: string | null;
   lastRawPreview: string;
   lastObservedKeys: string[];
+  meterLast?: string | null;
+  toolsProbe?: ToolsProbe;
 }): ProviderOutcome {
   const {
     reason,
@@ -176,12 +208,16 @@ function makeBudgetEscalation(params: {
     providerRunId,
     lastRawPreview,
     lastObservedKeys,
+    meterLast = null,
+    toolsProbe = 'unknown',
   } = params;
 
   const detailLines = [
     reason === 'max_rounds'
       ? `Причина: исчерпан лимит раундов (${rounds}).`
-      : 'Причина: исчерпан бюджет времени.',
+      : reason === 'token_budget_exhausted'
+        ? `Причина: исчерпан бюджет токенов (${formatGroupedNumber(MAX_TOTAL_TOKENS)}).`
+        : 'Причина: исчерпан бюджет времени.',
   ];
   if (lastToolError) detailLines.push(`Последняя ошибка инструмента: ${lastToolError}`);
   if (lastAssistantText) {
@@ -207,7 +243,9 @@ function makeBudgetEscalation(params: {
     summary:
       reason === 'max_rounds'
         ? 'Агент не завершил задачу за отведённое число раундов.'
-        : 'Агент не завершил задачу в отведённое время.',
+        : reason === 'token_budget_exhausted'
+          ? 'Агент не завершил задачу в пределах бюджета токенов.'
+          : 'Агент не завершил задачу в отведённое время.',
     details,
     metadata,
     nextOwner: null,
@@ -225,6 +263,8 @@ function makeBudgetEscalation(params: {
     tools_called: toolsCalled,
     budget_reason: reason,
     elapsed_ms: elapsedMs,
+    meter_last: meterLast,
+    tools_probe: toolsProbe,
   };
 
   return {
@@ -296,6 +336,8 @@ export async function runAgentWithTools(
   let lastObservedKeys: string[] = [];
   let lastToolError: string | null = null;
   let lastAssistantText = '';
+  let meterLast: string | null = null;
+  let toolsProbe: ToolsProbe = 'unknown';
 
   const failureWithDiagnostics = (
     failure: ProviderFailure,
@@ -310,9 +352,33 @@ export async function runAgentWithTools(
       usage_by_round: usageByRound,
       tools_called: toolsCalled,
       elapsed_ms: elapsedMs(),
+      meter_last: meterLast,
+      tools_probe: toolsProbe,
       ...extra,
     },
   });
+
+  const appendMeterForRound = (roundNumber: number): string => {
+    const line = buildMeterLine({
+      roundsLeft: Math.max(0, maxRounds - roundNumber),
+      maxRounds,
+      timeLeftSec: Math.max(0, Math.ceil((deadline - deps.now()) / 1000)),
+      tokensUsed: usageTokens(usageTotal),
+    });
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i].role === 'tool') {
+        messages[i] = {
+          ...messages[i],
+          content: `${String(messages[i].content ?? '')}\n${line}`,
+        };
+        meterLast = line;
+        return line;
+      }
+    }
+    return line;
+  };
+
+  const tokenBudgetExceeded = () => usageTokens(usageTotal) >= MAX_TOTAL_TOKENS;
 
   for (let round = 1; round <= maxRounds; round += 1) {
     rounds = round;
@@ -330,6 +396,8 @@ export async function runAgentWithTools(
         providerRunId,
         lastRawPreview,
         lastObservedKeys,
+        meterLast,
+        toolsProbe,
       });
     }
 
@@ -369,6 +437,8 @@ export async function runAgentWithTools(
               tools_called: [],
               fallback_reason: 'tools_unsupported',
               elapsed_ms: elapsedMs(),
+              meter_last: meterLast,
+              tools_probe: 'unsupported',
             },
           };
         }
@@ -381,6 +451,8 @@ export async function runAgentWithTools(
             tools_called: [],
             fallback_reason: 'tools_unsupported',
             elapsed_ms: elapsedMs(),
+            meter_last: meterLast,
+            tools_probe: 'unsupported',
           },
         };
       }
@@ -398,6 +470,8 @@ export async function runAgentWithTools(
           providerRunId,
           lastRawPreview,
           lastObservedKeys,
+          meterLast,
+          toolsProbe,
         });
       }
 
@@ -412,6 +486,9 @@ export async function runAgentWithTools(
     lastRawPreview = roundResult.rawPreview || lastRawPreview;
     if (roundResult.observedKeys.length) lastObservedKeys = roundResult.observedKeys;
     if (roundResult.content) lastAssistantText = roundResult.content;
+    // ONIT-69: любой tool_call (включая submit_result) — доказательство
+    // поддержки function calling этим провайдером.
+    if (roundResult.toolCalls.length > 0) toolsProbe = 'supported';
 
     // Модель не вызвала инструменты: либо legacy JSON (fallback), либо
     // игнорирование tools → bad_response.
@@ -433,6 +510,8 @@ export async function runAgentWithTools(
             tools_called: toolsCalled,
             fallback_reason: 'no_tool_calls',
             elapsed_ms: elapsedMs(),
+            meter_last: meterLast,
+            tools_probe: toolsProbe,
           },
         };
       }
@@ -479,6 +558,25 @@ export async function runAgentWithTools(
           );
         }
         lastToolError = 'submit_result must be the only tool call';
+        // ONIT-63: метр добавляем после каждого раунда с tool-сообщениями.
+        appendMeterForRound(round);
+        if (tokenBudgetExceeded()) {
+          return makeBudgetEscalation({
+            reason: 'token_budget_exhausted',
+            rounds: round,
+            elapsedMs: elapsedMs(),
+            usageByRound,
+            usageTotal,
+            toolsCalled,
+            lastToolError,
+            lastAssistantText,
+            providerRunId,
+            lastRawPreview,
+            lastObservedKeys,
+            meterLast,
+            toolsProbe,
+          });
+        }
         continue;
       }
 
@@ -524,6 +622,24 @@ export async function runAgentWithTools(
           }),
         );
         lastToolError = `submit_result: ${issues.map((i) => `${i.path}: ${i.message}`).join('; ').slice(0, 300)}`;
+        appendMeterForRound(round);
+        if (tokenBudgetExceeded()) {
+          return makeBudgetEscalation({
+            reason: 'token_budget_exhausted',
+            rounds: round,
+            elapsedMs: elapsedMs(),
+            usageByRound,
+            usageTotal,
+            toolsCalled,
+            lastToolError,
+            lastAssistantText,
+            providerRunId,
+            lastRawPreview,
+            lastObservedKeys,
+            meterLast,
+            toolsProbe,
+          });
+        }
         continue;
       }
 
@@ -543,6 +659,8 @@ export async function runAgentWithTools(
           tools_called: toolsCalled,
           elapsed_ms: elapsedMs(),
           attachment_ids: validation.value.attachmentIds,
+          meter_last: meterLast,
+          tools_probe: toolsProbe,
         },
       };
     }
@@ -585,6 +703,27 @@ export async function runAgentWithTools(
       }
       messages.push(toolMessage(call.id, payload));
     }
+
+    // ONIT-63: после раунда инструментов добавляем метр в последнее
+    // tool-сообщение; затем проверяем жёсткий бюджет токенов.
+    appendMeterForRound(round);
+    if (tokenBudgetExceeded()) {
+      return makeBudgetEscalation({
+        reason: 'token_budget_exhausted',
+        rounds: round,
+        elapsedMs: elapsedMs(),
+        usageByRound,
+        usageTotal,
+        toolsCalled,
+        lastToolError,
+        lastAssistantText,
+        providerRunId,
+        lastRawPreview,
+        lastObservedKeys,
+        meterLast,
+        toolsProbe,
+      });
+    }
   }
 
   return makeBudgetEscalation({
@@ -599,5 +738,7 @@ export async function runAgentWithTools(
     providerRunId,
     lastRawPreview,
     lastObservedKeys,
+    meterLast,
+    toolsProbe,
   });
 }
