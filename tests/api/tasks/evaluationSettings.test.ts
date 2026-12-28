@@ -53,11 +53,15 @@ function query(result: { data: unknown; error: unknown }) {
 function makeDb(settings: Settings, task: TaskRow) {
   const enrichmentUpsert = vi.fn(async () => ({ error: null }));
   const taskInsert = vi.fn(() => query({ data: task, error: null }));
-  const taskUpdate = vi.fn(() => ({
-    eq: vi.fn(() => ({
-      eq: vi.fn(() => ({ select: vi.fn(() => ({ single: vi.fn(async () => ({ data: task, error: null })) })) })),
-    })),
-  }));
+  const taskUpdate = vi.fn(() => {
+    // ONIT-91: UPDATE теперь ограничен ещё и версией (CAS-фильтр .eq('version', …)).
+    const chain: Record<string, unknown> = {};
+    chain.eq = vi.fn(() => chain);
+    chain.select = vi.fn(() => ({
+      single: vi.fn(async () => ({ data: task, error: null })),
+    }));
+    return chain;
+  });
   const db = {
     from: vi.fn((table: string) => {
       if (table === 'workspace_settings') {

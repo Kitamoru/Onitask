@@ -443,7 +443,7 @@ export interface PatchTaskRequest {
   description?: string | null;
   /** New tags */
   tags?: string[];
-  /** Expected version for optimistic lock */
+  /** Expected version for atomic CAS (409 version_conflict on mismatch) */
   expected_version?: number;
   /** Whether to clear is_blocked flag */
   clear_blocked?: boolean;
@@ -455,11 +455,16 @@ export interface PatchTaskRequest {
 
 /** Response from PATCH /api/tasks/:id */
 export interface PatchTaskResponse {
-  task: TaskEntity;
+  /** Updated task, or null when the request failed (e.g. 409 conflict) */
+  task: TaskEntity | null;
   /** IDs of unblocked tasks (from cascade_unblock) */
   unblocked_ids?: string[];
-  /** Warning message if version mismatch */
-  warning?: string;
+  /** Human-readable request error (including 409 version conflict) */
+  error?: string;
+  /** Machine-readable error code: 'version_conflict' on 409 */
+  code?: string;
+  /** Actual task version returned with 409 — allows retry after refetch */
+  current_version?: number;
 }
 
 // ─── Task Attachments ────────────────────────────────────────────────────────

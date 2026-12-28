@@ -1,11 +1,14 @@
 'use server';
 
 /**
- * PATCH /api/tasks/[id] — Update a single task (last-write-wins).
+ * PATCH /api/tasks/[id] — Update a single task with strict version CAS (INV-09).
  *
- * Implements last-write-wins semantics (per INV-09). When the client sends an
- * `expected_version`, the server compares it against the current DB version and
- * returns a `warning` on mismatch so the client can reconcile via force refresh.
+ * ONIT-91: the UPDATE is guarded by `version = expected` (atomic CAS).
+ * When the client sends `expected_version` and it does not match the current
+ * version — or when a concurrent write wins between the read and the UPDATE
+ * (0 rows changed) — the route returns 409 `version_conflict` WITHOUT writing.
+ * Legacy clients that omit `expected_version` are still CAS-guarded against the
+ * version read in this request. There is no last-write-wins warning path.
  * Supports partial updates: column, assigned_to, reviewer_id, priority,
  * cognitive_weight, deadline, title, description, is_blocked, needs_human, tags.
  *
@@ -47,6 +50,9 @@ import {
 } from '@/lib/storyPoints';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
+
+const VERSION_CONFLICT_MESSAGE =
+  'Версия задачи изменилась (кто-то обновил её параллельно). Обновите данные и повторите.';
 
 // ─── PATCH /api/tasks/[id] — Update task ─────────────────────────────────────
 
@@ -237,20 +243,44 @@ export async function PATCH(
     if (!evaluation.cognitiveWeightEnabled) delete update.cognitive_weight;
     const currentTask = taskRow;
 
-    // Optimistic concurrency: if the client sent expected_version and it doesn't
-    // match the current DB version, another client changed the task concurrently.
-    // Apply last-write-wins (backward compatible) but surface a warning so the
-    // client can reconcile its local state with a force refresh.
-    const expectedVersion = (body as { expected_version?: number }).expected_version;
+    // ONIT-91 (INV-09): strict optimistic concurrency. `expected_version` is
+    // optional for backward compatibility (old TWA bundles), but the write is
+    // always guarded by the version: if omitted, compare against the version
+    // read above so a concurrent change between SELECT and UPDATE still returns
+    // 409 instead of overwriting another edit.
+    const rawExpectedVersion = (body as { expected_version?: unknown }).expected_version;
+    if (
+      rawExpectedVersion !== undefined &&
+      rawExpectedVersion !== null &&
+      (typeof rawExpectedVersion !== 'number' ||
+        !Number.isInteger(rawExpectedVersion) ||
+        rawExpectedVersion < 0)
+    ) {
+      return NextResponse.json(
+        { error: 'expected_version должен быть целым неотрицательным числом' },
+        { status: 400 },
+      );
+    }
     const currentVersion = (currentTask as any)?.version ?? 0;
-    let versionWarning: string | undefined;
-    if (expectedVersion !== undefined && expectedVersion !== currentVersion) {
-      versionWarning = `Version mismatch: client expected ${expectedVersion}, server has ${currentVersion}. Applied last-write-wins; refresh to reconcile.`;
+    const expectedVersion =
+      typeof rawExpectedVersion === 'number' ? rawExpectedVersion : currentVersion;
+
+    if (expectedVersion !== currentVersion) {
+      return NextResponse.json(
+        {
+          error: VERSION_CONFLICT_MESSAGE,
+          code: 'version_conflict',
+          current_version: currentVersion,
+        },
+        { status: 409 },
+      );
     }
 
     if (currentTask) {
+      // bump_task_version (BEFORE UPDATE) выставит NEW.version = OLD.version + 1;
+      // совпадающее значение здесь — для полноты payload (без двойного инкремента).
       update.version = currentVersion + 1;
-    } // Apply last-write-wins (backward compatible) — no early rejection.
+    }
 
     // Remove undefined values
     const cleanUpdate = Object.fromEntries(
@@ -306,16 +336,27 @@ export async function PATCH(
       return NextResponse.json({ error: REVIEW_BYPASS_BLOCKED }, { status: 403 });
     }
 
+    // Атомарный CAS: строка обновится только если её версия всё ещё равна
+    // expectedVersion. При гонке между SELECT и UPDATE фильтр не найдёт строку.
     const { data, error } = await supabase
       .from('tasks')
       .update(cleanUpdate)
       .eq('id', taskId)
       .eq('workspace_id', taskRow.workspace_id)
+      .eq('version', expectedVersion)
       .select()
       .single();
 
     if (error) {
+      // Для .single() PostgREST отвечает PGRST116, когда CAS-фильтр не нашёл
+      // строку (0 rows updated): это конфликт версий, а не 500.
+      if (isNoRowsUpdatedError(error)) {
+        return await versionConflictResponse(supabase, taskId);
+      }
       return NextResponse.json({ error: error.message }, { status: 500 });
+    }
+    if (!data) {
+      return await versionConflictResponse(supabase, taskId);
     }
 
     // Актор перемещения (HIST-ACTOR): колонка изменилась — проставляем
@@ -375,7 +416,6 @@ export async function PATCH(
 
     return NextResponse.json({
       task: responseTask,
-      ...(versionWarning ? { warning: versionWarning } : {}),
     });
   } catch (err) {
     return NextResponse.json(
@@ -383,6 +423,50 @@ export async function PATCH(
       { status: 500 },
     );
   }
+}
+
+/**
+ * Проверка «0 строк изменено» от PostgREST при `.single()`: для одиночного
+ * ответа отсутствие строк возвращается ошибкой PGRST116 (JSON object requested,
+ * multiple (or no) rows returned), а не пустым data.
+ */
+function isNoRowsUpdatedError(error: {
+  code?: string | null;
+  details?: string | null;
+  message?: string | null;
+}): boolean {
+  return (
+    error.code === 'PGRST116' ||
+    /0 rows/i.test(error.details ?? '') ||
+    /0 rows/i.test(error.message ?? '')
+  );
+}
+
+/**
+ * ONIT-91: 409 version_conflict с актуальной версией задачи (для повторной
+ * попытки после refetch). Если задачу успели удалить — 404.
+ */
+async function versionConflictResponse(
+  supabase: ReturnType<typeof createServerClient>,
+  taskId: string,
+): Promise<NextResponse> {
+  const { data: fresh } = await supabase
+    .from('tasks')
+    .select('version')
+    .eq('id', taskId)
+    .maybeSingle();
+  if (!fresh) {
+    return NextResponse.json({ error: 'Задача не найдена' }, { status: 404 });
+  }
+  const currentVersion = (fresh as { version?: number }).version;
+  return NextResponse.json(
+    {
+      error: VERSION_CONFLICT_MESSAGE,
+      code: 'version_conflict',
+      ...(typeof currentVersion === 'number' ? { current_version: currentVersion } : {}),
+    },
+    { status: 409 },
+  );
 }
 
 /**

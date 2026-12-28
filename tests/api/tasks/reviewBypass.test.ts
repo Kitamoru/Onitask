@@ -88,15 +88,13 @@ function buildSupabase(taskRow: TaskPick) {
         }),
         update: (payload: Record<string, unknown>) => {
           updateSpy(payload);
-          return {
-            eq: () => ({
-              eq: () => ({
-                select: () => ({
-                  single: async () => ({ data: { ...payload }, error: null }),
-                }),
-              }),
-            }),
-          };
+          // ONIT-91: UPDATE теперь ограничен ещё и версией (CAS-фильтр .eq('version', …)).
+          const chain: Record<string, unknown> = {};
+          chain.eq = () => chain;
+          chain.select = () => ({
+            single: async () => ({ data: { ...payload }, error: null }),
+          });
+          return chain;
         },
       };
     },

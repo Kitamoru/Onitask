@@ -290,7 +290,11 @@ export function SubtaskViewSheet({
     if (!subtask) return;
     setBusy(true);
     setError(null);
-    const failure = await onPatch(subtask.id, payload);
+    // ONIT-91: CAS по версии подзадачи — как у задачи и move_task.
+    const failure = await onPatch(subtask.id, {
+      ...payload,
+      expected_version: subtask.version ?? undefined,
+    });
     setBusy(false);
     if (failure) setError(failure);
   };
@@ -311,6 +315,7 @@ export function SubtaskViewSheet({
       title: text.slice(0, 500),
       assigned_to: draft.assignedTo,
       deadline: draft.deadline,
+      expected_version: subtask.version ?? undefined,
     });
     setBusy(false);
     if (failure) {

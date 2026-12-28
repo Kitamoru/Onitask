@@ -113,6 +113,8 @@ export interface TaskViewEditProps {
   canGoBack?: boolean;
   /** Sync is_blocked/version after a relation mutation. */
   onTaskStateChange?: (state: AffectedTaskState) => void;
+  /** ONIT-91 / UC-03: 409 version_conflict — перечитать актуальное состояние. */
+  onVersionConflict?: () => void;
   /** FILE-03: initial tab for deep-link «Обсудить задачу» → comments */
   initialTab?: 'general' | 'comments';
   /** SUB-01: подзадача, которую надо раскрыть и подсветить (deep link из TG). */
@@ -712,6 +714,7 @@ export function TaskViewEdit({
   onBack,
   canGoBack = false,
   onTaskStateChange,
+  onVersionConflict,
   initialTab = 'general',
   highlightSubtaskId = null,
   openSubtaskId = null,
@@ -784,6 +787,13 @@ export function TaskViewEdit({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // ONIT-91: ожидаемая версия для CAS. Обычно task.version, но после 409
+  // сервер возвращает актуальную current_version — сохраняем её, чтобы
+  // повторное сохранение (черновик не теряем) прошло по свежей версии.
+  const expectedVersionRef = useRef<number | undefined>(task?.version);
+  useEffect(() => {
+    expectedVersionRef.current = task?.version;
+  }, [task?.id, task?.version]);
   const [isDateSheetOpen, setIsDateSheetOpen] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -860,12 +870,21 @@ export function TaskViewEdit({
     setError(null);
     const res = await patchTask(task.id, {
       assigned_to: currentUserId,
-      expected_version: task.version ?? undefined,
+      expected_version: expectedVersionRef.current,
     });
-    if (res.warning) setError(res.warning);
-    else onReviewResolved?.(res.task);
+    if (!res.task) {
+      if (res.code === 'version_conflict') {
+        if (typeof res.current_version === 'number') {
+          expectedVersionRef.current = res.current_version;
+        }
+        onVersionConflict?.();
+      }
+      setError(res.error ?? 'Не удалось взять задачу');
+    } else {
+      onReviewResolved?.(res.task);
+    }
     setClaimBusy(false);
-  }, [task, currentUserId, onReviewResolved]);
+  }, [task, currentUserId, onReviewResolved, onVersionConflict]);
 
   const handleAttachClick = useCallback(() => {
     fileInputRef.current?.click();
@@ -1063,6 +1082,7 @@ export function TaskViewEdit({
           deadline: deadlinePatch,
           tags,
           metadata,
+          expected_version: expectedVersionRef.current,
         };
         if (assignedTo !== task.assigned_to) {
           patch.assigned_to = assignedTo;
@@ -1074,8 +1094,14 @@ export function TaskViewEdit({
         if (result.task) {
           onSave?.(result.task);
           onClose();
-        } else if (result.warning) {
-          setError(result.warning);
+        } else {
+          if (result.code === 'version_conflict') {
+            if (typeof result.current_version === 'number') {
+              expectedVersionRef.current = result.current_version;
+            }
+            onVersionConflict?.();
+          }
+          setError(result.error ?? 'Не удалось сохранить задачу');
         }
       }
     } catch (err) {
@@ -1100,6 +1126,7 @@ export function TaskViewEdit({
     reviewerId,
     onSave,
     onClose,
+    onVersionConflict,
   ]);
 
   const handleDeleteTask = useCallback(async () => {

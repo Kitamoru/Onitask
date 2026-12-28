@@ -24,7 +24,7 @@ Master 0.13.4 · ai 0.10.1 · flow 3.6.0 · mcp_contract 0.7.1 · security 0.1.1
 | INV-06 | Секреты сравниваются `timingSafeEqual` (A-2) | `lib/telegramAuth.ts`, `lib/mcpAuth.ts` | `#auth` `#mcp` |
 | INV-07 | AI-квота — atomic RPC (`INSERT...ON CONFLICT DO UPDATE`), не SELECT+UPDATE (A-3) | `check_and_decrement_quota` | `#mcp` |
 | INV-08 | `workspace_settings` — единственный источник настроек F-01/F-03/F-04/Flow Board | §6.4, §8 | все |
-| INV-09 | `version` на `tasks` — атомарный UPDATE...WHERE version=$expected | §7.1. **Важно:** в TWA (`PATCH /api/tasks/[id]`) version-check **не выполняется** — last-write-wins (dev_setup §7.3). Обязателен только в MCP `move_task`. | `#mcp` |
+| INV-09 | `version` на `tasks` — атомарный UPDATE...WHERE version=$expected | §7.1. В TWA `PATCH /api/tasks/[id]` — строгий CAS (ONIT-91): несовпадение `expected_version` или 0 строк → 409 `version_conflict` без записи, warning-пути нет. В MCP `move_task`/`update_task` — тот же CAS. | `#mcp` |
 | INV-10 | `workspace_telegram_chats.linked_by → profiles(id)` — единственное исключение из workers-модели | §6.9 | `#db` |
 | INV-11 | `workspaces.task_prefix` иммутабелен — `trg_prevent_task_prefix_update` | §6.12 | `#db` |
 | INV-12 | `assignment_history.snapshot_attention_risk` — только через `trg_record_assignment_snapshot` | §6.14 | `#db` |

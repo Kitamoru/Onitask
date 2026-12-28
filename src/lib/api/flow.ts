@@ -139,16 +139,36 @@ export async function patchTask(
       body: JSON.stringify({ ...payload, init_data: initData }),
     });
 
-    const json = await res.json();
+    const json = (await res.json().catch(() => ({}))) as {
+      task?: unknown;
+      error?: unknown;
+      code?: unknown;
+      current_version?: unknown;
+    };
     if (!res.ok) {
-      return { task: {} as TaskEntity, warning: json.error || 'Update failed' };
+      // ONIT-91: не маскируем 409 под warning — отдаём код и актуальную
+      // версию, чтобы UI перечитал задачу и показал актуальное состояние.
+      const code =
+        typeof json.code === 'string'
+          ? json.code
+          : res.status === 409
+            ? 'version_conflict'
+            : undefined;
+      return {
+        task: null,
+        error: typeof json.error === 'string' ? json.error : 'Update failed',
+        ...(code ? { code } : {}),
+        ...(typeof json.current_version === 'number'
+          ? { current_version: json.current_version }
+          : {}),
+      };
     }
 
     return { task: mapTaskRow(json.task), unblocked_ids: [] };
   } catch (err) {
     return {
-      task: {} as TaskEntity,
-      warning: err instanceof Error ? err.message : 'Unknown error',
+      task: null,
+      error: err instanceof Error ? err.message : 'Unknown error',
     };
   }
 }

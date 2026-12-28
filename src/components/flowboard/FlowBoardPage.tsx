@@ -671,7 +671,17 @@ function FlowBoardPageContent() {
         : null,
     [standaloneSubtask, standaloneParent, currentUserId, activeWs?.role],
   );
-  const standaloneMutations = useSubtaskMutations(standaloneParent?.id);
+  // ONIT-91 / UC-03: 409 version_conflict — перечитываем доску, чтобы
+  // показать актуальное состояние (колонка/версия задачи с сервера).
+  const handleVersionConflict = useCallback(() => {
+    if (!state.activeWorkspaceId) return;
+    void loadBoardsData(state.activeWorkspaceId, { partial: true, force: true });
+  }, [loadBoardsData, state.activeWorkspaceId]);
+  const standaloneMutations = useSubtaskMutations(
+    standaloneParent?.id,
+    undefined,
+    handleVersionConflict,
+  );
 
   const handleTaskStateChange = useCallback((state: import('@/types/taskRelations').AffectedTaskState) => {
     const affected = tasks.find((task) => task.id === state.id);
@@ -796,17 +806,19 @@ function FlowBoardPageContent() {
           }),
         });
         const result = await res.json();
-        if (!res.ok) throw new Error(result.error || 'Failed to move task');
+        if (!res.ok) {
+          const failure = new Error(result.error || 'Failed to move task') as Error & {
+            code?: string;
+            status?: number;
+          };
+          failure.code = typeof result.code === 'string' ? result.code : undefined;
+          failure.status = res.status;
+          throw failure;
+        }
         // Sync server-confirmed state (fresh version, moved_to_column_at, etc.)
         if (result.task) {
           dispatch({ type: 'PATCH_TASK', payload: result.task });
           invalidateBoardCounts();
-        }
-        // Version mismatch (INV-09): server applied last-write-wins, but another
-        // client changed the task concurrently — refresh to reconcile local state.
-        if (result.warning) {
-          console.warn('[Optimistic Swipe]', result.warning);
-          void refreshMetrics({ force: true });
         }
       } catch (err) {
         console.error('[Optimistic Swipe] Move task failed:', err);
@@ -814,9 +826,17 @@ function FlowBoardPageContent() {
         if (task && originalColumn) {
           dispatch({ type: 'PATCH_TASK', payload: { ...task, column: originalColumn, full_id: task.full_id, workspace_prefix: task.workspace_prefix } });
         }
+        const conflict =
+          (err as { code?: string; status?: number })?.code === 'version_conflict' ||
+          (err as { status?: number })?.status === 409;
+        if (conflict) {
+          // ONIT-91 / UC-03: 409 — перечитываем задачу и показываем актуальное состояние.
+          handleVersionConflict();
+          alert('Задача уже изменена другим участником — показано актуальное состояние.');
+        }
       }
     },
-    [state.activeWorkspaceId, state.tasks.items, tgInitData, dispatch, refreshMetrics, invalidateBoardCounts],
+    [state.activeWorkspaceId, state.tasks.items, tgInitData, dispatch, handleVersionConflict, invalidateBoardCounts],
   );
 
   // SUBMIT-01: финальный шаг сдачи — файлы по одному (прогресс uploadCount/uploadTotal),
@@ -1322,6 +1342,7 @@ function FlowBoardPageContent() {
           onBack={handleTaskSheetBack}
           canGoBack={taskSheetHistory.length > 0}
           onTaskStateChange={handleTaskStateChange}
+          onVersionConflict={handleVersionConflict}
           stacked={!!selectedWorker}
           onSave={(updatedTask) => {
             dispatch({ type: 'PATCH_TASK', payload: updatedTask });
