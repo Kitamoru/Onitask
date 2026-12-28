@@ -12,6 +12,13 @@ import { cn } from "@/lib/cn";
 
 const MAX_DOCUMENTS = 10;
 
+const DOCUMENT_DOWNLOAD_ERRORS: Record<string, string> = {
+  document_not_available: 'Документ недоступен для скачивания',
+  document_not_found: 'Документ не найден',
+  file_not_found: 'Файл документа не найден',
+  forbidden: 'Нет доступа к документу',
+};
+
 // Status type for server-stored documents
 // Статусы берутся из CHECK-констрейнта workspace_documents.status:
 // 'processing' | 'ready' | 'failed'. Раньше здесь стояло 'completed', которого в
@@ -104,6 +111,8 @@ export function DocumentsCard({
   const archiveInputRef = useRef<HTMLInputElement>(null);
   const [archiveBusy, setArchiveBusy] = useState<null | 'export' | 'import'>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [downloadingDocId, setDownloadingDocId] = useState<string | null>(null);
+  const [documentDownloadError, setDocumentDownloadError] = useState<string | null>(null);
   const atLimit = files.length >= MAX_DOCUMENTS;
 
   const handlePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -157,6 +166,42 @@ export function DocumentsCard({
       setArchiveError(err instanceof Error ? err.message : 'Ошибка экспорта');
     } finally {
       setArchiveBusy(null);
+    }
+  };
+
+  const handleDownloadDocument = async (doc: ServerDocument) => {
+    if (!workspaceId || doc.status === 'failed' || downloadingDocId !== null) return;
+    setDownloadingDocId(doc.id);
+    setDocumentDownloadError(null);
+    try {
+      const res = await fetch(`/api/workspaces/${workspaceId}/documents/${doc.id}`, {
+        method: 'GET',
+        headers: { 'x-telegram-init-data': getCurrentInitData() },
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        const code = typeof data.error === 'string' ? data.error : '';
+        throw new Error(
+          typeof data.message === 'string'
+            ? data.message
+            : DOCUMENT_DOWNLOAD_ERRORS[code] || 'Не удалось скачать документ'
+        );
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = doc.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setDocumentDownloadError(
+        err instanceof Error ? err.message : 'Не удалось скачать документ'
+      );
+    } finally {
+      setDownloadingDocId(null);
     }
   };
 
@@ -280,10 +325,22 @@ export function DocumentsCard({
                   fill="var(--color-surface)"
                   contentClassName="flex items-center justify-between px-4 py-3"
                 >
-                  {/* Left side: status icon + filename + size */}
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
+                  {/* Left side: кнопка скачивания (имя + размер) */}
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadDocument(doc)}
+                    disabled={!workspaceId || doc.status === "failed" || downloadingDocId !== null}
+                    aria-label={"Скачать " + doc.filename}
+                    title={doc.status === "failed" ? "Документ недоступен для скачивания" : "Скачать файл"}
+                    className={cn(
+                      "group flex min-w-0 flex-1 items-center gap-2 text-left transition-colors",
+                      workspaceId && doc.status !== "failed" && downloadingDocId === null
+                        ? "cursor-pointer"
+                        : "cursor-default"
+                    )}
+                  >
                     {!readOnly && renderStatusIcon(doc.status)}
-                    <span className="truncate text-[14px] text-text">
+                    <span className="truncate text-[14px] text-text underline-offset-2 group-hover:underline">
                       {doc.filename}
                     </span>
                     {!readOnly && (
@@ -291,7 +348,19 @@ export function DocumentsCard({
                         ({Math.round(doc.size_bytes / 1024)} KB)
                       </span>
                     )}
-                  </div>
+                    {downloadingDocId === doc.id ? (
+                      <Loader2 className="ml-auto h-4 w-4 shrink-0 animate-spin text-text-muted" />
+                    ) : (
+                      <Download
+                        className={cn(
+                          "ml-auto h-4 w-4 shrink-0 text-text-muted",
+                          workspaceId && doc.status !== "failed"
+                            ? "opacity-60 group-hover:opacity-100"
+                            : "opacity-25"
+                        )}
+                      />
+                    )}
+                  </button>
                   {/* Right side: status label + delete button (edit mode only) */}
                   {!readOnly && (
                     <div className="flex items-center gap-2">
@@ -362,6 +431,10 @@ export function DocumentsCard({
               </li>
             ))}
           </ul>
+        )}
+
+        {documentDownloadError && (
+          <div className="mb-3 text-[12px] text-red-400">{documentDownloadError}</div>
         )}
 
         {/* Экспорт/импорт KB-пакета (zip) */}

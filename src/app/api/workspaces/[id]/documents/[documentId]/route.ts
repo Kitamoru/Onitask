@@ -9,6 +9,122 @@ function getFileExtension(filename: string): string {
   return lastDot >= 0 ? filename.slice(lastDot).toLowerCase() : '';
 }
 
+function getDocumentContentType(filename: string, fileType?: string | null): string {
+  const ext = getFileExtension(filename);
+  if (ext === '.md' || fileType === 'markdown') return 'text/markdown; charset=utf-8';
+  if (ext === '.txt' || fileType === 'text') return 'text/plain; charset=utf-8';
+  return 'application/octet-stream';
+}
+
+function buildContentDisposition(filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_') || 'document';
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
+
+/**
+ * GET /api/workspaces/[id]/documents/[documentId] - Download a single document
+ * Файл отдаётся из Storage с исходным именем; failed-документы не отдаются.
+ */
+export async function GET(
+  req: NextRequest,
+  { params }: { params: Promise<{ id: string; documentId: string }> }
+) {
+  if (!TELEGRAM_BOT_TOKEN) {
+    return NextResponse.json({ success: false, error: 'server_configuration_error' }, { status: 500 });
+  }
+
+  try {
+    const { id: workspaceId, documentId } = await params;
+    const initData = req.headers.get('x-telegram-init-data') || '';
+    if (!initData) {
+      return NextResponse.json({ success: false, error: 'missing_init_data' }, { status: 400 });
+    }
+
+    const validation = await validateTelegramInitData(initData, TELEGRAM_BOT_TOKEN);
+    if (!validation.valid || !validation.user) {
+      return NextResponse.json({ success: false, error: validation.error || 'invalid_init_data' }, { status: 401 });
+    }
+
+    const supabase = createServerClient();
+
+    const { data: profileData } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('telegram_id', Number(validation.user.id))
+      .maybeSingle();
+
+    if (!profileData) {
+      return NextResponse.json({ success: false, error: 'profile_not_found' }, { status: 404 });
+    }
+
+    const { data: workerData, error: workerError } = await supabase
+      .from('workers')
+      .select('id')
+      .eq('workspace_id', workspaceId)
+      .eq('source_id', profileData.id)
+      .maybeSingle();
+
+    if (workerError || !workerData) {
+      return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
+    }
+
+    const { data: docData, error: docError } = await supabase
+      .from('workspace_documents')
+      .select('id, filename, file_type, status, storage_path')
+      .eq('id', documentId)
+      .eq('workspace_id', workspaceId)
+      .maybeSingle();
+
+    if (docError || !docData) {
+      return NextResponse.json({ success: false, error: 'document_not_found' }, { status: 404 });
+    }
+
+    const doc = docData as {
+      filename?: string | null;
+      file_type?: string | null;
+      status?: string | null;
+      storage_path?: string | null;
+    };
+    if (doc.status === 'failed') {
+      return NextResponse.json({ success: false, error: 'document_not_available' }, { status: 409 });
+    }
+
+    const filename = doc.filename || 'document';
+    const storagePaths: string[] = [];
+    if (doc.storage_path) storagePaths.push(doc.storage_path);
+    const fallbackPath = workspaceId + '/' + filename;
+    if (!storagePaths.includes(fallbackPath)) storagePaths.push(fallbackPath);
+
+    let blob: Blob | null = null;
+    let lastDownloadError: unknown = null;
+    for (const path of storagePaths) {
+      const { data, error } = await supabase.storage.from('documents').download(path);
+      if (!error && data) {
+        blob = data;
+        break;
+      }
+      lastDownloadError = error;
+    }
+    if (!blob) {
+      console.warn('documents: file not found in storage for ' + documentId, lastDownloadError);
+      return NextResponse.json({ success: false, error: 'file_not_found' }, { status: 404 });
+    }
+
+    const buffer = await blob.arrayBuffer();
+    return new Response(new Uint8Array(buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': getDocumentContentType(filename, doc.file_type),
+        'Content-Disposition': buildContentDisposition(filename),
+        'Cache-Control': 'private, no-store',
+      },
+    });
+  } catch (err) {
+    console.error('documents: download error', err);
+    return NextResponse.json({ success: false, error: 'internal_error' }, { status: 500 });
+  }
+}
+
 /**
  * DELETE /api/workspaces/[id]/documents/[documentId] - Delete a single document
  */
