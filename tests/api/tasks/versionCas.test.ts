@@ -148,6 +148,123 @@ function buildSupabase(opts: {
   };
 }
 
+/**
+ * In-memory фейк таблицы tasks с настоящим CAS по version: UPDATE проходит,
+ * только если в фильтрах есть id/workspace_id/version, совпадающие с текущей
+ * строкой; иначе возвращает PGRST116 (0 rows), как PostgREST при .single().
+ *
+ * Первые два SELECT ждут друг друга на барьере — так два одновременных PATCH
+ * гарантированно читают version=5 до записи и реально соревнуются на UPDATE.
+ */
+function buildInMemorySupabase(initial: TaskRow) {
+  let row: TaskRow = { ...initial };
+  let initialReads = 0;
+  let barrierReleased = false;
+  let releaseBarrier!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    releaseBarrier = resolve;
+  });
+  let successfulWrites = 0;
+  let updateAttempts = 0;
+
+  const client = {
+    from(table: string) {
+      if (table === 'workspace_settings') {
+        return {
+          select: () => ({
+            eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }),
+          }),
+        };
+      }
+      if (table === 'task_enrichments') {
+        return { upsert: vi.fn(async () => ({ error: null })) };
+      }
+      if (table === 'tasks') {
+        return {
+          select: () => {
+            const filters: Array<[string, unknown]> = [];
+            const chain: Record<string, unknown> = {};
+            chain.eq = (column: string, value: unknown) => {
+              filters.push([column, value]);
+              return chain;
+            };
+            chain.maybeSingle = async () => {
+              if (!barrierReleased) {
+                const snapshot = { ...row };
+                initialReads += 1;
+                if (initialReads >= 2) {
+                  barrierReleased = true;
+                  releaseBarrier();
+                }
+                await barrier;
+                return { data: snapshot, error: null };
+              }
+              const idFilter = filters.find(([c]) => c === 'id');
+              if (idFilter && idFilter[1] !== row.id) {
+                return { data: null, error: null };
+              }
+              return { data: { ...row }, error: null };
+            };
+            chain.single = async () => ({ data: { ...row }, error: null });
+            chain.then = (resolve: (v: unknown) => unknown) =>
+              resolve({ data: [], error: null });
+            return chain;
+          },
+          update: (payload: Record<string, unknown>) => {
+            updateAttempts += 1;
+            const filters: Array<[string, unknown]> = [];
+            const chain: Record<string, unknown> = {};
+            chain.eq = (column: string, value: unknown) => {
+              filters.push([column, value]);
+              return chain;
+            };
+            chain.select = () => ({
+              single: async () => {
+                const has = (col: string, val: unknown) =>
+                  filters.some(([c, v]) => c === col && v === val);
+                if (
+                  !has('id', row.id) ||
+                  !has('workspace_id', row.workspace_id) ||
+                  !has('version', row.version)
+                ) {
+                  return {
+                    data: null,
+                    error: {
+                      code: 'PGRST116',
+                      message: 'JSON object requested, multiple (or no) rows returned',
+                      details: 'The result contains 0 rows',
+                    },
+                  };
+                }
+                successfulWrites += 1;
+                row = {
+                  ...row,
+                  ...(payload as Partial<TaskRow>),
+                  version: (row.version ?? 0) + 1,
+                };
+                return { data: { ...row }, error: null };
+              },
+            });
+            chain.then = (resolve: (v: unknown) => unknown) =>
+              resolve({ data: [], error: null });
+            return chain;
+          },
+        };
+      }
+      throw new Error('unexpected table in test mock: ' + table);
+    },
+    channel: () => ({ send: vi.fn(async () => undefined) }),
+    storage: { from: () => ({ remove: vi.fn(async () => undefined) }) },
+  };
+
+  return {
+    client: client as unknown as ReturnType<typeof createServerClient>,
+    getRow: () => row,
+    getUpdateAttempts: () => updateAttempts,
+    getSuccessfulWrites: () => successfulWrites,
+  };
+}
+
 function mockRequest(body: Record<string, unknown>): NextRequest {
   return {
     json: async () => body,
@@ -312,5 +429,35 @@ describe('PATCH /api/tasks/[id] — ONIT-91 strict version CAS', () => {
 
     expect(res.status).toBe(404);
     expect(updates).toHaveLength(1);
+  });
+
+  it('два одновременных PATCH одной задачи: один 200, второй 409, данные победителя не теряются', async () => {
+    const fake = buildInMemorySupabase(baseTask({ version: 5, title: 'Initial' }));
+    vi.mocked(createServerClient).mockReturnValue(fake.client);
+
+    // Оба клиента прочитали version=5 до гонки (барьер в фейке гарантирует это).
+    const [resA, resB] = await Promise.all([
+      PATCH(mockRequest({ title: 'Edit A', expected_version: 5 }), params),
+      PATCH(mockRequest({ title: 'Edit B', expected_version: 5 }), params),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+    expect(fake.getUpdateAttempts()).toBe(2);
+    expect(fake.getSuccessfulWrites()).toBe(1);
+
+    const okRes = resA.status === 200 ? resA : resB;
+    const conflictRes = resA.status === 409 ? resA : resB;
+    const okJson = await okRes.json();
+    const conflictJson = await conflictRes.json();
+
+    expect(conflictJson).toMatchObject({
+      code: 'version_conflict',
+      current_version: 6,
+    });
+    expect(fake.getRow().version).toBe(6);
+    // Вторая правка не перезаписала данные первой.
+    expect(fake.getRow().title).toBe(okJson.task.title);
+    expect(['Edit A', 'Edit B']).toContain(fake.getRow().title);
   });
 });
