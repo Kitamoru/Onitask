@@ -7,6 +7,7 @@ import {
   formatHumanDetails,
   normalizeResult,
   rawPreviewOf,
+  resolveReasoningEffort,
   runAgent,
   stripProviderMarkers,
 } from '../../supabase/functions/agent-runtime/provider';
@@ -608,6 +609,7 @@ describe('ONIT-62: chatCompletionRound — запрос с tools и разбор
 
     expect(sentBody).toMatchObject({ tools: [{ function: { name: 'submit_result' } }], tool_choice: 'auto' });
     expect(sentBody).not.toHaveProperty('response_format');
+    expect(sentBody).not.toHaveProperty('reasoning_effort');
     expect(outcome.ok).toBe(true);
     if (!outcome.ok) return;
     expect(outcome.toolCalls).toEqual([
@@ -615,6 +617,47 @@ describe('ONIT-62: chatCompletionRound — запрос с tools и разбор
     ]);
     expect(outcome.usage).toMatchObject({ total_tokens: 120 });
     expect(outcome.providerRunId).toBe('run-42');
+  });
+
+  it('MiniMax-M3.1-Flash/M4 получают reasoning_effort=low по умолчанию и принимают override', async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return chatResponse({
+        id: 'run-mm',
+        model: 'MiniMax-M3.1-Flash',
+        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+        choices: [{ finish_reason: 'stop', message: { content: 'ok' } }],
+      });
+    });
+
+    const base = { ...makeRequest(), model: 'MiniMax-M3.1-Flash' };
+    expect(resolveReasoningEffort({ model: 'MiniMax-M3.1-Flash' })).toBe('low');
+    expect(resolveReasoningEffort({ model: 'MiniMax-M4' })).toBe('low');
+    expect(resolveReasoningEffort({ model: 'MiniMax-M3' })).toBeNull();
+    expect(resolveReasoningEffort({ model: 'drift' })).toBeNull();
+    expect(
+      resolveReasoningEffort({ model: 'MiniMax-M3.1-Flash', reasoningEffort: 'medium' }),
+    ).toBe('medium');
+    expect(
+      resolveReasoningEffort({ model: 'MiniMax-M3.1-Flash', reasoningEffort: 'bogus' }),
+    ).toBe('low');
+
+    await chatCompletionRound({
+      request: base,
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      timeoutMs: 5_000,
+    });
+    await chatCompletionRound({
+      request: { ...base, reasoningEffort: 'medium' },
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: [],
+      timeoutMs: 5_000,
+    });
+
+    expect(bodies[0]).toMatchObject({ reasoning_effort: 'low' });
+    expect(bodies[1]).toMatchObject({ reasoning_effort: 'medium' });
   });
 
   it('400 с упоминанием tools помечается toolsUnsupported для fallback', async () => {

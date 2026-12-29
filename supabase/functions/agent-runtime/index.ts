@@ -406,10 +406,15 @@ async function handleJob(
     }));
 
   const checkpointPolicy = normalizeCheckpointPolicy(job.checkpoint_policy);
+  const reasoningEffort =
+    job.limits && typeof job.limits.reasoning_effort === 'string'
+      ? job.limits.reasoning_effort
+      : null;
   const request: RunRequest = {
     baseUrl: job.base_url,
     apiKey,
     model: job.model,
+    reasoningEffort,
     skills: toArray(job.skills),
     autonomy: job.autonomy,
     workspaceName: typeof workspaceRow?.name === 'string' ? workspaceRow.name : null,

@@ -84,6 +84,8 @@ export interface RunRequest {
   baseUrl: string;
   apiKey: string;
   model: string | null;
+  /** Thinking depth для моделей MiniMax-M4 / M3.1-Flash (low|medium|high|xhigh|max). */
+  reasoningEffort?: string | null;
   skills: unknown[];
   autonomy: string;
   workspaceName: string | null;
@@ -213,6 +215,25 @@ const OUTCOME_ALIASES: Record<string, RunOutcome> = {
  * провайдера неизвестен, а с ним мы не можем честно считать лимиты.
  */
 const MAX_COMPLETION_TOKENS = 16_000;
+
+const MINIMAX_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+/**
+ * MiniMax-M4 и MiniMax-M3.1-Flash по умолчанию думают на reasoning_effort=max:
+ * на сложной сборке (например create_xlsx с таблицей) размышление легко съедает
+ * 60 с таймаута раунда. Для агентского цикла инструментов по умолчанию low;
+ * переопределяется через agent_connectors.limits.reasoning_effort.
+ */
+export function resolveReasoningEffort(request: {
+  model?: string | null;
+  reasoningEffort?: string | null;
+}): string | null {
+  const model = typeof request.model === 'string' ? request.model.trim() : '';
+  if (!/^MiniMax-M(?:4|3\.1-Flash)/i.test(model)) return null;
+  const raw =
+    typeof request.reasoningEffort === 'string' ? request.reasoningEffort.trim().toLowerCase() : '';
+  return MINIMAX_REASONING_EFFORTS.has(raw) ? raw : 'low';
+}
 
 const CONTRACT_EXTENSIONS =
   'png, jpg, jpeg, webp, gif, pdf, doc, docx, xls, xlsx, ppt, pptx, csv, txt, md, zip, ogg, mp3';
@@ -904,6 +925,7 @@ export async function chatCompletionRound(
 ): Promise<ProviderRoundOutcome | ProviderFailure> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  const reasoningEffort = resolveReasoningEffort(options.request);
 
   try {
     const response = await fetch(`${options.request.baseUrl}/chat/completions`, {
@@ -918,6 +940,7 @@ export async function chatCompletionRound(
         model: options.request.model ?? 'drift',
         messages: options.messages,
         max_tokens: MAX_COMPLETION_TOKENS,
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
         ...(options.tools.length > 0
           ? { tools: options.tools, tool_choice: 'auto' }
           : {}),
@@ -1070,6 +1093,7 @@ export async function runAgent(
 ): Promise<ProviderOutcome | ProviderFailure> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  const reasoningEffort = resolveReasoningEffort(request);
 
   try {
     const response = await fetch(`${request.baseUrl}/chat/completions`, {
@@ -1084,6 +1108,7 @@ export async function runAgent(
         model: request.model ?? 'drift',
         messages: buildLegacyMessages(request),
         max_tokens: MAX_COMPLETION_TOKENS,
+        ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
         response_format: { type: 'json_object' },
         ...(Array.isArray(request.skills) && request.skills.length > 0
           ? { skills: request.skills }
