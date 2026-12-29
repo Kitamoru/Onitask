@@ -404,6 +404,9 @@ export function buildToolLoopMessages(
   const hasWebTools = tools.some(
     (tool) => tool.name === 'web_search' || tool.name === 'web_fetch',
   );
+  const hasArtifactTools = tools.some((tool) =>
+    ['create_xlsx', 'create_docx', 'create_pdf', 'create_pptx'].includes(tool.name),
+  );
   const system = [
     'Ты — исполнитель задач в системе Onitask. Тебе выдана одна задача: выполни её и сдай результат.',
     'Итог сдавай вызовом инструмента submit_result. Доступные инструменты переданы в поле tools — используй их по назначению.',
@@ -412,6 +415,12 @@ export function buildToolLoopMessages(
       ? [
           'Веб-инструменты: для поиска используй web_search, не открывай страницы поисковиков через web_fetch; URL для web_fetch бери только из результатов web_search или условий задачи, не угадывай домены и пути.',
           'Если web_fetch вернул http_error 401/403/404/429, timeout, unreachable или empty_page — не повторяй этот адрес и не перебирай похожие догадки; переходи к другому источнику или собирай результат из доступных данных.',
+          'Не затягивай поиск: обычно достаточно 1–3 запросов web_search и 1–3 web_fetch. После сбора данных переходи к результату. Веб-вызовов не больше 6 за прогон — затем web_search/web_fetch отключаются.',
+        ]
+      : []),
+    ...(hasArtifactTools
+      ? [
+          'Если задача просит таблицу, документ, презентацию или PDF — создай файл инструментом (create_xlsx/create_docx/create_pdf/create_pptx) и передай его attachment_id в submit_result.attachment_ids. Описать файл только текстом нельзя.',
         ]
       : []),
     'Если человек в комментариях или контрольной точке уточнил/изменил задачу — следуй последнему уточнению, а не исходному описанию.',

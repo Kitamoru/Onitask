@@ -23,6 +23,8 @@ export interface ToolContext {
   baseUrl: string;
   apiKey: string;
   uploadedBy?: string | null;
+  /** Абсолютный дедлайн прогона (ms epoch): инструмент не должен работать дольше. */
+  deadlineAt?: number;
 }
 
 export interface ToolExecutionResult {

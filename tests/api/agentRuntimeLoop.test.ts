@@ -645,4 +645,149 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     expect(content).toContain('[warning] web_fetch: ошибок 3');
     expect(content).toContain('Не перебирай новые URL');
   });
+
+  it('передаёт инструменту дедлайн прогона в ToolContext', async () => {
+    let now = 5000;
+    const captured: Array<number | undefined> = [];
+    const echo = {
+      name: 'echo',
+      description: 'Вернуть текст',
+      parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      governance: 'runtime' as const,
+      quotaKind: 'none' as const,
+      execute: vi.fn(async (ctx: { deadlineAt?: number }) => {
+        captured.push(ctx.deadlineAt);
+        return { ok: true };
+      }),
+    };
+    const chatRound = vi
+      .fn()
+      .mockResolvedValueOnce(
+        roundOutcome({
+          toolCalls: [{ id: 'call-d', name: 'echo', argumentsRaw: '{"text":"x"}' }],
+          finishReason: 'tool_calls',
+        }),
+      )
+      .mockResolvedValueOnce(submitRound());
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 60_000,
+      tools: [echo],
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps, now: () => now },
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(captured).toEqual([65_000]);
+  });
+
+  it('исчерпание времени внутри раунда не запускает инструмент и завершает time_exhausted', async () => {
+    let now = 0;
+    const execute = vi.fn(async () => ({ ok: true }));
+    const slowTool = {
+      name: 'echo',
+      description: 'Вернуть текст',
+      parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      governance: 'runtime' as const,
+      quotaKind: 'none' as const,
+      execute,
+    };
+    const chatRound = vi.fn(async () => {
+      now = 1001;
+      return roundOutcome({
+        toolCalls: [{ id: 'call-t', name: 'echo', argumentsRaw: '{"text":"x"}' }],
+        finishReason: 'tool_calls',
+      });
+    });
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 1000,
+      maxTotalTimeoutMs: 1000,
+      tools: [slowTool],
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps, now: () => now },
+    });
+
+    expect(execute).not.toHaveBeenCalled();
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.result.metadata).toMatchObject({ escalation_reason: 'time_exhausted' });
+  });
+
+  it('веб-вызовы ограничены 6 за прогон: лишний вызов не выполняется, инструменты отключаются', async () => {
+    const execute = vi.fn(async () => ({ ok: true, results: [] }));
+    const webTool = {
+      name: 'web_search',
+      description: 'Поиск',
+      parameters: { type: 'object', properties: { query: { type: 'string' } } },
+      governance: 'runtime' as const,
+      quotaKind: 'none' as const,
+      execute,
+    };
+    const toolsSeen: string[][] = [];
+    let roundCalls = 0;
+    const chatRound = vi.fn(async (options: { tools: Array<{ function: { name: string } }> }) => {
+      toolsSeen.push(options.tools.map((t) => t.function.name));
+      roundCalls += 1;
+      if (roundCalls <= 6) {
+        return roundOutcome({
+          toolCalls: [{ id: `w-${roundCalls}`, name: 'web_search', argumentsRaw: '{"query":"q"}' }],
+          finishReason: 'tool_calls',
+        });
+      }
+      return submitRound();
+    });
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      tools: [webTool],
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps, now: () => 0 },
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(6);
+    expect(toolsSeen[5]).toContain('web_search');
+    expect(toolsSeen[6]).not.toContain('web_search');
+    expect(toolsSeen[6]).toContain('submit_result');
+    const seventhMessages = messagesOf(chatRound, 6);
+    const lastTool = seventhMessages.filter((m) => m.role === 'tool').at(-1);
+    expect(String(lastTool?.content)).toContain('Лимит веб-вызовов (6) исчерпан');
+  });
+
+  it('вызов web_search сверх лимита возвращает web_budget_exhausted без исполнения', async () => {
+    const execute = vi.fn(async () => ({ ok: true, results: [] }));
+    const webTool = {
+      name: 'web_search',
+      description: 'Поиск',
+      parameters: { type: 'object', properties: { query: { type: 'string' } } },
+      governance: 'runtime' as const,
+      quotaKind: 'none' as const,
+      execute,
+    };
+    const chatRound = vi
+      .fn()
+      .mockResolvedValueOnce(
+        roundOutcome({
+          toolCalls: Array.from({ length: 8 }, (_, i) => ({
+            id: `c-${i}`,
+            name: 'web_search',
+            argumentsRaw: '{"query":"q"}',
+          })),
+          finishReason: 'tool_calls',
+        }),
+      )
+      .mockResolvedValueOnce(submitRound());
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      tools: [webTool],
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps, now: () => 0 },
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(execute).toHaveBeenCalledTimes(6);
+    const secondMessages = messagesOf(chatRound, 1);
+    const toolMsgs = secondMessages.filter((m) => m.role === 'tool');
+    expect(toolMsgs).toHaveLength(8);
+    expect(String(toolMsgs[6]?.content)).toContain('web_budget_exhausted');
+    expect(String(toolMsgs[7]?.content)).toContain('web_budget_exhausted');
+  });
 });

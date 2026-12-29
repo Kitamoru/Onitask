@@ -271,6 +271,87 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     expect(res).toMatchObject({ ok: false, error: 'empty_page', status: 200 });
     expect(String(res.hint)).toContain('Не повторяй этот URL');
   });
+
+  it('web_fetch: таймаут покрывает чтение зависшего тела, а не только заголовки', async () => {
+    const hangingFetch = vi.fn((_url: string, init?: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const signal = init?.signal;
+          if (signal) {
+            signal.addEventListener('abort', () => {
+              controller.error(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            });
+          }
+          controller.enqueue(new TextEncoder().encode('<html><body>'));
+        },
+      });
+      return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } }));
+    });
+    const tool = createWebFetchTool({
+      fetchImpl: hangingFetch as unknown as typeof fetch,
+      fetchTimeoutMs: 40,
+      resolveHosts: async () => [],
+    });
+    const res = await tool.execute!(makeCtx() as never, { url: 'https://example.com/' });
+    expect(res).toMatchObject({ ok: false, error: 'timeout' });
+  });
+
+  it('web_search: зависшие тела всех источников ограничены общим таймаутом', async () => {
+    const hangingFetch = vi.fn((_url: string, init?: RequestInit) => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          const signal = init?.signal;
+          if (signal) {
+            signal.addEventListener('abort', () => {
+              controller.error(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            });
+          }
+          controller.enqueue(new TextEncoder().encode('<html><body>'));
+        },
+      });
+      return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } }));
+    });
+    const tool = createWebSearchTool({
+      fetchImpl: hangingFetch as unknown as typeof fetch,
+      searchTimeoutMs: 20,
+      searchTotalTimeoutMs: 50,
+      ddgLiteEndpoint: 'https://lite.test/lite/',
+      searchEndpoint: 'https://search.test/html/',
+      bingEndpoint: 'https://bing.test/search',
+    });
+    const started = Date.now();
+    const res = await tool.execute!(makeCtx() as never, { query: 'цены' });
+    expect(res).toMatchObject({ ok: false, error: 'search_failed' });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(
+      (res.attempts as Array<{ error: string }>).every((attempt) => attempt.error === 'timeout'),
+    ).toBe(true);
+  });
+
+  it('web_search и web_fetch не ходят в сеть после дедлайна прогона', async () => {
+    const searchFetch = vi.fn(async () => htmlResponse('<html></html>'));
+    const searchTool = createWebSearchTool({
+      fetchImpl: searchFetch as unknown as typeof fetch,
+    });
+    const searchRes = await searchTool.execute!(
+      { ...makeCtx(), deadlineAt: Date.now() - 1 } as never,
+      { query: 'цены' },
+    );
+    expect(searchFetch).not.toHaveBeenCalled();
+    expect(searchRes).toMatchObject({ ok: false, error: 'search_failed' });
+
+    const fetchMock = vi.fn(async () => htmlResponse('<html><body>' + 'x'.repeat(200) + '</body></html>'));
+    const fetchTool = createWebFetchTool({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      resolveHosts: async () => [],
+    });
+    const fetchRes = await fetchTool.execute!(
+      { ...makeCtx(), deadlineAt: Date.now() - 1 } as never,
+      { url: 'https://example.com/' },
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchRes).toMatchObject({ ok: false, error: 'timeout' });
+  });
 });
 
 describe('formatToolError: статус в логах', () => {

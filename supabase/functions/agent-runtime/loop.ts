@@ -34,6 +34,7 @@ import {
   buildToolPromptSummaries,
   formatToolError,
   toOpenAiTools,
+  RUNTIME_WEB_TOOL_NAMES,
   type ToolContext,
   type ToolDefinition,
 } from './toolRegistry.ts';
@@ -50,6 +51,8 @@ export const MIN_TIMEOUT_RETRY_BUDGET_MS = 15_000;
 export const MAX_TOTAL_TOKENS = 100_000;
 /** После стольких ошибок web_fetch за прогон напоминаем агенту прекратить перебор URL. */
 export const WEB_FETCH_FAILURE_WARN_THRESHOLD = 3;
+/** После стольких веб-вызовов за прогон веб-инструменты отключаются до submit_result. */
+export const MAX_WEB_TOOL_CALLS_PER_RUN = 6;
 const MAX_TOOL_RESULT_CHARS = 20_000;
 
 type ToolsProbe = 'supported' | 'unsupported' | 'unknown';
@@ -346,6 +349,8 @@ export async function runAgentWithTools(
   const startedAt = deps.now();
   const deadline = startedAt + totalBudgetMs;
   const elapsedMs = () => Math.max(0, deps.now() - startedAt);
+  const toolContext: ToolContext = { ...context, deadlineAt: deadline };
+  const webToolNames: readonly string[] = RUNTIME_WEB_TOOL_NAMES;
 
   const tools = buildToolDefinitions(options.tools ?? []);
   const toolMap = new Map(tools.map((tool) => [tool.name, tool]));
@@ -359,6 +364,7 @@ export async function runAgentWithTools(
   const usageByRound: ProviderUsage[] = [];
   const toolsCalled: string[] = [];
   let webFetchFailures = 0;
+  let webToolCalls = 0;
   let rounds = 0;
   let providerRunId: string | null = null;
   let lastRawPreview = '';
@@ -395,12 +401,17 @@ export async function runAgentWithTools(
     const line = buildMeterLine({ roundsLeft, maxRounds, timeLeftSec, tokensUsed });
     const nearBudget =
       checkpointPolicy.budgetSynthesis &&
-      (tokensUsed >= Math.floor(MAX_TOTAL_TOKENS * 0.8) || roundsLeft <= 1 || timeLeftSec <= 15);
+      (tokensUsed >= Math.floor(MAX_TOTAL_TOKENS * 0.8) || roundsLeft <= 2 || timeLeftSec <= 30);
     let contentLine = nearBudget
       ? `${line}\n[checkpoint] Бюджет на исходе: если задача не завершена, сдай промежуточный результат через submit_result(outcome=escalate, metadata: {checkpoint:true, remaining_steps:["..."], next_action:"..."}).`
       : line;
     if (webFetchFailures >= WEB_FETCH_FAILURE_WARN_THRESHOLD) {
       contentLine += `\n[warning] web_fetch: ошибок ${webFetchFailures}. Не перебирай новые URL — используй доступные данные или заверши через submit_result.`;
+    }
+    if (webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN) {
+      contentLine += `\n[warning] Лимит веб-вызовов (${MAX_WEB_TOOL_CALLS_PER_RUN}) исчерпан: web_search и web_fetch отключены. Используй собранные данные, создай нужный файл и вызови submit_result.`;
+    } else if (webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN - 2) {
+      contentLine += `\n[warning] Веб-вызовов осталось ${MAX_WEB_TOOL_CALLS_PER_RUN - webToolCalls}: закругляй поиск и переходи к созданию результата и submit_result.`;
     }
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'tool') {
@@ -446,13 +457,17 @@ export async function runAgentWithTools(
     }
 
     let callTimeout = Math.min(perCallTimeoutMs, remainingBeforeCall);
+    const roundTools =
+      webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN
+        ? openAiTools.filter((tool) => !webToolNames.includes(tool.function.name))
+        : openAiTools;
     let roundResult: ProviderRoundOutcome | ProviderFailure;
     for (;;) {
       try {
         roundResult = await deps.chatRound({
           request,
           messages,
-          tools: openAiTools,
+          tools: roundTools,
           timeoutMs: callTimeout,
         });
       } catch (err) {
@@ -650,7 +665,7 @@ export async function runAgentWithTools(
         let missing: string[] = [];
         try {
           const resolved = await deps.resolveAttachmentIds(
-            context,
+            toolContext,
             validation.value.attachmentIds,
           );
           missing = resolved.missing ?? [];
@@ -735,19 +750,48 @@ export async function runAgentWithTools(
         const parsedArgs = parseToolArguments(call.argumentsRaw);
         if (!parsedArgs.ok) {
           payload = { ok: false, error: 'invalid_arguments', message: parsedArgs.error };
+        } else if (deadline - deps.now() <= 0) {
+          // Бюджет прогона исчерпан внутри раунда: не тратим платформенное
+          // окно на ещё один инструмент, фиксируем терминал через escalate.
+          return escalateBudget({
+            reason: 'time_exhausted',
+            rounds: round,
+            elapsedMs: elapsedMs(),
+            usageByRound,
+            usageTotal,
+            toolsCalled,
+            lastToolError,
+            lastAssistantText,
+            providerRunId,
+            lastRawPreview,
+            lastObservedKeys,
+            meterLast,
+            toolsProbe,
+          });
         } else {
-          toolsCalled.push(definition.name);
-          const exec = await deps.executeTool(
-            definition,
-            context,
-            parsedArgs.value,
-            { round },
-            deps.toolExecutorDeps,
-          );
-          payload =
-            exec && typeof exec === 'object'
-              ? (exec as Record<string, unknown>)
-              : { ok: false, error: 'tool_failed', message: 'Инструмент вернул пустой результат.' };
+          const isWebTool = webToolNames.includes(definition.name);
+          const webCapReached = isWebTool && webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN;
+          if (webCapReached) {
+            payload = {
+              ok: false,
+              error: 'web_budget_exhausted',
+              message: `Лимит веб-вызовов за прогон (${MAX_WEB_TOOL_CALLS_PER_RUN}) исчерпан: web_search и web_fetch отключены. Используй уже полученные данные, создай нужный файл (create_xlsx/create_docx/create_pdf/create_pptx) и вызови submit_result.`,
+            };
+          } else {
+            if (isWebTool) webToolCalls += 1;
+            toolsCalled.push(definition.name);
+            const exec = await deps.executeTool(
+              definition,
+              toolContext,
+              parsedArgs.value,
+              { round },
+              deps.toolExecutorDeps,
+            );
+            payload =
+              exec && typeof exec === 'object'
+                ? (exec as Record<string, unknown>)
+                : { ok: false, error: 'tool_failed', message: 'Инструмент вернул пустой результат.' };
+          }
           if (payload.ok === false) {
             if (definition.name === 'web_fetch') webFetchFailures += 1;
             lastToolError = `${definition.name}: ${formatToolError(payload).slice(0, 200)}`;
