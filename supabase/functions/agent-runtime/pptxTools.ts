@@ -1,8 +1,8 @@
 // @ts-nocheck — Supabase Edge Function uses Deno runtime, not Node.js
 // supabase/functions/agent-runtime/pptxTools.ts
 //
-// ONIT-67 / PPTX v2: инструмент create_pptx для цикла hosted-агента.
-// Чистый модуль без esm.sh: JSON-схема, строгая валидация входа v2, загрузка
+// ONIT-67 / PPTX v3: инструмент create_pptx для цикла hosted-агента.
+// Чистый модуль без esm.sh: JSON-схема, строгая валидация входа v3, загрузка
 // изображений (вложение задачи или https-URL с SSRF-фильтром) и фабрика с
 // инъекцией рендерера. Возвращает только attachment_id; байты проходят
 // проверку размера/сигнатуры PK и загружаются через uploadGeneratedArtifact.
@@ -23,9 +23,32 @@ import type {
   PptxBullet,
   PptxChart,
   PptxColumn,
+  PptxCover,
   PptxImageRef,
+  PptxMetric,
+  PptxStep,
   PptxTable,
 } from './pptxBuilder.ts';
+import {
+  PPTX_LAYOUT_NAMES,
+  MAX_PPTX_METRICS,
+  MAX_PPTX_STEPS,
+  MAX_PPTX_METRIC_LABEL,
+  MAX_PPTX_METRIC_VALUE,
+  MAX_PPTX_METRIC_HINT,
+  MAX_PPTX_STEP_TITLE,
+  MAX_PPTX_STEP_TEXT,
+} from './pptxLayouts.ts';
+
+export {
+  MAX_PPTX_METRICS,
+  MAX_PPTX_STEPS,
+  MAX_PPTX_METRIC_LABEL,
+  MAX_PPTX_METRIC_VALUE,
+  MAX_PPTX_METRIC_HINT,
+  MAX_PPTX_STEP_TITLE,
+  MAX_PPTX_STEP_TEXT,
+};
 import { detectImageMime } from './imageGeneration.ts';
 import { blockedResolvedHost, defaultResolveHosts, isBlockedHostname } from './webTools.ts';
 
@@ -53,22 +76,58 @@ export const MAX_PPTX_URL_LENGTH = 2000;
 export const MAX_PPTX_REDIRECTS = 2;
 export const MIN_TOOL_BUDGET_MS = 2000;
 
-const SLIDE_LAYOUTS = [
-  'title-content',
-  'section',
-  'two-column',
-  'image-left',
-  'image-right',
-  'image-full',
-  'table',
-  'chart',
-  'quote',
-  'closing',
-] as const;
+const SLIDE_LAYOUTS = PPTX_LAYOUT_NAMES;
 type PptxLayoutName = (typeof SLIDE_LAYOUTS)[number];
 
 const CHART_TYPES = ['bar', 'line', 'pie', 'doughnut'] as const;
 const IMAGE_FITS = ['cover', 'contain'] as const;
+
+const METRIC_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['label', 'value'],
+  properties: {
+    label: { type: 'string', minLength: 1, maxLength: MAX_PPTX_METRIC_LABEL },
+    value: {
+      anyOf: [
+        { type: 'string', minLength: 1, maxLength: MAX_PPTX_METRIC_VALUE },
+        { type: 'number' },
+      ],
+    },
+    hint: { type: 'string', maxLength: MAX_PPTX_METRIC_HINT },
+  },
+};
+
+const STEP_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['title'],
+  properties: {
+    title: { type: 'string', minLength: 1, maxLength: MAX_PPTX_STEP_TITLE },
+    text: { type: 'string', maxLength: MAX_PPTX_STEP_TEXT },
+  },
+};
+
+const IMAGE_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    attachment_id: { type: 'string', minLength: 1, maxLength: 100 },
+    url: { type: 'string', minLength: 1, maxLength: MAX_PPTX_URL_LENGTH },
+    alt: { type: 'string', maxLength: 200 },
+    caption: { type: 'string', maxLength: 200 },
+    fit: { type: 'string', enum: [...IMAGE_FITS] },
+  },
+};
+
+const COVER_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    image: IMAGE_SCHEMA,
+  },
+  description: 'Оформление автообложки: image из вложения или https-URL',
+};
 
 const SLIDE_SCHEMA = {
   type: 'object',
@@ -113,17 +172,19 @@ const SLIDE_SCHEMA = {
         },
       },
     },
-    image: {
-      type: 'object',
-      additionalProperties: false,
-      properties: {
-        attachment_id: { type: 'string', minLength: 1, maxLength: 100 },
-        url: { type: 'string', minLength: 1, maxLength: MAX_PPTX_URL_LENGTH },
-        alt: { type: 'string', maxLength: 200 },
-        caption: { type: 'string', maxLength: 200 },
-        fit: { type: 'string', enum: [...IMAGE_FITS] },
-      },
+    metrics: {
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_PPTX_METRICS,
+      items: METRIC_SCHEMA,
     },
+    steps: {
+      type: 'array',
+      minItems: 1,
+      maxItems: MAX_PPTX_STEPS,
+      items: STEP_SCHEMA,
+    },
+    image: IMAGE_SCHEMA,
     table: {
       type: 'object',
       additionalProperties: false,
@@ -231,23 +292,26 @@ export const CREATE_PPTX_PARAMETERS = {
       },
       description: 'Фирменные цвета (hex без #), логотип из вложений и подзаголовок',
     },
+    cover: COVER_SCHEMA,
     slides: {
       type: 'array',
       minItems: 1,
       maxItems: MAX_PPTX_SLIDES,
       items: SLIDE_SCHEMA,
-      description: 'Слайды: layout, heading, subheading, bullets, columns, image, table, chart, notes',
+      description:
+        'Слайды после автообложки: layout (title-content|section|two-column|comparison|kpi|process|table|chart|quote|image-left|image-right|image-full|closing), heading, subheading, bullets, columns, metrics, steps, image, table, chart, notes',
     },
   },
 };
 
 export const CREATE_PPTX_DESCRIPTION =
-  'Создать оформленную презентацию .pptx на сервере и вернуть attachment_id. ' +
-  'Вход: title, subtitle?, filename (.pptx), theme? (light-corporate|dark-tech|warm-minimal|accent-vivid), brand? ({primary_color, accent_color, logo_attachment_id, subtitle}), slides[]. ' +
-  'title/subtitle создают обложку автоматически; slides[] — только слайды после обложки (всего слайдов = 1 + slides.length). ' +
-  'У слайда: layout (title-content|section|two-column|image-left|image-right|image-full|table|chart|quote|closing), heading?, subheading?, bullets? (строки или {text, level}), columns?, image? ({attachment_id} или {url}), table? ({headers, rows}), chart? ({type, labels, series}), notes?. ' +
-  'Для layout table/chart/two-column/image-* обязательны соответствующие table/chart/columns/image. Изображения — attachment_id из вложений задачи или https-URL (PNG/JPEG/GIF, до 2 МБ, до 6 штук). ' +
-  'После успеха передай attachment_id в submit_result.attachment_ids. Лимиты: до 30 слайдов, 20 буллитов на слайд, 30 000 символов суммарно, файл до 10 МБ.';
+  'Создать оформленную презентацию .pptx на сервере (slide masters + дизайн-токены + автоподбор кегля) и вернуть attachment_id. ' +
+  'Вход: title, subtitle?, filename (.pptx), theme? (light-corporate|dark-tech|warm-minimal|accent-vivid), brand? ({primary_color, accent_color, logo_attachment_id, subtitle}), cover? ({image?}), slides[]. ' +
+  'title/subtitle создают обложку автоматически; slides[] — только слайды после обложки (всего слайдов = 1 + slides.length). Картинка на обложке — cover.image, не отдельный титульный слайд. ' +
+  'Пресеты слайда: title-content (bullets), section, two-column/comparison (columns), kpi (metrics[{label,value,hint?}]), process (steps[{title,text?}]), table, chart, quote, image-left/image-right/image-full, closing. ' +
+  'heading?, subheading?, bullets? (строки или {text, level}), columns?, metrics?, steps?, image? ({attachment_id} или {url}, fit?: cover|contain), table? ({headers, rows}), chart? ({type, labels, series}), notes?. ' +
+  'Для table/chart/two-column/comparison/kpi/process/image-* обязательны соответствующие поля. Изображения — attachment_id из вложений задачи или https-URL (PNG/JPEG/GIF, до 2 МБ, до 6 штук). ' +
+  'После успеха передай attachment_id в submit_result.attachment_ids. Лимиты: до 30 слайдов, 20 буллитов на слайд, 4 метрики KPI, 5 шагов process, 30 000 символов суммарно, файл до 10 МБ.';
 
 export interface CreatePptxIssue {
   path: string;
@@ -454,6 +518,107 @@ function parseColumns(
   return out;
 }
 
+function parseMetrics(
+  raw: unknown,
+  base: string,
+  add: (path: string, message: string) => void,
+  counter: TextCounter,
+): PptxMetric[] | undefined {
+  if (!Array.isArray(raw)) {
+    add(base, 'metrics должен быть массивом объектов {label, value}.');
+    return undefined;
+  }
+  if (raw.length === 0 || raw.length > MAX_PPTX_METRICS) {
+    add(base, 'metrics должен содержать от 1 до ' + MAX_PPTX_METRICS + ' метрик.');
+  }
+  const out: PptxMetric[] = [];
+  raw.slice(0, MAX_PPTX_METRICS).forEach((entry, index) => {
+    const at = base + '[' + index + ']';
+    if (!isPlainObject(entry)) {
+      add(at, 'Метрика должна быть объектом {label, value, hint?}.');
+      return;
+    }
+    for (const key of Object.keys(entry)) {
+      if (!['label', 'value', 'hint'].includes(key)) add(at + '.' + key, 'Лишний ключ метрики.');
+    }
+    const label = asTrimmed(entry.label);
+    if (!label) add(at + '.label', 'label метрики обязателен.');
+    else if (label.length > MAX_PPTX_METRIC_LABEL) {
+      add(at + '.label', 'label длиннее ' + MAX_PPTX_METRIC_LABEL + ' символов.');
+    } else counter.total += label.length;
+
+    let value: string | null = null;
+    if (typeof entry.value === 'number') {
+      if (!Number.isFinite(entry.value)) add(at + '.value', 'value должен быть конечным числом.');
+      else value = String(entry.value);
+    } else {
+      value = asTrimmed(entry.value);
+    }
+    if (!value) add(at + '.value', 'value метрики обязателен.');
+    else if (value.length > MAX_PPTX_METRIC_VALUE) {
+      add(at + '.value', 'value длиннее ' + MAX_PPTX_METRIC_VALUE + ' символов.');
+    } else counter.total += value.length;
+
+    let hint: string | undefined;
+    if (entry.hint !== undefined) {
+      const parsedHint = asTrimmed(entry.hint);
+      if (parsedHint === null) add(at + '.hint', 'hint должен быть строкой.');
+      else if (parsedHint.length > MAX_PPTX_METRIC_HINT) {
+        add(at + '.hint', 'hint длиннее ' + MAX_PPTX_METRIC_HINT + ' символов.');
+      } else if (parsedHint) {
+        hint = parsedHint;
+        counter.total += parsedHint.length;
+      }
+    }
+    out.push({ label: label ?? '', value: value ?? '', ...(hint ? { hint } : {}) });
+  });
+  return out;
+}
+
+function parseSteps(
+  raw: unknown,
+  base: string,
+  add: (path: string, message: string) => void,
+  counter: TextCounter,
+): PptxStep[] | undefined {
+  if (!Array.isArray(raw)) {
+    add(base, 'steps должен быть массивом объектов {title, text?}.');
+    return undefined;
+  }
+  if (raw.length === 0 || raw.length > MAX_PPTX_STEPS) {
+    add(base, 'steps должен содержать от 1 до ' + MAX_PPTX_STEPS + ' шагов.');
+  }
+  const out: PptxStep[] = [];
+  raw.slice(0, MAX_PPTX_STEPS).forEach((entry, index) => {
+    const at = base + '[' + index + ']';
+    if (!isPlainObject(entry)) {
+      add(at, 'Шаг должен быть объектом {title, text?}.');
+      return;
+    }
+    for (const key of Object.keys(entry)) {
+      if (!['title', 'text'].includes(key)) add(at + '.' + key, 'Лишний ключ шага.');
+    }
+    const title = asTrimmed(entry.title);
+    if (!title) add(at + '.title', 'title шага обязателен.');
+    else if (title.length > MAX_PPTX_STEP_TITLE) {
+      add(at + '.title', 'title шага длиннее ' + MAX_PPTX_STEP_TITLE + ' символов.');
+    } else counter.total += title.length;
+    let text: string | undefined;
+    if (entry.text !== undefined) {
+      const parsed = asTrimmed(entry.text);
+      if (parsed === null) add(at + '.text', 'text должен быть строкой.');
+      else if (parsed.length > MAX_PPTX_STEP_TEXT) {
+        add(at + '.text', 'text шага длиннее ' + MAX_PPTX_STEP_TEXT + ' символов.');
+      } else if (parsed) {
+        text = parsed;
+        counter.total += parsed.length;
+      }
+    }
+    out.push({ title: title ?? '', ...(text ? { text } : {}) });
+  });
+  return out;
+}
+
 function parseTable(
   raw: unknown,
   base: string,
@@ -638,7 +803,7 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
   if (!isPlainObject(raw)) {
     return { ok: false, issues: [{ path: '$', message: 'Аргумент create_pptx должен быть объектом.' }] };
   }
-  const allowedRoot = new Set(['title', 'subtitle', 'filename', 'theme', 'brand', 'slides']);
+  const allowedRoot = new Set(['title', 'subtitle', 'filename', 'theme', 'brand', 'cover', 'slides']);
   for (const key of Object.keys(raw)) {
     if (!allowedRoot.has(key)) add('$.' + key, 'Лишний ключ — схема create_pptx его не допускает.');
   }
@@ -729,6 +894,25 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
 
   const slides: CreatePptxSlide[] = [];
   let imageCount = 0;
+  let cover: PptxCover | undefined;
+  if (raw.cover !== undefined) {
+    if (!isPlainObject(raw.cover)) {
+      add('$.cover', 'cover должен быть объектом.');
+    } else {
+      for (const key of Object.keys(raw.cover)) {
+        if (key !== 'image') add('$.cover.' + key, 'Лишний ключ cover.');
+      }
+      if (raw.cover.image === undefined) {
+        add('$.cover.image', 'cover.image обязателен, если указан cover.');
+      } else {
+        const coverImage = parseImage(raw.cover.image, '$.cover.image', add);
+        if (coverImage) {
+          cover = { image: coverImage };
+          imageCount += 1;
+        }
+      }
+    }
+  }
   if (!Array.isArray(raw.slides)) {
     add('$.slides', 'slides должен быть массивом.');
   } else {
@@ -748,6 +932,8 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
         'subheading',
         'bullets',
         'columns',
+        'metrics',
+        'steps',
         'image',
         'table',
         'chart',
@@ -761,6 +947,8 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
         ['table', 'table'],
         ['chart', 'chart'],
         ['columns', 'two-column'],
+        ['metrics', 'kpi'],
+        ['steps', 'process'],
         ['image', 'image-right'],
       ];
       const presentSpecial = special.filter(([field]) => item[field] !== undefined);
@@ -791,6 +979,9 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
         closing: [],
         quote: [],
         'two-column': ['columns'],
+        comparison: ['columns'],
+        kpi: ['metrics'],
+        process: ['steps'],
         'image-left': ['bullets', 'image'],
         'image-right': ['bullets', 'image'],
         'image-full': ['image'],
@@ -800,6 +991,8 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
       const presence: Record<string, boolean> = {
         bullets: item.bullets !== undefined,
         columns: item.columns !== undefined,
+        metrics: item.metrics !== undefined,
+        steps: item.steps !== undefined,
         image: item.image !== undefined,
         table: item.table !== undefined,
         chart: item.chart !== undefined,
@@ -851,6 +1044,18 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
         if (columns && columns.length > 0) slide.columns = columns;
       }
 
+      let metrics: PptxMetric[] | undefined;
+      if (item.metrics !== undefined) {
+        metrics = parseMetrics(item.metrics, base + '.metrics', add, counter);
+        if (metrics && metrics.length > 0) slide.metrics = metrics;
+      }
+
+      let steps: PptxStep[] | undefined;
+      if (item.steps !== undefined) {
+        steps = parseSteps(item.steps, base + '.steps', add, counter);
+        if (steps && steps.length > 0) slide.steps = steps;
+      }
+
       let image: PptxImageRef | undefined;
       if (item.image !== undefined) {
         image = parseImage(item.image, base + '.image', add);
@@ -885,8 +1090,14 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
 
       if (layout === 'table' && !table) add(base + '.table', 'table обязателен для layout table.');
       if (layout === 'chart' && !chart) add(base + '.chart', 'chart обязателен для layout chart.');
-      if (layout === 'two-column' && (!columns || columns.length === 0)) {
-        add(base + '.columns', 'columns обязателен для layout two-column.');
+      if ((layout === 'two-column' || layout === 'comparison') && (!columns || columns.length === 0)) {
+        add(base + '.columns', 'columns обязателен для layout ' + layout + '.');
+      }
+      if (layout === 'kpi' && (!metrics || metrics.length === 0)) {
+        add(base + '.metrics', 'metrics обязателен для layout kpi.');
+      }
+      if (layout === 'process' && (!steps || steps.length === 0)) {
+        add(base + '.steps', 'steps обязателен для layout process.');
       }
       if (layout === 'section' && !heading) add(base + '.heading', 'heading обязателен для layout section.');
       if (layout === 'quote' && !heading) add(base + '.heading', 'heading обязателен для layout quote.');
@@ -929,6 +1140,7 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
     filename: filenameRaw,
     ...(theme ? { theme } : {}),
     ...(brand && Object.keys(brand).length > 0 ? { brand } : {}),
+    ...(cover ? { cover } : {}),
     slides,
   };
   return { ok: true, value };
@@ -1245,6 +1457,28 @@ export function createPptxTool(options: CreatePptxToolOptions): ToolDefinition {
         logoDataUri = logo.dataUri;
       }
 
+      let coverImageDataUri: string | undefined;
+      const coverRef = input.cover?.image;
+      if (coverRef) {
+        const coverImage = await resolveRef(coverRef);
+        if (!coverImage.ok) {
+          return {
+            ok: false,
+            error: 'image_failed',
+            message: 'Не удалось использовать изображение обложки: ' + coverImage.reason + '.',
+          };
+        }
+        usedImageBytes += coverImage.bytesLength;
+        if (usedImageBytes > MAX_PPTX_TOTAL_IMAGES_BYTES) {
+          return {
+            ok: false,
+            error: 'image_failed',
+            message: 'Суммарный размер изображений больше 6 МБ.',
+          };
+        }
+        coverImageDataUri = coverImage.dataUri;
+      }
+
       const slideImages: Record<number, string> = {};
       for (let index = 0; index < input.slides.length; index += 1) {
         const ref = input.slides[index].image;
@@ -1284,6 +1518,7 @@ export function createPptxTool(options: CreatePptxToolOptions): ToolDefinition {
       const renderInput: BuildPptxInput = {
         ...input,
         ...(logoDataUri ? { logoDataUri } : {}),
+        ...(coverImageDataUri ? { coverImageDataUri } : {}),
         ...(Object.keys(slideImages).length > 0 ? { slideImages } : {}),
       };
 
