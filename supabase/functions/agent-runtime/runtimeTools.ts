@@ -15,13 +15,23 @@ import type { ToolDefinition } from './toolRegistry.ts';
 import type { ImageGenerationProvider } from './imageGeneration.ts';
 
 function readRuntimeEnv(): Record<string, string | undefined> {
-  try {
-    const deno = (globalThis as {
-      Deno?: { env?: { toObject?: () => Record<string, string> } };
-    }).Deno;
-    if (deno?.env?.toObject) return deno.env.toObject();
-  } catch {}
-  return {};
+  const deno = (globalThis as {
+    Deno?: { env?: { get?: (key: string) => string | undefined } };
+  }).Deno;
+  const get = (key: string): string | undefined => {
+    try {
+      return deno?.env?.get?.(key) ?? undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    TAVILY_API_KEY: get('TAVILY_API_KEY'),
+    IMAGE_GENERATION_API_KEY: get('IMAGE_GENERATION_API_KEY'),
+    IMAGE_PROVIDER: get('IMAGE_PROVIDER'),
+    CLOUDCONVERT_API_KEY: get('CLOUDCONVERT_API_KEY'),
+    PDF_CONVERTER_PROVIDER: get('PDF_CONVERTER_PROVIDER'),
+  };
 }
 
 export interface BuildRuntimeToolsOptions {
