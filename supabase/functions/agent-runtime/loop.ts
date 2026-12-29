@@ -409,9 +409,9 @@ export async function runAgentWithTools(
       contentLine += `\n[warning] web_fetch: ошибок ${webFetchFailures}. Не перебирай новые URL — используй доступные данные или заверши через submit_result.`;
     }
     if (webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN) {
-      contentLine += `\n[warning] Лимит веб-вызовов (${MAX_WEB_TOOL_CALLS_PER_RUN}) исчерпан: web_search и web_fetch отключены. Используй собранные данные, создай нужный файл и вызови submit_result.`;
+      contentLine += `\n[warning] Лимит веб-вызовов (${MAX_WEB_TOOL_CALLS_PER_RUN}) исчерпан: новые вызовы web_search/web_fetch отклоняются. Используй собранные данные, создай нужный файл компактно (для xlsx — 5–20 строк, короткие ячейки до 150 символов) и вызови submit_result.`;
     } else if (webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN - 2) {
-      contentLine += `\n[warning] Веб-вызовов осталось ${MAX_WEB_TOOL_CALLS_PER_RUN - webToolCalls}: закругляй поиск и переходи к созданию результата и submit_result.`;
+      contentLine += `\n[warning] Веб-вызовов осталось ${MAX_WEB_TOOL_CALLS_PER_RUN - webToolCalls}: закругляй поиск и переходи к созданию компактного результата и submit_result.`;
     }
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'tool') {
@@ -774,7 +774,7 @@ export async function runAgentWithTools(
             payload = {
               ok: false,
               error: 'web_budget_exhausted',
-              message: `Лимит веб-вызовов за прогон (${MAX_WEB_TOOL_CALLS_PER_RUN}) исчерпан: web_search и web_fetch отключены. Используй уже полученные данные, создай нужный файл (create_xlsx/create_docx/create_pdf/create_pptx) и вызови submit_result.`,
+              message: `Лимит веб-вызовов за прогон (${MAX_WEB_TOOL_CALLS_PER_RUN}) исчерпан: новые вызовы web_search/web_fetch отклоняются. Используй уже полученные данные, создай нужный файл компактно (xlsx — 5–20 строк, короткие ячейки; create_xlsx/create_docx/create_pdf/create_pptx) и вызови submit_result.`,
             };
           } else {
             if (isWebTool) webToolCalls += 1;

@@ -24,7 +24,7 @@ export const MAX_XLSX_HEADER_LENGTH = 200;
 export const MAX_XLSX_ROWS_PER_SHEET = 1000;
 export const MAX_XLSX_CELLS_PER_ROW = 50;
 export const MAX_XLSX_TOTAL_CELLS = 5000;
-export const MAX_XLSX_CELL_LENGTH = 1000;
+export const MAX_XLSX_CELL_LENGTH = 300;
 export const MAX_XLSX_TOTAL_TEXT = 50_000;
 
 const INVALID_SHEET_NAME = /[\\/?*\[\]:]/;
@@ -63,7 +63,8 @@ const SHEET_SCHEMA = {
         maxItems: MAX_XLSX_CELLS_PER_ROW,
         items: CELL_SCHEMA,
       },
-      description: 'Строки данных: ячейки — строка, число, boolean или null',
+      description:
+        'Строки данных: ячейки — строка (короткое значение, до 300 символов), число, boolean или null; не вставляй абзацы и длинные цитаты',
     },
   },
 };
@@ -92,6 +93,7 @@ export const CREATE_XLSX_DESCRIPTION =
   'Создать книгу .xlsx на сервере и вернуть attachment_id. ' +
   'Вход: filename (обязательно .xlsx), sheets[] ({ name, headers?: string[], rows: (string|number|boolean|null)[][] }). ' +
   'После успеха передай attachment_id в submit_result.attachment_ids — путь в бакете модели не возвращается. ' +
+  'Пиши компактно: для обзоров/подборок обычно 5–20 строк и короткие ячейки (до 150 символов), подробности — в тексте результата. ' +
   'Лимиты: до 10 листов, 1000 строк и 50 колонок на лист, 5000 ячеек и 50 000 символов суммарно, файл до 2 МБ.';
 
 export interface CreateXlsxIssue {

@@ -426,7 +426,8 @@ export function parseTavilyResults(jsonText: string, limit: number): WebSearchRe
       const url = typeof row.url === 'string' ? row.url.trim() : '';
       if (!title || !url) continue;
       const content = typeof row.content === 'string' ? normalizeWhitespace(row.content) : '';
-      results.push({ title, url, snippet: content.slice(0, 700) });
+      // Короткий сниппет: агенту хватает фактов, а контекст и итоговый файл не раздуваются.
+      results.push({ title, url, snippet: content.slice(0, 400) });
     }
     return results;
   } catch {
