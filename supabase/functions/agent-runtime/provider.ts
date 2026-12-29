@@ -80,6 +80,16 @@ export interface AgentRunResult {
   coerced: boolean;
 }
 
+export interface TaskAttachmentManifest {
+  id: string;
+  filename: string;
+  mime_type: string | null;
+  size_bytes: number | null;
+  created_at: string | null;
+  author_type: string | null;
+  source: string | null;
+}
+
 export interface RunRequest {
   baseUrl: string;
   apiKey: string;
@@ -101,6 +111,8 @@ export interface RunRequest {
   };
   comments: { author: string; body: string; created_at: string }[];
   subgraph: Record<string, unknown>[];
+  /** Манифест вложений задачи для инструментов (без storage_path и URL). */
+  attachments?: TaskAttachmentManifest[];
   /** ONIT-71: предыдущая контрольная точка и решение человека из tasks.metadata. */
   checkpoint?: CheckpointContext | null;
   /** ONIT-71: эффективная политика контрольных точек коннектора. */
@@ -242,6 +254,22 @@ const CONTRACT_EXTENSIONS =
 export function wrapUntrusted(label: string, value: string): string {
   const tag = crypto.randomUUID();
   return `<${label} id="${tag}">\n${value}\n</${label}>`;
+}
+
+function attachmentManifestLines(request: RunRequest): string[] {
+  const attachments = request.attachments ?? [];
+  if (attachments.length === 0) return [];
+  const lines = attachments.map((item) => {
+    const safeName = String(item.filename ?? '').replace(/"/g, "'");
+    const parts = ['id=' + item.id, 'filename="' + safeName + '"'];
+    if (item.mime_type) parts.push('mime_type=' + item.mime_type);
+    if (typeof item.size_bytes === 'number') parts.push('size_bytes=' + item.size_bytes);
+    if (item.author_type) parts.push('author_type=' + item.author_type);
+    if (item.source) parts.push('source=' + item.source);
+    if (item.created_at) parts.push('created_at=' + item.created_at);
+    return '- ' + parts.join(' ');
+  });
+  return ['', '=== ВЛОЖЕНИЯ ЗАДАЧИ ===', wrapUntrusted('task_attachments', lines.join('\n'))];
 }
 
 function checkpointPromptLines(request: RunRequest): string[] {
@@ -394,6 +422,7 @@ export function buildLegacyMessages(request: RunRequest): { role: string; conten
     lines.push('', wrapUntrusted('related_tasks', JSON.stringify(request.subgraph, null, 2)));
   }
 
+  lines.push(...attachmentManifestLines(request));
   lines.push(...checkpointPromptLines(request));
   lines.push(...checkpointPolicyLines(request, 'legacy'));
 
@@ -428,6 +457,9 @@ export function buildToolLoopMessages(
   const hasArtifactTools = tools.some((tool) =>
     ['create_xlsx', 'create_docx', 'create_pdf', 'create_pptx'].includes(tool.name),
   );
+  const hasPptxTool = tools.some((tool) => tool.name === 'create_pptx');
+  const hasGenerateImage = tools.some((tool) => tool.name === 'generate_image');
+  const hasPdfConversion = tools.some((tool) => tool.name === 'convert_pdf_to_docx');
   const system = [
     'Ты — исполнитель задач в системе Onitask. Тебе выдана одна задача: выполни её и сдай результат.',
     'Итог сдавай вызовом инструмента submit_result. Доступные инструменты переданы в поле tools — используй их по назначению.',
@@ -443,6 +475,22 @@ export function buildToolLoopMessages(
     ...(hasArtifactTools
       ? [
           'Если задача просит таблицу, документ, презентацию или PDF — создай файл инструментом (create_xlsx/create_docx/create_pdf/create_pptx) и передай его attachment_id в submit_result.attachment_ids. Описать файл только текстом нельзя. Делай файл компактным: для таблиц 5–20 строк и короткие ячейки (до 150 символов), без абзацев и длинных цитат; подробности — в details.',
+        ]
+      : []),
+    ...(hasPptxTool
+      ? [
+          'Дизайн create_pptx: обложка (title, subtitle) → 3–7 смысловых слайдов → вывод (layout closing или финальный слайд); на слайде не больше 6 тезисов примерно по 120 символов, длинные пояснения — в notes; цифры и сравнения оформляй через layout table или chart; layout выбирай по смыслу (section, two-column, image-left/image-right, quote).',
+          'Изображения в create_pptx: из вложений задачи (image.attachment_id) или https-URL; при наличии generate_image сгенерируй 1–2 изображения и передай их attachment_id в image.attachment_id или в submit_result.attachment_ids. Не вставляй картинку на каждый слайд. Тема — theme, фирменные цвета — brand.primary_color/accent_color (hex из 6 символов без #).',
+        ]
+      : []),
+    ...(hasGenerateImage
+      ? [
+          'generate_image используй экономно: 1–2 изображения на задачу; инструмент вернёт attachment_id — передай его в create_pptx.image.attachment_id или submit_result.attachment_ids.',
+        ]
+      : []),
+    ...(hasPdfConversion
+      ? [
+          'Если в задаче есть PDF-вложение и нужно преобразовать его в Word — вызови convert_pdf_to_docx с attachment_id из блока task_attachments; не пытайся скачивать вложение через web_fetch. При успехе передай attachment_id результата в submit_result.attachment_ids; если инструмент вернул mode="text", напиши в details, что вёрстка упрощена (текстовый режим).',
         ]
       : []),
     'Если человек в комментариях или контрольной точке уточнил/изменил задачу — следуй последнему уточнению, а не исходному описанию.',
@@ -487,6 +535,7 @@ export function buildToolLoopMessages(
     lines.push('', wrapUntrusted('related_tasks', JSON.stringify(request.subgraph, null, 2)));
   }
 
+  lines.push(...attachmentManifestLines(request));
   lines.push(...checkpointPromptLines(request));
   lines.push(...checkpointPolicyLines(request, 'tools'));
 

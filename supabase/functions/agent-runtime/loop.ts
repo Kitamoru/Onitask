@@ -53,6 +53,10 @@ export const MAX_TOTAL_TOKENS = 100_000;
 export const WEB_FETCH_FAILURE_WARN_THRESHOLD = 3;
 /** После стольких веб-вызовов за прогон веб-инструменты отключаются до submit_result. */
 export const MAX_WEB_TOOL_CALLS_PER_RUN = 6;
+/** Не более двух генераций изображений за прогон. */
+export const MAX_IMAGE_TOOL_CALLS_PER_RUN = 2;
+/** Не более двух конвертаций PDF→DOCX за прогон. */
+export const MAX_PDF_CONVERSION_CALLS_PER_RUN = 2;
 const MAX_TOOL_RESULT_CHARS = 20_000;
 
 type ToolsProbe = 'supported' | 'unsupported' | 'unknown';
@@ -365,6 +369,8 @@ export async function runAgentWithTools(
   const toolsCalled: string[] = [];
   let webFetchFailures = 0;
   let webToolCalls = 0;
+  let imageToolCalls = 0;
+  let pdfConversionCalls = 0;
   let rounds = 0;
   let providerRunId: string | null = null;
   let lastRawPreview = '';
@@ -412,6 +418,12 @@ export async function runAgentWithTools(
       contentLine += `\n[warning] Лимит веб-вызовов (${MAX_WEB_TOOL_CALLS_PER_RUN}) исчерпан: новые вызовы web_search/web_fetch отклоняются. Используй собранные данные, создай нужный файл компактно (для xlsx — 5–20 строк, короткие ячейки до 150 символов) и вызови submit_result.`;
     } else if (webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN - 2) {
       contentLine += `\n[warning] Веб-вызовов осталось ${MAX_WEB_TOOL_CALLS_PER_RUN - webToolCalls}: закругляй поиск и переходи к созданию компактного результата и submit_result.`;
+    }
+    if (imageToolCalls >= MAX_IMAGE_TOOL_CALLS_PER_RUN) {
+      contentLine += '\n[warning] Лимит генерации изображений (' + MAX_IMAGE_TOOL_CALLS_PER_RUN + ') исчерпан: новые вызовы generate_image отклоняются.';
+    }
+    if (pdfConversionCalls >= MAX_PDF_CONVERSION_CALLS_PER_RUN) {
+      contentLine += '\n[warning] Лимит конвертаций PDF→DOCX (' + MAX_PDF_CONVERSION_CALLS_PER_RUN + ') исчерпан: новые вызовы convert_pdf_to_docx отклоняются.';
     }
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'tool') {
@@ -769,15 +781,34 @@ export async function runAgentWithTools(
           });
         } else {
           const isWebTool = webToolNames.includes(definition.name);
+          const isImageTool = definition.name === 'generate_image';
+          const isPdfConversionTool = definition.name === 'convert_pdf_to_docx';
           const webCapReached = isWebTool && webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN;
+          const imageCapReached = isImageTool && imageToolCalls >= MAX_IMAGE_TOOL_CALLS_PER_RUN;
+          const pdfConversionCapReached =
+            isPdfConversionTool && pdfConversionCalls >= MAX_PDF_CONVERSION_CALLS_PER_RUN;
           if (webCapReached) {
             payload = {
               ok: false,
               error: 'web_budget_exhausted',
               message: `Лимит веб-вызовов за прогон (${MAX_WEB_TOOL_CALLS_PER_RUN}) исчерпан: новые вызовы web_search/web_fetch отклоняются. Используй уже полученные данные, создай нужный файл компактно (xlsx — 5–20 строк, короткие ячейки; create_xlsx/create_docx/create_pdf/create_pptx) и вызови submit_result.`,
             };
+          } else if (imageCapReached) {
+            payload = {
+              ok: false,
+              error: 'image_budget_exhausted',
+              message: 'Лимит генерации изображений за прогон (' + MAX_IMAGE_TOOL_CALLS_PER_RUN + ') исчерпан: используй уже созданные изображения или продолжай без новых.',
+            };
+          } else if (pdfConversionCapReached) {
+            payload = {
+              ok: false,
+              error: 'conversion_budget_exhausted',
+              message: 'Лимит конвертаций PDF→DOCX за прогон (' + MAX_PDF_CONVERSION_CALLS_PER_RUN + ') исчерпан: используй уже созданный DOCX или продолжай без новых конвертаций.',
+            };
           } else {
             if (isWebTool) webToolCalls += 1;
+            if (isImageTool) imageToolCalls += 1;
+            if (isPdfConversionTool) pdfConversionCalls += 1;
             toolsCalled.push(definition.name);
             const exec = await deps.executeTool(
               definition,

@@ -75,7 +75,7 @@ export const CREATE_DOCX_DESCRIPTION =
   'Создать документ .docx на сервере и вернуть attachment_id. ' +
   'Вход: title, filename (обязательно .docx), sections[] ({heading?, paragraphs?: string[], bullets?: string[]}). ' +
   'После успеха передай attachment_id в submit_result.attachment_ids — путь в бакете модели не возвращается. ' +
-  'Лимиты: до 30 секций, до 50 абзацев/буллетов на секцию, файл до 2 МБ.';
+  'Лимиты: до 30 секций, до 50 абзацев/буллетов на секцию, файл до 10 МБ.';
 
 export interface CreateDocxIssue {
   path: string;
@@ -248,7 +248,7 @@ export function createDocxTool(options: CreateDocxToolOptions): ToolDefinition {
         return {
           ok: false,
           error: 'file_too_large',
-          message: `Документ больше 2 МБ (${bytes.length} байт).`,
+          message: `Документ больше 10 МБ (${bytes.length} байт).`,
         };
       }
       if (!(bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4b)) {

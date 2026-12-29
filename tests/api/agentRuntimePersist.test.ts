@@ -312,8 +312,8 @@ describe('persistRunAttachments: забор по source_path', () => {
     expect(log.uploads).toEqual([]);
   });
 
-  it('файл больше 2 МБ отбрасывается до загрузки', async () => {
-    vi.stubGlobal('fetch', async () => artifactResponse(200, Buffer.alloc(3 * 1024 * 1024, 0x41)));
+  it('файл больше 10 МБ отбрасывается до загрузки', async () => {
+    vi.stubGlobal('fetch', async () => artifactResponse(200, Buffer.alloc(11 * 1024 * 1024, 0x41)));
     const { client, log } = makeClient();
 
     const result = await persistRunAttachments(client, {
@@ -321,7 +321,7 @@ describe('persistRunAttachments: забор по source_path', () => {
       raw: [{ filename: 'huge.csv', source_path: 'huge.csv' }],
     });
 
-    expect(result.failed[0].reason).toMatch(/2MB/);
+    expect(result.failed[0].reason).toMatch(/10MB/);
     expect(log.uploads).toEqual([]);
   });
 

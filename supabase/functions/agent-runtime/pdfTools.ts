@@ -78,7 +78,7 @@ export const CREATE_PDF_DESCRIPTION =
   'Вход: title, filename (обязательно .pdf), sections[] ({heading?, paragraphs?: string[], bullets?: string[]}). ' +
   'Кириллица поддерживается. Если PDF-рендерер недоступен, вернётся печатный .html с тем же attachment_id-контрактом. ' +
   'После успеха передай attachment_id в submit_result.attachment_ids — путь в бакете модели не возвращается. ' +
-  'Лимиты: до 30 секций, до 50 абзацев/буллетов на секцию, файл до 2 МБ.';
+  'Лимиты: до 30 секций, до 50 абзацев/буллетов на секцию, файл до 10 МБ.';
 
 export interface CreatePdfIssue {
   path: string;
@@ -268,7 +268,7 @@ export function createPdfTool(options: CreatePdfToolOptions): ToolDefinition {
         return {
           ok: false,
           error: 'file_too_large',
-          message: `Документ больше 2 МБ (${bytes.length} байт).`,
+          message: `Документ больше 10 МБ (${bytes.length} байт).`,
         };
       }
       if (

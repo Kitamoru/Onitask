@@ -58,6 +58,16 @@ export const RUNTIME_ARTIFACT_TOOL_NAMES = [
 /** Имена веб-инструментов hosted-рантайма (внешние запросы). */
 export const RUNTIME_WEB_TOOL_NAMES = ['web_search', 'web_fetch'] as const;
 
+/** Тяжёлые платформенные инструменты (платные/долгие внешние вызовы). */
+export const RUNTIME_MEDIA_TOOL_NAMES = ['generate_image', 'convert_pdf_to_docx'] as const;
+
+/** Все инструменты, учитываемые минутным лимитом toolExecutor. */
+export const RUNTIME_RATE_LIMITED_TOOL_NAMES = [
+  ...RUNTIME_ARTIFACT_TOOL_NAMES,
+  ...RUNTIME_WEB_TOOL_NAMES,
+  ...RUNTIME_MEDIA_TOOL_NAMES,
+] as const;
+
 export const SUBMIT_RESULT_TOOL: ToolDefinition = {
   name: SUBMIT_RESULT_TOOL_NAME,
   description: SUBMIT_RESULT_DESCRIPTION,

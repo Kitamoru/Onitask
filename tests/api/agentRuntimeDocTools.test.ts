@@ -136,7 +136,7 @@ describe('create_docx: инструмент', () => {
     const badBytes = await badMagic.execute!(ctx as never, validArgs());
     expect(badBytes).toMatchObject({ ok: false, error: 'invalid_docx_bytes' });
 
-    const tooBig = new Uint8Array(2 * 1024 * 1024 + 1);
+    const tooBig = new Uint8Array(10 * 1024 * 1024 + 1);
     tooBig[0] = 0x50;
     tooBig[1] = 0x4b;
     const bigTool = createDocxTool({ render: async () => tooBig });

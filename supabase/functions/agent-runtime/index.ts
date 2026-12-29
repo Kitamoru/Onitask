@@ -380,7 +380,12 @@ async function handleJob(
   }
 
   // 5. Контекст: комментарии и граф связей (данные, а не инструкции — provider.ts).
-  const [{ data: commentsRaw }, { data: subgraphRaw }, { data: workspaceRaw }] = await Promise.all([
+  const [
+    { data: commentsRaw },
+    { data: subgraphRaw },
+    { data: workspaceRaw },
+    attachmentQuery,
+  ] = await Promise.all([
     supabase
       .from('task_comments')
       .select('body, created_at, author_type, author_name')
@@ -389,7 +394,34 @@ async function handleJob(
       .limit(CONTEXT_COMMENTS_LIMIT),
     supabase.rpc('get_task_subgraph', { p_task_id: task.id, p_workspace_id: job.workspace_id }),
     supabase.from('workspaces').select('name, task_prefix').eq('id', job.workspace_id).maybeSingle(),
+    supabase
+      .from('task_attachments')
+      .select('id, filename, mime_type, size_bytes, created_at, author_type, source')
+      .eq('task_id', task.id)
+      .eq('workspace_id', job.workspace_id)
+      .order('created_at', { ascending: false })
+      .limit(20),
   ]);
+
+  if (attachmentQuery?.error) {
+    console.error('[agent-runtime] task_attachments manifest failed:', attachmentQuery.error.message);
+  }
+  const attachments = ((attachmentQuery?.data as Record<string, unknown>[] | null) ?? []).map(
+    (row) => ({
+      id: String(row.id),
+      filename: String(row.filename ?? ''),
+      mime_type: typeof row.mime_type === 'string' ? row.mime_type : null,
+      size_bytes:
+        typeof row.size_bytes === 'number'
+          ? row.size_bytes
+          : Number.isFinite(Number(row.size_bytes))
+            ? Number(row.size_bytes)
+            : null,
+      created_at: typeof row.created_at === 'string' ? row.created_at : null,
+      author_type: typeof row.author_type === 'string' ? row.author_type : null,
+      source: typeof row.source === 'string' ? row.source : null,
+    }),
+  );
 
   const workspaceRow = workspaceRaw as Record<string, unknown> | null;
   const prefix = typeof workspaceRow?.task_prefix === 'string' ? workspaceRow.task_prefix : null;
@@ -430,6 +462,7 @@ async function handleJob(
     },
     comments,
     subgraph: toArray(subgraphRaw) as Record<string, unknown>[],
+    attachments,
     checkpoint: buildCheckpointContext(task.metadata),
     checkpointPolicy,
   };

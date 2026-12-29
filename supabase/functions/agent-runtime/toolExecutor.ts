@@ -8,8 +8,7 @@
 //  • ошибки инструмента возвращаются как tool-результат, а не роняют прогон.
 
 import {
-  RUNTIME_ARTIFACT_TOOL_NAMES,
-  RUNTIME_WEB_TOOL_NAMES,
+  RUNTIME_RATE_LIMITED_TOOL_NAMES,
   formatToolError,
   type ToolContext,
   type ToolDefinition,
@@ -96,7 +95,7 @@ async function defaultCheckRateLimit(
       .select('id', { count: 'exact', head: true })
       .eq('workspace_id', ctx.workspaceId)
       .eq('agent_name', ctx.agentName)
-      .in('tool', [...RUNTIME_ARTIFACT_TOOL_NAMES, ...RUNTIME_WEB_TOOL_NAMES])
+      .in('tool', [...RUNTIME_RATE_LIMITED_TOOL_NAMES])
       .gte('created_at', since);
     if (error) {
       // Fail-open, как checkAgentRequestRateLimit: сбой счётчика не должен

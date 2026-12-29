@@ -22,7 +22,7 @@ import {
 } from './attachments.ts';
 
 /** Потолок забора: ровно лимит бакета task-attachments (file_size_limit). */
-export const MAX_ARTIFACT_BYTES = 2 * 1024 * 1024;
+export const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
 /** Таймаут одного GET. Согласовано с потолком прогона, но не занимает его. */
 const ARTIFACT_FETCH_TIMEOUT_MS = 15_000;
 
@@ -83,7 +83,7 @@ export async function fetchArtifactBytes(
     const bytes = new Uint8Array(await res.arrayBuffer());
     if (bytes.length === 0) return { error: 'artifact is empty' };
     if (bytes.length > MAX_ARTIFACT_BYTES) {
-      return { error: `artifact is larger than the 2MB bucket limit (${bytes.length} bytes)` };
+      return { error: `artifact is larger than the 10MB bucket limit (${bytes.length} bytes)` };
     }
     return { bytes };
   } catch (err) {
@@ -305,7 +305,7 @@ export async function uploadGeneratedArtifact(
   if (opts.bytes.length > MAX_ARTIFACT_BYTES) {
     return {
       ok: false,
-      error: `artifact is larger than the 2MB bucket limit (${opts.bytes.length} bytes)`,
+      error: `artifact is larger than the 10MB bucket limit (${opts.bytes.length} bytes)`,
     };
   }
   const mime = EXTENSION_MIME[ext] ?? 'application/octet-stream';

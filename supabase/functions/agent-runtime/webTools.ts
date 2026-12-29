@@ -175,7 +175,7 @@ export function validateWebSearchArgs(raw: unknown): WebToolValidation<WebSearch
   return { ok: true, value: { query, maxResults } };
 }
 
-function isBlockedHostname(hostname: string): boolean {
+export function isBlockedHostname(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (!host) return true;
   if (
@@ -554,7 +554,7 @@ function isIpLiteral(hostname: string): boolean {
   return /^(\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':');
 }
 
-async function defaultResolveHosts(hostname: string): Promise<string[]> {
+export async function defaultResolveHosts(hostname: string): Promise<string[]> {
   const denoGlobal = (globalThis as { Deno?: { resolveDns?: (host: string, type: string) => Promise<string[]> } }).Deno;
   if (!denoGlobal || typeof denoGlobal.resolveDns !== 'function') return [];
   if (isIpLiteral(hostname)) return [hostname];
@@ -565,7 +565,7 @@ async function defaultResolveHosts(hostname: string): Promise<string[]> {
   return [...a, ...aaaa];
 }
 
-async function blockedResolvedHost(
+export async function blockedResolvedHost(
   hostname: string,
   resolveHosts: (hostname: string) => Promise<string[]>,
 ): Promise<string | null> {

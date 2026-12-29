@@ -94,7 +94,7 @@ export const CREATE_XLSX_DESCRIPTION =
   'Вход: filename (обязательно .xlsx), sheets[] ({ name, headers?: string[], rows: (string|number|boolean|null)[][] }). ' +
   'После успеха передай attachment_id в submit_result.attachment_ids — путь в бакете модели не возвращается. ' +
   'Пиши компактно: для обзоров/подборок обычно 5–20 строк и короткие ячейки (до 150 символов), подробности — в тексте результата. ' +
-  'Лимиты: до 10 листов, 1000 строк и 50 колонок на лист, 5000 ячеек и 50 000 символов суммарно, файл до 2 МБ.';
+  'Лимиты: до 10 листов, 1000 строк и 50 колонок на лист, 5000 ячеек и 50 000 символов суммарно, файл до 10 МБ.';
 
 export interface CreateXlsxIssue {
   path: string;
@@ -333,7 +333,7 @@ export function createXlsxTool(options: CreateXlsxToolOptions): ToolDefinition {
         return {
           ok: false,
           error: 'file_too_large',
-          message: `Книга больше 2 МБ (${bytes.length} байт).`,
+          message: `Книга больше 10 МБ (${bytes.length} байт).`,
         };
       }
       if (!(bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04)) {
