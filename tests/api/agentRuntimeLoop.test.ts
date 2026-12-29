@@ -745,7 +745,8 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     expect(outcome.ok).toBe(true);
     expect(execute).toHaveBeenCalledTimes(6);
     expect(toolsSeen[5]).toContain('web_search');
-    expect(toolsSeen[6]).not.toContain('web_search');
+    // набор tools не меняется посреди диалога (провайдеры могут зависать)
+    expect(toolsSeen[6]).toContain('web_search');
     expect(toolsSeen[6]).toContain('submit_result');
     const seventhMessages = messagesOf(chatRound, 6);
     const lastTool = seventhMessages.filter((m) => m.role === 'tool').at(-1);

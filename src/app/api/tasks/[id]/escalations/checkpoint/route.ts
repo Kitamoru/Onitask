@@ -169,6 +169,36 @@ export async function POST(
       return NextResponse.json({ error: 'Не удалось выполнить действие контрольной точки' }, { status: 500 });
     }
 
+    // Успешное решение контрольной точки снимает escalation-карточку; старые
+    // failed-прогоны этой задачи не должны всплывать в «Требует внимания» снова
+    // (та же логика, что в escalations/retry).
+    try {
+      const nowIso = new Date().toISOString();
+      const { data: failedRunRows } = await supabase
+        .from('agent_runs')
+        .select('id')
+        .eq('workspace_id', task.workspace_id)
+        .eq('task_id', taskId)
+        .eq('status', 'failed');
+      const failedRunIds = ((failedRunRows ?? []) as Array<{ id: string }>).map((run) => run.id);
+      if (failedRunIds.length > 0) {
+        const { error: stateError } = await (supabase as any).from('attention_item_state').upsert(
+          failedRunIds.map((runId) => ({
+            workspace_id: task.workspace_id,
+            item_kind: 'failed',
+            item_ref: runId,
+            processed_at: nowIso,
+            processed_by: actor.id,
+            updated_at: nowIso,
+          })),
+          { onConflict: 'workspace_id,item_kind,item_ref' },
+        );
+        if (stateError) console.error('escalations/checkpoint: failed attention state upsert error', stateError);
+      }
+    } catch (cleanupError) {
+      console.error('escalations/checkpoint: failed attention state cleanup error', cleanupError);
+    }
+
     try {
       await supabase.channel('flowboard-metrics').httpSend('task_changed', {
         workspace_id: task.workspace_id,

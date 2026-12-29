@@ -6,6 +6,7 @@ import {
   parseBingResults,
   parseDuckDuckGoLiteResults,
   parseDuckDuckGoResults,
+  parseWikipediaSearchResults,
   validateWebFetchArgs,
   validateWebSearchArgs,
 } from '../../supabase/functions/agent-runtime/webTools';
@@ -92,6 +93,8 @@ describe('web_search: DuckDuckGo Lite, резерв DDG HTML и Bing', () => {
     ddgLiteEndpoint: 'https://lite.test/lite/',
     searchEndpoint: 'https://search.test/html/',
     bingEndpoint: 'https://bing.test/search',
+    wikiRuEndpoint: 'https://wiki-ru.test/w/api.php',
+    wikiEnEndpoint: 'https://wiki-en.test/w/api.php',
   };
 
   it('парсит DuckDuckGo Lite: результат + сниппет из table и лимит', () => {
@@ -154,10 +157,43 @@ describe('web_search: DuckDuckGo Lite, резерв DDG HTML и Bing', () => {
     expect(String(init.body)).toContain('q=' + encodeURIComponent('цены на мандарины'));
   });
 
-  it('если DDG пуст — Bing как последний резерв, но нерелевантные результаты отбрасываются', async () => {
+  it('если DDG пуст — Wikipedia отвечает раньше Bing и возвращает статьи', async () => {
+    const WIKI_JSON = JSON.stringify({
+      query: {
+        search: [
+          {
+            title: 'Мандарин',
+            snippet: '<span class="searchmatch">Мандарин</span> — вечнозелёное дерево, вид рода Цитрус.',
+          },
+        ],
+      },
+    });
     const fetchMock = vi.fn(async (url: string) => {
       if (url.startsWith('https://lite.test/lite/')) return htmlResponse('<html></html>');
       if (url.startsWith('https://search.test/html/')) return htmlResponse('<html></html>');
+      if (url.startsWith('https://wiki-ru.test/w/api.php')) return htmlResponse(WIKI_JSON);
+      return htmlResponse('<html></html>');
+    });
+    const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch, ...searchOptions });
+    const res = await tool.execute!(makeCtx() as never, { query: 'сорта мандаринов', max_results: 5 });
+    expect(res.ok).toBe(true);
+    expect(res.provider).toBe('wikipedia');
+    expect(res.results).toEqual([
+      {
+        title: 'Мандарин',
+        url: 'https://ru.wikipedia.org/wiki/%D0%9C%D0%B0%D0%BD%D0%B4%D0%B0%D1%80%D0%B8%D0%BD',
+        snippet: 'Мандарин — вечнозелёное дерево, вид рода Цитрус.',
+      },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(String(fetchMock.mock.calls[2][0])).toContain('list=search');
+  });
+
+  it('если DDG и Wikipedia пусты — Bing как последний резерв, но нерелевантные результаты отбрасываются', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.startsWith('https://lite.test/lite/')) return htmlResponse('<html></html>');
+      if (url.startsWith('https://search.test/html/')) return htmlResponse('<html></html>');
+      if (url.includes('wiki')) return htmlResponse('{"query":{"search":[]}}');
       return htmlResponse(BING_HTML);
     });
     const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch, ...searchOptions });
@@ -167,15 +203,63 @@ describe('web_search: DuckDuckGo Lite, резерв DDG HTML и Bing', () => {
     expect(res.results).toEqual([
       { title: 'Мандарины & цены', url: 'https://lenta.example/mandariny', snippet: 'Цены за кг в СПб' },
     ]);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(String(fetchMock.mock.calls[3][0])).toContain('mkt=en-US');
+  });
+
+  it('Bing-мусор с одним случайным совпадением токена не проходит фильтр', async () => {
+    const JUNK_BING = [
+      '<ol><li class="b_algo"><h2><a href="https://www.bestbuy.com/">Best Buy | Official Online Store</a></h2>',
+      '<p>Shop Best Buy for electronics, computers and appliances.</p></li></ol>',
+    ].join('');
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('wiki')) return htmlResponse('{"query":{"search":[]}}');
+      if (url.startsWith('https://bing.test/search')) return htmlResponse(JUNK_BING);
+      return htmlResponse('<html></html>');
+    });
+    const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch, ...searchOptions });
+    const res = await tool.execute!(
+      makeCtx() as never,
+      { query: 'best mandarin varieties ranking review', max_results: 5 },
+    );
+    expect(res).toMatchObject({ ok: false, error: 'no_results' });
+  });
+
+  it('пустая выдача всех источников — ошибка no_results, а не ok=true', async () => {
+    const fetchMock = vi.fn(async () => htmlResponse('<html></html>', { status: 202 }));
+    const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch, ...searchOptions });
+    const res = await tool.execute!(makeCtx() as never, { query: 'цены на мандарины' });
+    expect(res).toMatchObject({ ok: false, error: 'no_results' });
   });
 
   it('HTTP-ошибка всех поисковиков возвращается как tool error', async () => {
     const fetchMock = vi.fn(async () => htmlResponse('blocked', { status: 429, headers: { 'content-type': 'text/plain' } }));
-    const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch });
+    const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch, ...searchOptions });
     const res = await tool.execute!(makeCtx() as never, { query: 'цены' });
     expect(res).toMatchObject({ ok: false, error: 'search_failed', status: 429 });
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('parseWikipediaSearchResults: ссылки, очистка HTML и лимит', () => {
+    const parsed = parseWikipediaSearchResults(
+      JSON.stringify({
+        query: {
+          search: [
+            { title: 'Сорта мандаринов', snippet: '<b>Мандарин</b> &amp; сорта' },
+            { title: 'Клементин', snippet: 'Гибрид' },
+          ],
+        },
+      }),
+      1,
+      'ru',
+    );
+    expect(parsed).toEqual([
+      {
+        title: 'Сорта мандаринов',
+        url: 'https://ru.wikipedia.org/wiki/%D0%A1%D0%BE%D1%80%D1%82%D0%B0_%D0%BC%D0%B0%D0%BD%D0%B4%D0%B0%D1%80%D0%B8%D0%BD%D0%BE%D0%B2',
+        snippet: 'Мандарин & сорта',
+      },
+    ]);
   });
 });
 

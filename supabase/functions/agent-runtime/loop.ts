@@ -457,17 +457,16 @@ export async function runAgentWithTools(
     }
 
     let callTimeout = Math.min(perCallTimeoutMs, remainingBeforeCall);
-    const roundTools =
-      webToolCalls >= MAX_WEB_TOOL_CALLS_PER_RUN
-        ? openAiTools.filter((tool) => !webToolNames.includes(tool.function.name))
-        : openAiTools;
     let roundResult: ProviderRoundOutcome | ProviderFailure;
     for (;;) {
       try {
         roundResult = await deps.chatRound({
           request,
           messages,
-          tools: roundTools,
+          // Набор инструментов не меняем посреди диалога: провайдеры
+          // (MiniMax) могут зависать на смене tools. Лимит веб-вызовов
+          // обеспечивается отказом в исполнении ниже (web_budget_exhausted).
+          tools: openAiTools,
           timeoutMs: callTimeout,
         });
       } catch (err) {

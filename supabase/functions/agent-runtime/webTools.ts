@@ -15,6 +15,8 @@ export const WEB_FETCH_TOOL_NAME = 'web_fetch';
 const DEFAULT_DDG_LITE_ENDPOINT = 'https://lite.duckduckgo.com/lite/';
 const DEFAULT_SEARCH_ENDPOINT = 'https://html.duckduckgo.com/html/';
 const DEFAULT_BING_ENDPOINT = 'https://www.bing.com/search';
+const DEFAULT_WIKI_RU_ENDPOINT = 'https://ru.wikipedia.org/w/api.php';
+const DEFAULT_WIKI_EN_ENDPOINT = 'https://en.wikipedia.org/w/api.php';
 const SEARCH_TIMEOUT_MS = 4_000;
 /** Общий потолок одного web_search со всеми резервными источниками. */
 const SEARCH_TOTAL_TIMEOUT_MS = 12_000;
@@ -88,6 +90,8 @@ export interface WebToolsOptions {
   ddgLiteEndpoint?: string;
   searchEndpoint?: string;
   bingEndpoint?: string;
+  wikiRuEndpoint?: string;
+  wikiEnEndpoint?: string;
   /** Таймаут одного источника поиска (по умолчанию 4 с). */
   searchTimeoutMs?: number;
   /** Общий таймаут одного web_search со всеми резервными источниками. */
@@ -388,11 +392,47 @@ export function parseDuckDuckGoLiteResults(html: string, limit: number): WebSear
   return results;
 }
 
+export function parseWikipediaSearchResults(
+  jsonText: string,
+  limit: number,
+  lang: 'ru' | 'en',
+): WebSearchResult[] {
+  try {
+    const payload = JSON.parse(jsonText) as {
+      query?: { search?: Array<{ title?: unknown; snippet?: unknown }> };
+    };
+    const rows = Array.isArray(payload.query?.search) ? payload.query.search : [];
+    const results: WebSearchResult[] = [];
+    for (const row of rows) {
+      if (results.length >= limit) break;
+      const title = typeof row.title === 'string' ? row.title.trim() : '';
+      if (!title) continue;
+      const snippet =
+        typeof row.snippet === 'string'
+          ? normalizeWhitespace(stripTags(decodeHtmlEntities(row.snippet)))
+          : '';
+      results.push({
+        title,
+        url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`,
+        snippet,
+      });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 function isRelevantSearchResult(result: WebSearchResult, query: string): boolean {
   const tokens = (query.toLowerCase().match(/[a-zа-яё0-9]+/gi) ?? []).filter((token) => token.length >= 3);
   if (tokens.length === 0) return true;
   const haystack = `${result.title} ${result.snippet} ${result.url}`.toLowerCase();
-  return tokens.some((token) => haystack.includes(token.slice(0, Math.min(5, token.length))));
+  const matched = tokens.filter((token) =>
+    haystack.includes(token.slice(0, Math.min(5, token.length))),
+  ).length;
+  // Одно случайное совпадение («best» → Best Buy) — ещё не релевантность.
+  const required = tokens.length >= 3 ? 2 : 1;
+  return matched >= required;
 }
 
 export function parseBingResults(html: string, limit: number): WebSearchResult[] {
@@ -561,6 +601,8 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
   const liteEndpoint = options.ddgLiteEndpoint ?? DEFAULT_DDG_LITE_ENDPOINT;
   const endpoint = options.searchEndpoint ?? DEFAULT_SEARCH_ENDPOINT;
   const bingEndpoint = options.bingEndpoint ?? DEFAULT_BING_ENDPOINT;
+  const wikiRuEndpoint = options.wikiRuEndpoint ?? DEFAULT_WIKI_RU_ENDPOINT;
+  const wikiEnEndpoint = options.wikiEnEndpoint ?? DEFAULT_WIKI_EN_ENDPOINT;
   const attemptTimeoutMs = options.searchTimeoutMs ?? SEARCH_TIMEOUT_MS;
   const totalTimeoutMs = options.searchTotalTimeoutMs ?? SEARCH_TOTAL_TIMEOUT_MS;
   return {
@@ -658,16 +700,59 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
         }
       }
 
-      // 3) Bing HTML — последний резерв. С части IP Bing отдаёт нерелевантный
+      // 3) Wikipedia Search API — надёжный резерв для справочных запросов:
+      //    DDG с datacenter-IP часто отдаёт 202-заглушку, а Bing — мусор.
+      const wikiLang: 'ru' | 'en' = /[\u0400-\u04FF]/.test(query) ? 'ru' : 'en';
+      const wikiEndpoint = wikiLang === 'ru' ? wikiRuEndpoint : wikiEnEndpoint;
+      const wikiBudget = attemptBudgetMs();
+      if (wikiBudget <= 0) {
+        attempts.push({ provider: 'wikipedia', error: 'timeout' });
+      } else {
+        try {
+          const res = await fetchTextWithTimeout(
+            fetchImpl,
+            `${wikiEndpoint}?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=${maxResults}&format=json&utf8=1&srprop=snippet`,
+            {
+              method: 'GET',
+              headers: {
+                'User-Agent': USER_AGENT,
+                Accept: 'application/json',
+              },
+              redirect: 'manual',
+            },
+            wikiBudget,
+            SEARCH_MAX_BYTES,
+          );
+          lastStatus = res.status;
+          if (res.ok) {
+            const results = parseWikipediaSearchResults(res.text, maxResults, wikiLang);
+            if (results.length > 0) return { ok: true, query, results, provider: 'wikipedia' };
+            sawEmptySuccess = true;
+            attempts.push({ provider: 'wikipedia', status: res.status, error: 'no_results' });
+          } else {
+            attempts.push({ provider: 'wikipedia', status: res.status, error: 'http_error' });
+          }
+        } catch (err) {
+          attempts.push({
+            provider: 'wikipedia',
+            error: isAbortError(err) ? 'timeout' : 'unreachable',
+          });
+        }
+      }
+
+      // 4) Bing HTML — последний резерв. С части IP Bing отдаёт нерелевантный
       //    мусор (Mail.ru/RUTUBE), поэтому результаты фильтруются по словам запроса.
       const bingBudget = attemptBudgetMs();
       if (bingBudget <= 0) {
         attempts.push({ provider: 'bing', error: 'timeout' });
       } else {
         try {
+          // mkt=ru-RU у Bing отдаёт страницу без блоков b_algo (0 результатов);
+          // en-US возвращает обычную выдачу и для русских запросов, а фильтр
+          // релевантности ниже отсекает мусор.
           const res = await fetchTextWithTimeout(
             fetchImpl,
-            `${bingEndpoint}?q=${encodeURIComponent(query)}&setlang=ru&mkt=ru-RU&cc=RU`,
+            `${bingEndpoint}?q=${encodeURIComponent(query)}&setlang=en&mkt=en-US`,
             {
               method: 'GET',
               headers: {
@@ -700,11 +785,11 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
 
       if (sawEmptySuccess) {
         return {
-          ok: true,
-          query,
-          results: [],
-          provider: attempts[attempts.length - 1]?.provider ?? null,
-          note: 'Поиск не вернул результатов.',
+          ok: false,
+          error: 'no_results',
+          status: lastStatus,
+          message: 'Поиск не вернул результатов. Не повторяй тот же запрос — используй доступные данные или другой источник.',
+          attempts,
         };
       }
       return {
