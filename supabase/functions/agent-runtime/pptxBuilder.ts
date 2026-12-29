@@ -20,6 +20,7 @@ import {
   type PptxLayoutName,
 } from './pptxLayouts.ts';
 import { PPTX_MASTERS, definePptxMasters } from './pptxMasters.ts';
+import { resolvePptxIcon, type PptxIconName } from './pptxIcons.ts';
 
 export type PptxSlideLayout = PptxLayoutName;
 
@@ -31,12 +32,14 @@ export interface PptxBullet {
 export interface PptxColumn {
   heading: string;
   bullets?: string[];
+  icon?: PptxIconName;
 }
 
 export interface PptxMetric {
   label: string;
   value: string;
   hint?: string;
+  icon?: PptxIconName;
 }
 
 export interface PptxStep {
@@ -154,6 +157,26 @@ function addAccentBar(slide: any, x: number, y: number, w: number, h: number, co
   });
 }
 
+function addIconTile(slide: any, theme: PptxTheme, dataUri: string, box: Box, color: string) {
+  slide.addShape('roundRect', {
+    x: box.x,
+    y: box.y,
+    w: box.w,
+    h: box.h,
+    rectRadius: 0.18,
+    fill: { color },
+    line: { color, transparency: 100 },
+  });
+  const inset = Math.max(0.06, box.w * 0.2);
+  slide.addImage({
+    data: dataUri,
+    x: box.x + inset,
+    y: box.y + inset,
+    w: box.w - inset * 2,
+    h: box.h - inset * 2,
+  });
+}
+
 function addCard(
   slide: any,
   theme: PptxTheme,
@@ -166,7 +189,7 @@ function addCard(
     w: box.w,
     h: box.h,
     rectRadius: theme.radius.card,
-    fill: { color: options.fill ?? theme.surface },
+    fill: { color: options.fill ?? theme.surfaceAlt },
     line: { color: options.line ?? theme.border, width: 0.75 },
   });
 }
@@ -265,7 +288,7 @@ function addContentHeader(
       [15, 14, 13, 12],
     );
   }
-  return subheading ? 1.95 : heading ? 1.65 : 1.4;
+  return subheading ? 1.93 : heading ? 1.72 : 1.45;
 }
 
 function addBulletList(
@@ -429,6 +452,15 @@ function buildSection(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme, in
 }
 
 function buildClosing(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
+  const bullets = bulletList(slideDef.bullets);
+  if (bullets.length > 0) {
+    const contentSlide = addSlide(pptx, PPTX_MASTERS.CONTENT, theme);
+    const top = addContentHeader(contentSlide, theme, slideDef.heading ?? 'Вывод', slideDef.subheading);
+    addBulletList(contentSlide, theme, bullets, contentArea(top), {
+      candidates: [17, 16, 15, 14, 13, 12, 11],
+    });
+    return contentSlide;
+  }
   const slide = addSlide(pptx, PPTX_MASTERS.CLOSING, theme);
   addFittedPlaceholder(
     slide,
@@ -502,19 +534,34 @@ function buildTwoColumn(
   const gap = theme.spacing.gap;
   const cardW = columns.length === 1 ? totalW : (totalW - gap) / 2;
   const cardTop = top + 0.05;
-  const cardH = Math.max(1.8, 6.75 - cardTop);
+  const cardH = Math.max(1.8, 6.7 - cardTop);
   const pad = theme.spacing.cardPad;
+  const defaultIcons: PptxIconName[] = ['check', 'scale'];
   columns.forEach((column, idx) => {
     const x = pageX + idx * (cardW + gap);
     const accent = isComparison && idx === 1 ? theme.accent : idx === 0 ? theme.primary : theme.accent;
     addCard(slide, theme, { x, y: cardTop, w: cardW, h: cardH });
-    addAccentBar(slide, x + pad, cardTop + 0.28, 0.6, 0.1, accent);
+    let headingX = x + pad;
+    let headingW = cardW - pad * 2;
+    if (isComparison) {
+      addIconTile(
+        slide,
+        theme,
+        resolvePptxIcon(column.icon, defaultIcons[idx % defaultIcons.length]),
+        { x: x + pad, y: cardTop + 0.34, w: 0.46, h: 0.46 },
+        accent,
+      );
+      headingX = x + pad + 0.6;
+      headingW = cardW - pad * 2 - 0.6;
+    } else {
+      addAccentBar(slide, x + pad, cardTop + 0.28, 0.6, 0.1, accent);
+    }
     addFittedText(
       slide,
       column.heading,
-      { x: x + pad, y: cardTop + 0.45, w: cardW - pad * 2, h: 0.65 },
+      { x: headingX, y: cardTop + 0.38, w: headingW, h: 0.7 },
       { fontFace: theme.titleFont, color: accent, bold: true, valign: 'top' },
-      [20, 18, 16, 15, 14, 13],
+      [19, 18, 17, 16, 15, 14, 13],
     );
     const bullets = bulletList(column.bullets);
     if (bullets.length > 0) {
@@ -522,8 +569,8 @@ function buildTwoColumn(
         slide,
         theme,
         bullets,
-        { x: x + pad, y: cardTop + 1.2, w: cardW - pad * 2, h: cardH - 1.45 },
-        { candidates: [15, 14, 13, 12, 11, 10] },
+        { x: x + pad, y: cardTop + 1.32, w: cardW - pad * 2, h: cardH - 1.55 },
+        { candidates: [16, 15, 14, 13, 12, 11, 10] },
       );
     }
   });
@@ -540,19 +587,26 @@ function buildKpi(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
   const gap = theme.spacing.gap;
   const n = metrics.length;
   const cardW = (totalW - gap * (n - 1)) / n;
-  const cardTop = top + 0.1;
-  const cardH = Math.max(2.6, Math.min(4.9, 6.65 - cardTop));
+  const cardTop = top + 0.08;
+  const cardH = Math.max(2.8, Math.min(4.9, 6.65 - cardTop));
   const pad = theme.spacing.cardPad;
+  const defaultIcons: PptxIconName[] = ['trend', 'card', 'star', 'calendar'];
   metrics.forEach((metric, idx) => {
     const x = pageX + idx * (cardW + gap);
     const innerW = cardW - pad * 2;
     const accent = idx % 2 === 0 ? theme.primary : theme.accent;
     addCard(slide, theme, { x, y: cardTop, w: cardW, h: cardH });
-    addAccentBar(slide, x + pad, cardTop + 0.32, 0.55, 0.1, accent);
+    addIconTile(
+      slide,
+      theme,
+      resolvePptxIcon(metric.icon, defaultIcons[idx % defaultIcons.length]),
+      { x: x + pad, y: cardTop + 0.28, w: 0.5, h: 0.5 },
+      accent,
+    );
     addFittedText(
       slide,
       String(metric.value ?? ''),
-      { x: x + pad, y: cardTop + 0.55, w: innerW, h: 1.05 },
+      { x: x + pad, y: cardTop + 0.92, w: innerW, h: 1.0 },
       { fontFace: theme.titleFont, color: accent, bold: true, valign: 'middle' },
       [theme.typeScale.metric, 30, 26, 22, 18],
       { charFactor: 0.58, valign: 'middle' },
@@ -560,7 +614,7 @@ function buildKpi(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
     addFittedText(
       slide,
       String(metric.label ?? ''),
-      { x: x + pad, y: cardTop + 1.75, w: innerW, h: 0.85 },
+      { x: x + pad, y: cardTop + 2.02, w: innerW, h: 0.85 },
       { fontFace: theme.titleFont, color: theme.text, bold: true, valign: 'top' },
       [16, 15, 14, 13, 12],
     );
@@ -568,8 +622,8 @@ function buildKpi(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
       addFittedText(
         slide,
         String(metric.hint),
-        { x: x + pad, y: cardTop + 2.65, w: innerW, h: Math.max(0.8, cardH - 2.95) },
-        { fontFace: theme.bodyFont, color: theme.muted, valign: 'top' },
+        { x: x + pad, y: cardTop + 2.9, w: innerW, h: Math.max(0.74, cardH - 3.15) },
+        { fontFace: theme.bodyFont, color: theme.text, valign: 'top' },
         [12, 11, 10],
       );
     }
@@ -587,8 +641,8 @@ function buildProcess(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
   const gap = theme.spacing.gap;
   const n = steps.length;
   const cardW = (totalW - gap * (n - 1)) / n;
-  const cardTop = top + 0.1;
-  const cardH = Math.max(3.0, Math.min(4.6, 6.65 - cardTop));
+  const cardTop = top + 0.12;
+  const cardH = Math.max(2.8, Math.min(4.4, 6.55 - cardTop));
   const pad = Math.min(theme.spacing.cardPad, Math.max(0.18, cardW * 0.1));
   if (n > 1) {
     slide.addShape('line', {
@@ -602,22 +656,23 @@ function buildProcess(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
   steps.forEach((step, idx) => {
     const x = pageX + idx * (cardW + gap);
     const innerW = cardW - pad * 2;
+    const accent = idx % 2 === 0 ? theme.primary : theme.accent;
     addCard(slide, theme, { x, y: cardTop, w: cardW, h: cardH });
     slide.addShape('ellipse', {
       x: x + pad,
-      y: cardTop + 0.32,
+      y: cardTop + 0.3,
       w: 0.55,
       h: 0.55,
-      fill: { color: theme.primary },
-      line: { color: theme.primary, transparency: 100 },
+      fill: { color: accent },
+      line: { color: accent, transparency: 100 },
     });
     slide.addText(String(idx + 1), {
       x: x + pad,
-      y: cardTop + 0.32,
+      y: cardTop + 0.3,
       w: 0.55,
       h: 0.55,
       fontFace: theme.titleFont,
-      fontSize: 15,
+      fontSize: 16,
       bold: true,
       color: theme.onPrimary,
       align: 'center',
@@ -627,17 +682,17 @@ function buildProcess(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
     addFittedText(
       slide,
       String(step.title ?? ''),
-      { x: x + pad, y: cardTop + 1.08, w: innerW, h: 0.95 },
+      { x: x + pad, y: cardTop + 1.02, w: innerW, h: 0.9 },
       { fontFace: theme.titleFont, color: theme.text, bold: true, valign: 'top' },
-      [17, 16, 15, 14, 13],
+      [18, 17, 16, 15, 14, 13],
     );
     if (step.text) {
       addFittedText(
         slide,
         String(step.text),
-        { x: x + pad, y: cardTop + 2.1, w: innerW, h: Math.max(0.8, cardH - 2.35) },
-        { fontFace: theme.bodyFont, color: theme.muted, valign: 'top' },
-        [13, 12, 11, 10, 9.5],
+        { x: x + pad, y: cardTop + 1.95, w: innerW, h: Math.max(0.8, cardH - 2.2) },
+        { fontFace: theme.bodyFont, color: theme.text, valign: 'top' },
+        [15, 14, 13, 12, 11, 10],
       );
     }
   });
@@ -724,11 +779,159 @@ function buildTable(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
   return slide;
 }
 
+function formatAxisValue(value: number): string {
+  const abs = Math.abs(value);
+  if (abs >= 1000000) return (value / 1000000).toFixed(1).replace('.0', '') + 'M';
+  if (abs >= 1000) return (value / 1000).toFixed(abs >= 10000 ? 0 : 1).replace('.0', '') + 'k';
+  return String(Math.round(value));
+}
+
+function buildBarChartShapes(slide: any, theme: PptxTheme, chart: PptxChart, box: Box) {
+  addCard(slide, theme, box, { fill: theme.surface, line: theme.border });
+  const pad = 0.3;
+  let topY = box.y + pad;
+  if (chart.title) {
+    addFittedText(
+      slide,
+      chart.title,
+      { x: box.x + pad, y: topY, w: box.w - pad * 2, h: 0.36 },
+      { fontFace: theme.titleFont, color: theme.text, bold: true, align: 'center', valign: 'top' },
+      [15, 14, 13, 12],
+    );
+    topY += 0.44;
+  }
+  const multi = chart.series.length > 1;
+  const legendH = multi ? 0.36 : 0.1;
+  const labelH = 0.3;
+  const yLabelW = 0.55;
+  const plotX = box.x + pad + yLabelW;
+  const plotW = Math.max(1.0, box.w - pad * 2 - yLabelW);
+  const plotY = topY + 0.18;
+  const plotH = Math.max(0.8, box.y + box.h - pad - legendH - labelH - plotY);
+  const allValues: number[] = [];
+  for (const s of chart.series) for (const v of s.values) if (Number.isFinite(v)) allValues.push(v);
+  const maxRaw = Math.max(...allValues, 0);
+  const maxV = maxRaw > 0 ? maxRaw * 1.15 : 1;
+  const ticks = 4;
+  for (let t = 0; t <= ticks; t += 1) {
+    const y = plotY + plotH * (1 - t / ticks);
+    if (t > 0) {
+      slide.addShape('line', {
+        x: plotX,
+        y,
+        w: plotW,
+        h: 0,
+        line: { color: theme.border, width: 0.5, transparency: 60 },
+      });
+    }
+    slide.addText(formatAxisValue(maxV * (t / ticks)), {
+      x: box.x + pad,
+      y: y - 0.12,
+      w: yLabelW - 0.08,
+      h: 0.24,
+      fontFace: theme.bodyFont,
+      fontSize: 8.5,
+      color: theme.muted,
+      align: 'right',
+      margin: 0,
+    });
+  }
+  slide.addShape('line', {
+    x: plotX,
+    y: plotY + plotH,
+    w: plotW,
+    h: 0,
+    line: { color: theme.border, width: 1 },
+  });
+  const labels = chart.labels;
+  const groupW = plotW / Math.max(1, labels.length);
+  const innerGap = groupW * 0.16;
+  const barAreaW = Math.max(0.05, groupW - innerGap * 2);
+  const seriesCount = Math.max(1, chart.series.length);
+  const barGap = seriesCount > 1 ? barAreaW * 0.08 : 0;
+  const barW = Math.max(0.02, (barAreaW - barGap * (seriesCount - 1)) / seriesCount);
+  const showValues = labels.length * seriesCount <= 24;
+  labels.forEach((label, i) => {
+    chart.series.forEach((series, j) => {
+      const raw = Number(series.values[i] ?? 0);
+      const val = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+      const h = Math.max(0.02, (val / maxV) * plotH);
+      const x = plotX + i * groupW + innerGap + j * (barW + barGap);
+      const y = plotY + plotH - h;
+      const color = theme.chartColors[j % theme.chartColors.length];
+      slide.addShape('rect', {
+        x,
+        y,
+        w: barW,
+        h,
+        fill: { color },
+        line: { color, transparency: 100 },
+      });
+      if (showValues) {
+        slide.addText(String(val), {
+          x: x - 0.06,
+          y: y - 0.22,
+          w: barW + 0.12,
+          h: 0.2,
+          fontFace: theme.bodyFont,
+          fontSize: 8,
+          color: theme.text,
+          align: 'center',
+          margin: 0,
+        });
+      }
+    });
+    addFittedText(
+      slide,
+      label,
+      { x: plotX + i * groupW, y: plotY + plotH + 0.06, w: groupW, h: labelH - 0.06 },
+      { fontFace: theme.bodyFont, color: theme.text, align: 'center', valign: 'top' },
+      [10, 9, 8, 7.5],
+    );
+  });
+  if (multi) {
+    const legendY = box.y + box.h - pad - 0.22;
+    const itemW = Math.max(0.9, Math.min(2.0, plotW / seriesCount));
+    const legendW = itemW * seriesCount;
+    let lx = box.x + Math.max(pad, (box.w - legendW) / 2);
+    chart.series.forEach((series, j) => {
+      const color = theme.chartColors[j % theme.chartColors.length];
+      slide.addShape('rect', {
+        x: lx,
+        y: legendY + 0.07,
+        w: 0.12,
+        h: 0.12,
+        fill: { color },
+        line: { color, transparency: 100 },
+      });
+      addFittedText(
+        slide,
+        series.name,
+        { x: lx + 0.17, y: legendY - 0.02, w: itemW - 0.22, h: 0.28 },
+        { fontFace: theme.bodyFont, color: theme.text, valign: 'middle' },
+        [10, 9, 8.5, 8],
+      );
+      lx += itemW;
+    });
+  }
+}
+
 function buildChart(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
   const slide = addSlide(pptx, PPTX_MASTERS.CHART, theme);
   const top = addContentHeader(slide, theme, slideDef.heading, slideDef.subheading);
   const chart = slideDef.chart;
   if (!chart) return slide;
+  const pageX = theme.spacing.pageX;
+  const totalW = PPTX_SLIDE.w - pageX * 2;
+  if (chart.type === 'bar') {
+    buildBarChartShapes(slide, theme, chart, {
+      x: pageX,
+      y: top,
+      w: totalW,
+      h: Math.max(2.4, 6.7 - top),
+    });
+    return slide;
+  }
   const chartTypeKey = chart.type === 'doughnut' ? 'doughnut' : chart.type;
   const chartType = pptx.ChartType?.[chartTypeKey] ?? chartTypeKey;
   const data = chart.series.map((series) => ({
@@ -739,8 +942,6 @@ function buildChart(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
   if (data.length === 0) return slide;
   const isCircular = chart.type === 'pie' || chart.type === 'doughnut';
   const showValues = !isCircular;
-  const pageX = theme.spacing.pageX;
-  const totalW = PPTX_SLIDE.w - pageX * 2;
   const chartH = Math.max(2.4, 6.7 - top);
   slide.addChart(chartType, data, {
     x: pageX,

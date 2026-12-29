@@ -40,8 +40,8 @@ export interface Box {
 }
 
 export const PPTX_BOXES = {
-  title: { x: 0.65, y: 0.65, w: 12.0, h: 0.75 },
-  subtitle: { x: 0.65, y: 1.36, w: 12.0, h: 0.38 },
+  title: { x: 0.65, y: 0.65, w: 12.0, h: 0.7 },
+  subtitle: { x: 0.65, y: 1.36, w: 12.0, h: 0.34 },
   coverTitle: { x: 0.75, y: 1.95, w: 9.9, h: 2.0 },
   coverSubtitle: { x: 0.75, y: 4.15, w: 9.0, h: 1.1 },
   sectionTitle: { x: 0.65, y: 2.55, w: 11.8, h: 1.6 },
@@ -92,7 +92,7 @@ export function fitFontSize(options: FitFontOptions): FitFontResult {
   const candidates = (options.candidates ?? []).filter((n) => Number.isFinite(n) && n > 0);
   const sorted = candidates.length > 0 ? candidates.slice().sort((a, b) => b - a) : [16];
   const texts = Array.isArray(options.texts) ? options.texts : [];
-  const charFactor = options.charFactor ?? 0.54;
+  const charFactor = options.charFactor ?? 0.58;
   const lineHeightFactor = options.lineHeightFactor ?? 1.18;
   const paraGapIn = options.paraGapIn ?? 0.07;
   const indentIn = options.indentIn ?? 0;

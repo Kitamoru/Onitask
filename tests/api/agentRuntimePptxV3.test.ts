@@ -101,8 +101,8 @@ describe('create_pptx v3: схема и валидация', () => {
           layout: 'kpi',
           heading: 'Метрики',
           metrics: [
-            { label: 'Цена', value: '120–180 ₽', hint: 'за кг' },
-            { label: 'Сортов', value: 5 },
+            { label: 'Цена', value: '120–180 ₽', hint: 'за кг', icon: 'card' },
+            { label: 'Сортов', value: 5, icon: 'chart' },
           ],
         },
         {
@@ -117,8 +117,8 @@ describe('create_pptx v3: схема и валидация', () => {
           layout: 'comparison',
           heading: 'Сравнение',
           columns: [
-            { heading: 'Сатины', bullets: ['Сладкие'] },
-            { heading: 'Тангарины', bullets: ['Кислые'] },
+            { heading: 'Сатины', bullets: ['Сладкие'], icon: 'check' },
+            { heading: 'Тангарины', bullets: ['Кислые'], icon: 'scale' },
           ],
         },
       ],
@@ -127,11 +127,12 @@ describe('create_pptx v3: схема и валидация', () => {
     if (!res.ok) return;
     expect(res.value.cover?.image?.attachment_id).toBe('cover-1');
     expect(res.value.slides[0].metrics).toEqual([
-      { label: 'Цена', value: '120–180 ₽', hint: 'за кг' },
-      { label: 'Сортов', value: '5' },
+      { label: 'Цена', value: '120–180 ₽', hint: 'за кг', icon: 'card' },
+      { label: 'Сортов', value: '5', icon: 'chart' },
     ]);
     expect(res.value.slides[1].steps).toHaveLength(2);
     expect(res.value.slides[2].layout).toBe('comparison');
+    expect(res.value.slides[2].columns?.[1].icon).toBe('scale');
   });
 
   it('выводит kpi/process из metrics/steps, если layout не указан', () => {
@@ -216,6 +217,16 @@ describe('create_pptx v3: схема и валидация', () => {
         }),
       ).ok,
     ).toBe(false);
+    expect(
+      validateCreatePptxArgs(
+        baseArgs({ slides: [{ layout: 'closing', heading: 'Вывод', bullets: ['Итог'] }] }),
+      ).ok,
+    ).toBe(true);
+    expect(
+      validateCreatePptxArgs(
+        baseArgs({ slides: [{ layout: 'kpi', metrics: [{ label: 'A', value: '1', icon: 'rocket' }] }] }),
+      ).ok,
+    ).toBe(false);
     expect(validateCreatePptxArgs(baseArgs({ cover: { image: { attachment_id: 'c' }, extra: 1 } })).ok).toBe(false);
     expect(validateCreatePptxArgs(baseArgs({ cover: {} })).ok).toBe(false);
     expect(validateCreatePptxArgs(baseArgs({ cover: { image: {} } })).ok).toBe(false);
@@ -273,9 +284,9 @@ describe('create_pptx v3: реальный рендер', () => {
           layout: 'kpi',
           heading: 'Ключевые цифры',
           metrics: [
-            { label: 'Сортов', value: '5', hint: 'в обзоре' },
-            { label: 'Цена', value: '100–450 ₽', hint: 'за кг' },
-            { label: 'Сладость', value: '8–15 °Brix' },
+            { label: 'Сортов', value: '5', hint: 'в обзоре', icon: 'chart' },
+            { label: 'Цена', value: '100–450 ₽', hint: 'за кг', icon: 'card' },
+            { label: 'Сладость', value: '8–15 °Brix', icon: 'star' },
           ],
         },
         {
@@ -291,8 +302,8 @@ describe('create_pptx v3: реальный рендер', () => {
           layout: 'comparison',
           heading: 'Сравнение',
           columns: [
-            { heading: 'Сатины', bullets: ['Сладкие', 'Легко чистятся'] },
-            { heading: 'Тангарины', bullets: ['Кисло-сладкие', 'Яркий вкус'] },
+            { heading: 'Сатины', bullets: ['Сладкие', 'Легко чистятся'], icon: 'check' },
+            { heading: 'Тангарины', bullets: ['Кисло-сладкие', 'Яркий вкус'], icon: 'scale' },
           ],
         },
         {
@@ -312,9 +323,9 @@ describe('create_pptx v3: реальный рендер', () => {
           heading: 'Продажи',
           chart: {
             type: 'bar',
-            title: '2026',
-            labels: ['Q1', 'Q2'],
-            series: [{ name: 'Уншиу', values: [10, 20] }],
+            title: 'Продажи 2026',
+            labels: ['Сен', 'Окт'],
+            series: [{ name: 'Уншиу', values: [77, 133] }],
           },
         },
         {
@@ -325,7 +336,11 @@ describe('create_pptx v3: реальный рендер', () => {
           notes: 'Заметка фото',
         },
         { layout: 'quote', heading: 'Цитата', subheading: 'Автор' },
-        { layout: 'closing', heading: 'Спасибо', subheading: 'До встречи' },
+        {
+          layout: 'closing',
+          heading: 'Вывод',
+          bullets: ['Пик продаж — ноябрь', 'Берите Уншиу для масс-маркета'],
+        },
       ],
       slideImages: {
         6: PNG_DATA_URI,
@@ -362,7 +377,13 @@ describe('create_pptx v3: реальный рендер', () => {
     expect(allSlides).toContain('Уншиу');
     expect(allSlides).toContain('Цены за кг');
     expect(allSlides).toContain('Цитата');
-    expect(allSlides).toContain('Спасибо');
+    expect(allSlides).toContain('Вывод');
+    expect(allSlides).toContain('Пик продаж — ноябрь');
+    expect(allSlides).toContain('Берите Уншиу для масс-маркета');
+    expect(allSlides).toContain('Сен');
+    expect(allSlides).toContain('Окт');
+    expect(allSlides).toContain('77');
+    expect(allSlides).toContain('133');
     // cover с coverImageDataUri использует sizing:'cover' -> должен быть srcRect
     expect(slideXml[0]).toContain('srcRect');
     expect(allSlides).toContain('<a:tbl>');
@@ -374,11 +395,11 @@ describe('create_pptx v3: реальный рендер', () => {
     expect(notesXml).toContain('Заметка раздела');
     expect(notesXml).toContain('Заметка фото');
 
+    // bar-графики рисуются нативными фигурами (видны в любом просмотрщике), без chart XML
     const chartNames = names.filter((n) => /^ppt\/charts\/chart\d+\.xml$/.test(n));
-    expect(chartNames.length).toBeGreaterThan(0);
-    const chartXml = await zip.file(chartNames[0]!)!.async('string');
-    expect(chartXml).toContain('<c:barChart>');
-    expect(names.some((n) => /^ppt\/media\//.test(n))).toBe(true);
+    expect(chartNames.length).toBe(0);
+    const mediaNames = names.filter((n) => /^ppt\/media\//.test(n));
+    expect(mediaNames.length).toBeGreaterThanOrEqual(3); // cover + slide image + иконки
   });
 });
 

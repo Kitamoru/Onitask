@@ -354,7 +354,7 @@ describe('create_pptx v2: реальный рендер', () => {
           layout: 'chart',
           heading: 'Динамика',
           chart: {
-            type: 'bar',
+            type: 'line',
             title: 'Продажи',
             labels: ['Q1', 'Q2'],
             series: [{ name: '2026', values: [10, 20] }],

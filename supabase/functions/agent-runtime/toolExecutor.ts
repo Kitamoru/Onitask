@@ -27,7 +27,7 @@ export interface ToolExecutorDeps {
   logToolCall?: (
     ctx: ToolContext,
     tool: string,
-    meta: { round: number; ok: boolean; summary: string; error?: string },
+    meta: { round: number; ok: boolean; summary: string; error?: string; issues?: string },
   ) => Promise<void>;
 }
 
@@ -120,7 +120,7 @@ async function defaultCheckRateLimit(
 async function defaultLogToolCall(
   ctx: ToolContext,
   tool: string,
-  meta: { round: number; ok: boolean; summary: string; error?: string },
+  meta: { round: number; ok: boolean; summary: string; error?: string; issues?: string },
 ): Promise<void> {
   const { error } = await ctx.supabase.from('agent_events').insert({
     workspace_id: ctx.workspaceId,
@@ -134,6 +134,7 @@ async function defaultLogToolCall(
       ok: meta.ok,
       arguments_summary: meta.summary,
       ...(meta.error ? { error: meta.error.slice(0, 120) } : {}),
+      ...(meta.issues ? { issues: meta.issues.slice(0, 600) } : {}),
     },
   });
   if (error) {
@@ -198,11 +199,20 @@ export async function executeToolCall(
       result && typeof result === 'object'
         ? { ok: result.ok !== false, ...result }
         : asErrorResult('tool_failed', 'Инструмент вернул пустой результат.');
+    let issueSummary: string | undefined;
+    if (normalized.ok === false && Array.isArray(normalized.issues)) {
+      issueSummary = normalized.issues
+        .slice(0, 3)
+        .map((item) => String(item?.path ?? '') + ': ' + String(item?.message ?? ''))
+        .join(' | ')
+        .slice(0, 600);
+    }
     await log(ctx, tool.name, {
       round: meta.round,
       ok: normalized.ok !== false,
       summary,
       ...(normalized.ok === false ? { error: formatToolError(normalized) } : {}),
+      ...(issueSummary ? { issues: issueSummary } : {}),
     });
     return normalized;
   } catch (err) {

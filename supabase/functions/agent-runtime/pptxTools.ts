@@ -50,6 +50,7 @@ export {
   MAX_PPTX_STEP_TEXT,
 };
 import { detectImageMime } from './imageGeneration.ts';
+import { PPTX_ICON_NAMES } from './pptxIcons.ts';
 import { blockedResolvedHost, defaultResolveHosts, isBlockedHostname } from './webTools.ts';
 
 export const CREATE_PPTX_TOOL_NAME = 'create_pptx';
@@ -95,6 +96,7 @@ const METRIC_SCHEMA = {
       ],
     },
     hint: { type: 'string', maxLength: MAX_PPTX_METRIC_HINT },
+    icon: { type: 'string', enum: [...PPTX_ICON_NAMES] },
   },
 };
 
@@ -169,6 +171,7 @@ const SLIDE_SCHEMA = {
             maxItems: MAX_PPTX_BULLETS_PER_SLIDE,
             items: { type: 'string', minLength: 1, maxLength: MAX_PPTX_BULLET_LENGTH },
           },
+          icon: { type: 'string', enum: [...PPTX_ICON_NAMES] },
         },
       },
     },
@@ -309,7 +312,8 @@ export const CREATE_PPTX_DESCRIPTION =
   'Вход: title, subtitle?, filename (.pptx), theme? (light-corporate|dark-tech|warm-minimal|accent-vivid), brand? ({primary_color, accent_color, logo_attachment_id, subtitle}), cover? ({image?}), slides[]. ' +
   'title/subtitle создают обложку автоматически; slides[] — только слайды после обложки (всего слайдов = 1 + slides.length). Картинка на обложке — cover.image, не отдельный титульный слайд. ' +
   'Пресеты слайда: title-content (bullets), section, two-column/comparison (columns), kpi (metrics[{label,value,hint?}]), process (steps[{title,text?}]), table, chart, quote, image-left/image-right/image-full, closing. ' +
-  'heading?, subheading?, bullets? (строки или {text, level}), columns?, metrics?, steps?, image? ({attachment_id} или {url}, fit?: cover|contain), table? ({headers, rows}), chart? ({type, labels, series}), notes?. ' +
+  'heading?, subheading?, bullets? (строки или {text, level}), columns? ({heading, bullets?, icon?}), metrics? ({label, value, hint?, icon?}), steps? ({title, text?}), image? ({attachment_id} или {url}, fit?: cover|contain), table? ({headers, rows}), chart? ({type, labels, series}), notes?. ' +
+  'closing без bullets — финальная плашка «Спасибо», closing с bullets — выводы списком. ' +
   'Для table/chart/two-column/comparison/kpi/process/image-* обязательны соответствующие поля. Изображения — attachment_id из вложений задачи или https-URL (PNG/JPEG/GIF, до 2 МБ, до 6 штук). ' +
   'После успеха передай attachment_id в submit_result.attachment_ids. Лимиты: до 30 слайдов, 20 буллитов на слайд, 4 метрики KPI, 5 шагов process, 30 000 символов суммарно, файл до 10 МБ.';
 
@@ -481,7 +485,17 @@ function parseColumns(
       return;
     }
     for (const key of Object.keys(entry)) {
-      if (key !== 'heading' && key !== 'bullets') add(at + '.' + key, 'Лишний ключ колонки.');
+      if (key !== 'heading' && key !== 'bullets' && key !== 'icon') {
+        add(at + '.' + key, 'Лишний ключ колонки.');
+      }
+    }
+    let columnIcon: unknown;
+    if (entry.icon !== undefined) {
+      if (typeof entry.icon !== 'string' || !(PPTX_ICON_NAMES as readonly string[]).includes(entry.icon)) {
+        add(at + '.icon', 'icon должен быть одним из: ' + PPTX_ICON_NAMES.join(', ') + '.');
+      } else {
+        columnIcon = entry.icon;
+      }
     }
     const heading = asTrimmed(entry.heading);
     if (!heading) add(at + '.heading', 'heading колонки обязателен.');
@@ -490,7 +504,7 @@ function parseColumns(
     } else {
       counter.total += heading.length;
     }
-    const column: PptxColumn = { heading: heading ?? '' };
+    const column: PptxColumn = { heading: heading ?? '', ...(columnIcon ? { icon: columnIcon } : {}) };
     if (entry.bullets !== undefined) {
       if (!Array.isArray(entry.bullets)) {
         add(at + '.bullets', 'bullets колонки должен быть массивом строк.');
@@ -539,7 +553,15 @@ function parseMetrics(
       return;
     }
     for (const key of Object.keys(entry)) {
-      if (!['label', 'value', 'hint'].includes(key)) add(at + '.' + key, 'Лишний ключ метрики.');
+      if (!['label', 'value', 'hint', 'icon'].includes(key)) add(at + '.' + key, 'Лишний ключ метрики.');
+    }
+    let metricIcon: unknown;
+    if (entry.icon !== undefined) {
+      if (typeof entry.icon !== 'string' || !(PPTX_ICON_NAMES as readonly string[]).includes(entry.icon)) {
+        add(at + '.icon', 'icon должен быть одним из: ' + PPTX_ICON_NAMES.join(', ') + '.');
+      } else {
+        metricIcon = entry.icon;
+      }
     }
     const label = asTrimmed(entry.label);
     if (!label) add(at + '.label', 'label метрики обязателен.');
@@ -570,7 +592,12 @@ function parseMetrics(
         counter.total += parsedHint.length;
       }
     }
-    out.push({ label: label ?? '', value: value ?? '', ...(hint ? { hint } : {}) });
+    out.push({
+      label: label ?? '',
+      value: value ?? '',
+      ...(hint ? { hint } : {}),
+      ...(metricIcon ? { icon: metricIcon } : {}),
+    });
   });
   return out;
 }
@@ -976,7 +1003,7 @@ export function validateCreatePptxArgs(raw: unknown): CreatePptxValidation {
       const allowedByLayout: Record<PptxLayoutName, string[]> = {
         'title-content': ['bullets'],
         section: [],
-        closing: [],
+        closing: ['bullets'],
         quote: [],
         'two-column': ['columns'],
         comparison: ['columns'],
@@ -1410,7 +1437,13 @@ export function createPptxTool(options: CreatePptxToolOptions): ToolDefinition {
     execute: async (ctx, args): Promise<ToolExecutionResult> => {
       const validation = validateCreatePptxArgs(args);
       if (!validation.ok) {
-        return { ok: false, error: 'invalid_arguments', issues: validation.issues };
+        const first = validation.issues[0];
+        return {
+          ok: false,
+          error: 'invalid_arguments',
+          ...(first ? { message: first.path + ': ' + first.message } : {}),
+          issues: validation.issues,
+        };
       }
       const input = validation.value;
       const deadlineAt = typeof ctx.deadlineAt === 'number' ? ctx.deadlineAt : null;
