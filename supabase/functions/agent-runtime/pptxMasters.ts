@@ -35,8 +35,12 @@ function placeholder(
   name: string,
   type: string,
   box: Box,
-  style: Record<string, unknown>,
+  _style: Record<string, unknown>,
 ) {
+  // ВАЖНО: PptxGenJS мержит опции placeholder'а поверх опций текста слайда
+  // (Object.assign(itemOpts, placeHold.options)), поэтому в мастере оставляем
+  // только геометрию. Цвет, кегль, начертание и выравнивание задаёт слайд —
+  // иначе автоподбор кегля и контраст на обложке перезаписываются мастером.
   return {
     placeholder: {
       options: {
@@ -46,9 +50,6 @@ function placeholder(
         y: box.y,
         w: box.w,
         h: box.h,
-        margin: 0,
-        valign: 'top',
-        ...style,
       },
       text: '',
     },

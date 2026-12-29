@@ -640,6 +640,7 @@ function buildProcess(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
   const totalW = PPTX_SLIDE.w - pageX * 2;
   const gap = theme.spacing.gap;
   const n = steps.length;
+  const narrow = n >= 5;
   const cardW = (totalW - gap * (n - 1)) / n;
   const cardTop = top + 0.12;
   const cardH = Math.max(2.8, Math.min(4.4, 6.55 - cardTop));
@@ -684,7 +685,8 @@ function buildProcess(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
       String(step.title ?? ''),
       { x: x + pad, y: cardTop + 1.02, w: innerW, h: 0.9 },
       { fontFace: theme.titleFont, color: theme.text, bold: true, valign: 'top' },
-      [18, 17, 16, 15, 14, 13],
+      narrow ? [15, 14, 13, 12, 11] : [18, 17, 16, 15, 14, 13],
+      { charFactor: 0.62 },
     );
     if (step.text) {
       addFittedText(
@@ -692,7 +694,8 @@ function buildProcess(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
         String(step.text),
         { x: x + pad, y: cardTop + 1.95, w: innerW, h: Math.max(0.8, cardH - 2.2) },
         { fontFace: theme.bodyFont, color: theme.text, valign: 'top' },
-        [15, 14, 13, 12, 11, 10],
+        narrow ? [13, 12, 11, 10, 9.5] : [15, 14, 13, 12, 11, 10],
+        { charFactor: 0.6 },
       );
     }
   });

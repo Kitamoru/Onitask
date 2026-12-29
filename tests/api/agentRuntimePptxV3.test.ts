@@ -441,3 +441,20 @@ describe('create_pptx v3: cover.image в инструменте', () => {
     expect(render).not.toHaveBeenCalled();
   });
 });
+
+describe('create_pptx v3: placeholder не перезаписывает стиль слайда', () => {
+  it('на светлой теме заголовок обложки с картинкой остаётся белым', async () => {
+    const bytes = await renderPptxWithLib(PptxGenJS as never, {
+      title: 'SOTRANS',
+      subtitle: 'Транспортная компания',
+      filename: 'sotrans.pptx',
+      theme: 'light-corporate',
+      coverImageDataUri: PNG_DATA_URI,
+      slides: [{ heading: 'О компании', bullets: ['Факт 1'] }],
+    } as never);
+    const zip = await JSZip.loadAsync(bytes);
+    const slide1 = await zip.file('ppt/slides/slide1.xml')!.async('string');
+    expect(slide1).toContain('SOTRANS');
+    expect(slide1).toContain('FFFFFF');
+  });
+});
