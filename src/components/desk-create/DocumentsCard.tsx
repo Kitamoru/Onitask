@@ -281,12 +281,6 @@ export function DocumentsCard({
         />
       </div>
 
-      {!enabled && (serverDocuments.length > 0 || files.length > 0) && (
-        <p className="mb-3 text-[12px] leading-[1.4] text-text-muted">
-          Тумблер отключен: документы не используются в подсказках
-        </p>
-      )}
-
       <div
         className={`overflow-hidden transition-all duration-300 ease-in-out ${
           enabled || serverDocuments.length > 0
@@ -430,6 +424,12 @@ export function DocumentsCard({
               </li>
             ))}
           </ul>
+        )}
+
+        {!enabled && (serverDocuments.length > 0 || files.length > 0) && (
+          <p className="mb-3 text-[12px] leading-[1.4] text-text-muted">
+            Тумблер отключен: документы не используются в подсказках
+          </p>
         )}
 
         {documentDownloadError && (

@@ -54,6 +54,11 @@ describe('DocumentsCard: выключенная KB = только чтение',
     expect(switchTag(html)).toContain('aria-checked="false"');
     expect(html).toContain('history.md');
     expect(html).toContain('Тумблер отключен: документы не используются в подсказках');
+    const captionIdx = html.indexOf('Тумблер отключен: документы не используются в подсказках');
+    const docIdx = html.indexOf('history.md');
+    const archiveIdx = html.indexOf('Скачать архив');
+    expect(captionIdx).toBeGreaterThan(docIdx);
+    expect(captionIdx).toBeLessThan(archiveIdx);
 
     const download = buttonByAriaLabel(html, 'Скачать history.md');
     expect(download).toContain('<button');
