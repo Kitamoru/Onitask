@@ -92,3 +92,49 @@ describe('207_task_feed_filter_noise.sql', () => {
     expect(sql).toContain('ALTER FUNCTION public.get_task_feed(uuid, timestamptz, text, integer) SET search_path = \'\';');
   });
 });
+
+describe('208_task_feed_tool_sequence.sql', () => {
+  const sql = read('supabase/migrations/208_task_feed_tool_sequence.sql');
+  const prev = read('supabase/migrations/207_task_feed_filter_noise.sql');
+  const check206 = read('supabase/migrations/206_runtime_web_tools.sql');
+
+  const allowed = extractSqlArrayLiterals(
+    sql,
+    /WHEN a\.tool = ANY \(ARRAY\[([\s\S]*?)\]::text\[\]\) THEN 'action'/,
+  );
+  const allowedPrev = extractSqlArrayLiterals(
+    prev,
+    /AND a\.tool = ANY \(ARRAY\[([\s\S]*?)\]::text\[\]\)/,
+  );
+  const knownTools = new Set(
+    extractSqlArrayLiterals(
+      check206,
+      /CHECK \(tool = ANY \(ARRAY\[([\s\S]*?)\]::text\[\]\)\)/,
+    ),
+  );
+
+  it('allowlist значимых действий совпадает с 207 и валиден по CHECK 206', () => {
+    expect(new Set(allowed)).toEqual(new Set(allowedPrev));
+    expect(allowed.filter((t) => !knownTools.has(t))).toEqual([]);
+  });
+
+  it('web_search/web_fetch отнесены к tool-серии, а не к действиям или шуму', () => {
+    expect(sql).toContain("WHEN a.tool IN ('web_search', 'web_fetch') THEN 'tool'");
+    expect(sql).toMatch(/ELSE 'hidden'/);
+    expect(sql).toContain("'tool', 'tool_sequence'");
+    // RLE: соседние одинаковые вызовы сворачиваются с множителем ×N
+    expect(sql).toContain("THEN ' ×' || calls::text");
+    expect(sql).toContain("' → ' ORDER BY first_rn");
+    // Серия ограничена прогоном и разрывается значимым действием
+    expect(sql).toMatch(/v\.rn - row_number\(\) OVER \(PARTITION BY v\.run_key ORDER BY v\.rn\) AS block_no/);
+    expect(sql).toContain("lag(t.tool) OVER (");
+  });
+
+  it('сигнатура, mentions, права и search_path сохранены', () => {
+    expect(sql).toMatch(/CREATE OR REPLACE FUNCTION public\.get_task_feed\(/);
+    expect(sql).toContain("'mentions', COALESCE(to_jsonb(c.mentions), '[]'::jsonb)");
+    expect(sql).toContain('REVOKE EXECUTE ON FUNCTION public.get_task_feed(uuid, timestamptz, text, integer) FROM PUBLIC, anon;');
+    expect(sql).toContain('GRANT  EXECUTE ON FUNCTION public.get_task_feed(uuid, timestamptz, text, integer) TO authenticated, service_role;');
+    expect(sql).toContain('ALTER FUNCTION public.get_task_feed(uuid, timestamptz, text, integer) SET search_path = \'\';');
+  });
+});
