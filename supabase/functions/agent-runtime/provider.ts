@@ -475,6 +475,7 @@ export function buildToolLoopMessages(
     ...(hasArtifactTools
       ? [
           'Если задача просит таблицу, документ, презентацию или PDF — создай файл инструментом (create_xlsx/create_docx/create_pdf/create_pptx) и передай его attachment_id в submit_result.attachment_ids. Описать файл только текстом нельзя. Делай файл компактным: для таблиц 5–20 строк и короткие ячейки (до 150 символов), без абзацев и длинных цитат; подробности — в details.',
+          'create_pptx всегда создаёт новый файл: передавай полный набор title, filename, slides; частичных обновлений существующей презентации нет. При пересоздании используй новое имя файла.',
         ]
       : []),
     ...(hasPptxTool

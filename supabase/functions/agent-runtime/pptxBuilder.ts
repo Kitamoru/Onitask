@@ -457,7 +457,7 @@ function buildClosing(pptx: any, slideDef: CreatePptxSlide, theme: PptxTheme) {
     const contentSlide = addSlide(pptx, PPTX_MASTERS.CONTENT, theme);
     const top = addContentHeader(contentSlide, theme, slideDef.heading ?? 'Вывод', slideDef.subheading);
     addBulletList(contentSlide, theme, bullets, contentArea(top), {
-      candidates: [17, 16, 15, 14, 13, 12, 11],
+      candidates: [20, 19, 18, 17, 16, 15, 14, 13, 12, 11],
     });
     return contentSlide;
   }
