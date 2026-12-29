@@ -142,26 +142,6 @@ export function definePptxMasters(
   // 1. Обложка
   const coverObjects: any[] = [
     {
-      ellipse: {
-        x: 10.15,
-        y: 1.15,
-        w: 2.35,
-        h: 2.35,
-        fill: { color: theme.accent, transparency: 75 },
-        line: { color: theme.accent, transparency: 100 },
-      },
-    },
-    {
-      rect: {
-        x: 11.15,
-        y: 5.2,
-        w: 1.35,
-        h: 1.35,
-        fill: { color: theme.primary, transparency: 80 },
-        line: { color: theme.primary, transparency: 100 },
-      },
-    },
-    {
       rect: {
         x: 0.75,
         y: 1.5,

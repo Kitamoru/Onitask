@@ -383,6 +383,24 @@ function buildCover(pptx: any, input: BuildPptxInput, theme: PptxTheme) {
       addImageFitted(slide, input.logoDataUri, PPTX_BOXES.logoCover, 'contain');
     }
   }
+  if (!hasImage) {
+    slide.addShape('ellipse', {
+      x: 10.0,
+      y: 1.2,
+      w: 2.55,
+      h: 2.55,
+      fill: { color: theme.accent, transparency: 82 },
+      line: { color: theme.accent, transparency: 100 },
+    });
+    slide.addShape('ellipse', {
+      x: 11.2,
+      y: 4.75,
+      w: 1.25,
+      h: 1.25,
+      fill: { color: theme.primary, transparency: 86 },
+      line: { color: theme.primary, transparency: 100 },
+    });
+  }
   const titleColor = hasImage ? 'FFFFFF' : theme.text;
   const subtitleColor = hasImage ? 'E2E8F0' : theme.muted;
   addFittedPlaceholder(
@@ -390,7 +408,7 @@ function buildCover(pptx: any, input: BuildPptxInput, theme: PptxTheme) {
     'coverTitle',
     input.title,
     PPTX_BOXES.coverTitle,
-    { fontFace: theme.titleFont, color: titleColor, bold: true, valign: 'top' },
+    { fontFace: theme.titleFont, color: titleColor, bold: true, align: 'left', valign: 'top' },
     [theme.typeScale.coverTitle, 36, 32, 28, 24, 22],
   );
   if (input.subtitle) {
@@ -399,7 +417,7 @@ function buildCover(pptx: any, input: BuildPptxInput, theme: PptxTheme) {
       'coverSubtitle',
       input.subtitle,
       PPTX_BOXES.coverSubtitle,
-      { fontFace: theme.bodyFont, color: subtitleColor, valign: 'top' },
+      { fontFace: theme.bodyFont, color: subtitleColor, align: 'left', valign: 'top' },
       [theme.typeScale.coverSubtitle, 17, 16, 15, 14],
     );
   }
