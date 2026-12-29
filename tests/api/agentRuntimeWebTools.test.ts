@@ -4,6 +4,7 @@ import {
   createWebFetchTool,
   createWebSearchTool,
   parseBingResults,
+  parseDuckDuckGoLiteResults,
   parseDuckDuckGoResults,
   validateWebFetchArgs,
   validateWebSearchArgs,
@@ -64,13 +65,21 @@ describe('web_search / web_fetch: валидация и SSRF-защита', () =
   });
 });
 
-describe('web_search: выдача Bing и резерв DuckDuckGo', () => {
+describe('web_search: DuckDuckGo Lite, резерв DDG HTML и Bing', () => {
   const SEARCH_HTML = [
     '<div class="result"><a rel="nofollow" class="result__a" href="https://lenta.example/mandariny">Мандарины &amp; цены</a>',
     '<a class="result__snippet" href="https://lenta.example/mandariny">Цены за кг в <b>СПб</b></a></div>',
     '<div class="result"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=' +
       encodeURIComponent('https://shop.example/prices?a=1&b=2') + '&rut=xyz">Магазин</a>',
     '<a class="result__snippet">Сравнение цен</a></div>',
+  ].join('');
+  const LITE_HTML = [
+    '<table><tr><td>1.</td><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=' +
+      encodeURIComponent('https://lenta.example/mandariny') + '&amp;rut=x" class=\'result-link\'>Мандарины &amp; цены</a></td></tr>',
+    '<tr><td></td><td class=\'result-snippet\'>Цены за кг в <b>СПб</b></td></tr>',
+    '<tr><td>2.</td><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=' +
+      encodeURIComponent('https://shop.example/prices?a=1&b=2') + '&amp;rut=y" class=\'result-link\'>Магазин</a></td></tr>',
+    '<tr><td></td><td class=\'result-snippet\'>Сравнение цен</td></tr></table>',
   ].join('');
   const bingRedirect = (target: string) =>
     'https://www.bing.com/ck/a?!&&p=x&u=a1' + Buffer.from(target).toString('base64url') + '&ntb=1';
@@ -79,6 +88,20 @@ describe('web_search: выдача Bing и резерв DuckDuckGo', () => {
     '<p>Цены за кг в <strong>СПб</strong></p></li>',
     '<li class="b_algo"><h2><a href="https://shop.example/prices">Магазин</a></h2><p>Сравнение цен</p></li></ol>',
   ].join('');
+  const searchOptions = {
+    ddgLiteEndpoint: 'https://lite.test/lite/',
+    searchEndpoint: 'https://search.test/html/',
+    bingEndpoint: 'https://bing.test/search',
+  };
+
+  it('парсит DuckDuckGo Lite: результат + сниппет из table и лимит', () => {
+    const all = parseDuckDuckGoLiteResults(LITE_HTML, 8);
+    expect(all).toEqual([
+      { title: 'Мандарины & цены', url: 'https://lenta.example/mandariny', snippet: 'Цены за кг в СПб' },
+      { title: 'Магазин', url: 'https://shop.example/prices?a=1&b=2', snippet: 'Сравнение цен' },
+    ]);
+    expect(parseDuckDuckGoLiteResults(LITE_HTML, 1)).toHaveLength(1);
+  });
 
   it('парсит Bing: base64-редирект и прямой URL, заголовки, сниппеты и лимит', () => {
     const all = parseBingResults(BING_HTML, 8);
@@ -89,7 +112,7 @@ describe('web_search: выдача Bing и резерв DuckDuckGo', () => {
     expect(parseBingResults(BING_HTML, 1)).toHaveLength(1);
   });
 
-  it('парсит DuckDuckGo: заголовки, прямые и редиректные ссылки, сниппеты и лимит', () => {
+  it('парсит DuckDuckGo HTML: заголовки, прямые и редиректные ссылки, сниппеты и лимит', () => {
     const all = parseDuckDuckGoResults(SEARCH_HTML, 8);
     expect(all).toEqual([
       { title: 'Мандарины & цены', url: 'https://lenta.example/mandariny', snippet: 'Цены за кг в СПб' },
@@ -98,36 +121,28 @@ describe('web_search: выдача Bing и резерв DuckDuckGo', () => {
     expect(parseDuckDuckGoResults(SEARCH_HTML, 1)).toHaveLength(1);
   });
 
-  it('основной Bing: GET-запрос и results', async () => {
+  it('основной DuckDuckGo Lite: GET-запрос и results, Bing не вызывается', async () => {
     const fetchMock = vi.fn(async (url: string) =>
-      url.startsWith('https://bing.test/search') ? htmlResponse(BING_HTML) : htmlResponse(SEARCH_HTML),
+      url.startsWith('https://lite.test/lite/') ? htmlResponse(LITE_HTML) : htmlResponse(''),
     );
-    const tool = createWebSearchTool({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      bingEndpoint: 'https://bing.test/search',
-      searchEndpoint: 'https://search.test/html/',
-    });
+    const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch, ...searchOptions });
     const res = await tool.execute!(makeCtx() as never, { query: 'цены на мандарины', max_results: 1 });
     expect(res.ok).toBe(true);
-    expect(res.provider).toBe('bing');
+    expect(res.provider).toBe('duckduckgo-lite');
     expect(res.results).toHaveLength(1);
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, Record<string, unknown>];
-    expect(url).toContain('https://bing.test/search?q=' + encodeURIComponent('цены на мандарины'));
+    expect(url).toBe('https://lite.test/lite/?q=' + encodeURIComponent('цены на мандарины'));
     expect(init.method).toBe('GET');
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('если Bing пуст — переходит на DuckDuckGo POST', async () => {
+  it('если DDG Lite пуст — переходит на DuckDuckGo HTML POST', async () => {
     const fetchMock = vi.fn(async (url: string) =>
-      url.startsWith('https://bing.test/search')
+      url.startsWith('https://lite.test/lite/')
         ? htmlResponse('<html><body>Нет результатов</body></html>')
         : htmlResponse(SEARCH_HTML),
     );
-    const tool = createWebSearchTool({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      bingEndpoint: 'https://bing.test/search',
-      searchEndpoint: 'https://search.test/html/',
-    });
+    const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch, ...searchOptions });
     const res = await tool.execute!(makeCtx() as never, { query: 'цены на мандарины', max_results: 2 });
     expect(res.ok).toBe(true);
     expect(res.provider).toBe('duckduckgo');
@@ -139,12 +154,28 @@ describe('web_search: выдача Bing и резерв DuckDuckGo', () => {
     expect(String(init.body)).toContain('q=' + encodeURIComponent('цены на мандарины'));
   });
 
-  it('HTTP-ошибка обоих поисковиков возвращается как tool error', async () => {
+  it('если DDG пуст — Bing как последний резерв, но нерелевантные результаты отбрасываются', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.startsWith('https://lite.test/lite/')) return htmlResponse('<html></html>');
+      if (url.startsWith('https://search.test/html/')) return htmlResponse('<html></html>');
+      return htmlResponse(BING_HTML);
+    });
+    const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch, ...searchOptions });
+    const res = await tool.execute!(makeCtx() as never, { query: 'сорта мандаринов', max_results: 5 });
+    expect(res.ok).toBe(true);
+    expect(res.provider).toBe('bing');
+    expect(res.results).toEqual([
+      { title: 'Мандарины & цены', url: 'https://lenta.example/mandariny', snippet: 'Цены за кг в СПб' },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('HTTP-ошибка всех поисковиков возвращается как tool error', async () => {
     const fetchMock = vi.fn(async () => htmlResponse('blocked', { status: 429, headers: { 'content-type': 'text/plain' } }));
     const tool = createWebSearchTool({ fetchImpl: fetchMock as unknown as typeof fetch });
     const res = await tool.execute!(makeCtx() as never, { query: 'цены' });
     expect(res).toMatchObject({ ok: false, error: 'search_failed', status: 429 });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });
 

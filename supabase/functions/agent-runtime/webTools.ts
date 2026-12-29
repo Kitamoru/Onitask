@@ -12,6 +12,7 @@ import type { ToolDefinition, ToolExecutionResult } from './toolRegistry.ts';
 export const WEB_SEARCH_TOOL_NAME = 'web_search';
 export const WEB_FETCH_TOOL_NAME = 'web_fetch';
 
+const DEFAULT_DDG_LITE_ENDPOINT = 'https://lite.duckduckgo.com/lite/';
 const DEFAULT_SEARCH_ENDPOINT = 'https://html.duckduckgo.com/html/';
 const DEFAULT_BING_ENDPOINT = 'https://www.bing.com/search';
 const SEARCH_TIMEOUT_MS = 12_000;
@@ -26,7 +27,7 @@ const MIN_FETCH_CHARS = 500;
 const DEFAULT_FETCH_CHARS = 4000;
 const MAX_FETCH_CHARS = 6000;
 const USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36 OnitaskAgent/1.0';
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36';
 
 export const WEB_SEARCH_PARAMETERS = {
   type: 'object',
@@ -68,7 +69,7 @@ export const WEB_FETCH_PARAMETERS = {
 };
 
 export const WEB_SEARCH_DESCRIPTION =
-  'Найти информацию в интернете (веб-поиск: Bing, резервно DuckDuckGo). ' +
+  'Найти информацию в интернете (веб-поиск DuckDuckGo Lite, резервно DuckDuckGo HTML/Bing). ' +
   'Вход: query (строка до 300 символов), max_results? (1–8, по умолчанию 5). ' +
   'Возвращает список результатов { title, url, snippet }. ' +
   'Для проверки деталей открой нужный URL через web_fetch. ' +
@@ -82,6 +83,7 @@ export const WEB_FETCH_DESCRIPTION =
 
 export interface WebToolsOptions {
   fetchImpl?: typeof fetch;
+  ddgLiteEndpoint?: string;
   searchEndpoint?: string;
   bingEndpoint?: string;
   /** Проверка DNS-ответа (для тестов/не-Deno окружений); по умолчанию Deno.resolveDns. */
@@ -355,6 +357,36 @@ function decodeBingUrl(raw: string): string | null {
   }
 }
 
+export function parseDuckDuckGoLiteResults(html: string, limit: number): WebSearchResult[] {
+  const results: WebSearchResult[] = [];
+  const anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = anchorRe.exec(html)) !== null && results.length < limit) {
+    const attrs = match[1];
+    if (!/class=['"][^'"]*\bresult-link\b[^'"]*['"]/i.test(attrs)) continue;
+    const hrefMatch = /\bhref="([^"]*)"/i.exec(attrs) || /\bhref='([^']*)'/i.exec(attrs);
+    if (!hrefMatch) continue;
+    const url = resolveSearchUrl(decodeHtmlEntities(hrefMatch[1]));
+    if (!url) continue;
+    const title = normalizeWhitespace(stripTags(decodeHtmlEntities(match[2])));
+    if (!title) continue;
+    const tail = html.slice(anchorRe.lastIndex, anchorRe.lastIndex + 1600);
+    const snippetMatch = /<td[^>]*class=['"][^'"]*\bresult-snippet\b[^'"]*['"][^>]*>([\s\S]*?)<\/td>/i.exec(tail);
+    const snippet = snippetMatch
+      ? normalizeWhitespace(stripTags(decodeHtmlEntities(snippetMatch[1])))
+      : '';
+    results.push({ title, url, snippet });
+  }
+  return results;
+}
+
+function isRelevantSearchResult(result: WebSearchResult, query: string): boolean {
+  const tokens = (query.toLowerCase().match(/[a-zа-яё0-9]+/gi) ?? []).filter((token) => token.length >= 3);
+  if (tokens.length === 0) return true;
+  const haystack = `${result.title} ${result.snippet} ${result.url}`.toLowerCase();
+  return tokens.some((token) => haystack.includes(token.slice(0, Math.min(5, token.length))));
+}
+
 export function parseBingResults(html: string, limit: number): WebSearchResult[] {
   const results: WebSearchResult[] = [];
   const chunks = html.split(/<li[^>]*class="[^"]*\bb_algo\b[^"]*"[^>]*>/i);
@@ -481,6 +513,7 @@ function fetchFailure(err: unknown): ToolExecutionResult {
 
 export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefinition {
   const fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+  const liteEndpoint = options.ddgLiteEndpoint ?? DEFAULT_DDG_LITE_ENDPOINT;
   const endpoint = options.searchEndpoint ?? DEFAULT_SEARCH_ENDPOINT;
   const bingEndpoint = options.bingEndpoint ?? DEFAULT_BING_ENDPOINT;
   return {
@@ -497,16 +530,17 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
       let sawEmptySuccess = false;
       let lastStatus: number | null = null;
 
-      // 1) Bing HTML: основной источник (DuckDuckGo часто отдаёт 202-заглушку).
+      // 1) DuckDuckGo Lite: основной источник (отдаёт веб-выдачу без JS).
       try {
         const response = await fetchWithTimeout(
           fetchImpl,
-          `${bingEndpoint}?q=${encodeURIComponent(query)}&setlang=ru&mkt=ru-RU&cc=RU`,
+          `${liteEndpoint}?q=${encodeURIComponent(query)}`,
           {
             method: 'GET',
             headers: {
               'User-Agent': USER_AGENT,
               'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.7',
+              Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
             },
             redirect: 'manual',
           },
@@ -515,21 +549,21 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
         lastStatus = response.status;
         if (response.ok) {
           const capped = await readTextCapped(response, SEARCH_MAX_BYTES);
-          const results = parseBingResults(capped.text, maxResults);
-          if (results.length > 0) return { ok: true, query, results, provider: 'bing' };
+          const results = parseDuckDuckGoLiteResults(capped.text, maxResults);
+          if (results.length > 0) return { ok: true, query, results, provider: 'duckduckgo-lite' };
           sawEmptySuccess = true;
-          attempts.push({ provider: 'bing', status: response.status, error: 'no_results' });
+          attempts.push({ provider: 'duckduckgo-lite', status: response.status, error: 'no_results' });
         } else {
-          attempts.push({ provider: 'bing', status: response.status, error: 'http_error' });
+          attempts.push({ provider: 'duckduckgo-lite', status: response.status, error: 'http_error' });
         }
       } catch (err) {
         attempts.push({
-          provider: 'bing',
+          provider: 'duckduckgo-lite',
           error: isAbortError(err) ? 'timeout' : 'unreachable',
         });
       }
 
-      // 2) DuckDuckGo HTML — резервный источник.
+      // 2) DuckDuckGo HTML — резервный источник (POST).
       try {
         const response = await fetchWithTimeout(
           fetchImpl,
@@ -559,6 +593,41 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
       } catch (err) {
         attempts.push({
           provider: 'duckduckgo',
+          error: isAbortError(err) ? 'timeout' : 'unreachable',
+        });
+      }
+
+      // 3) Bing HTML — последний резерв. С части IP Bing отдаёт нерелевантный
+      //    мусор (Mail.ru/RUTUBE), поэтому результаты фильтруются по словам запроса.
+      try {
+        const response = await fetchWithTimeout(
+          fetchImpl,
+          `${bingEndpoint}?q=${encodeURIComponent(query)}&setlang=ru&mkt=ru-RU&cc=RU`,
+          {
+            method: 'GET',
+            headers: {
+              'User-Agent': USER_AGENT,
+              'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.7',
+            },
+            redirect: 'manual',
+          },
+          SEARCH_TIMEOUT_MS,
+        );
+        lastStatus = response.status;
+        if (response.ok) {
+          const capped = await readTextCapped(response, SEARCH_MAX_BYTES);
+          const results = parseBingResults(capped.text, maxResults).filter((result) =>
+            isRelevantSearchResult(result, query),
+          );
+          if (results.length > 0) return { ok: true, query, results, provider: 'bing' };
+          sawEmptySuccess = true;
+          attempts.push({ provider: 'bing', status: response.status, error: 'no_results' });
+        } else {
+          attempts.push({ provider: 'bing', status: response.status, error: 'http_error' });
+        }
+      } catch (err) {
+        attempts.push({
+          provider: 'bing',
           error: isAbortError(err) ? 'timeout' : 'unreachable',
         });
       }
