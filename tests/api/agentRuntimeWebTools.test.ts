@@ -6,6 +6,7 @@ import {
   parseBingResults,
   parseDuckDuckGoLiteResults,
   parseDuckDuckGoResults,
+  parseTavilyExtractResult,
   parseTavilyResults,
   parseWikipediaSearchResults,
   validateWebFetchArgs,
@@ -35,7 +36,8 @@ describe('web_search / web_fetch: валидация и SSRF-защита', () =
     expect(validateWebSearchArgs({}).ok).toBe(false);
     expect(validateWebSearchArgs({ query: 'цены', extra: 1 }).ok).toBe(false);
     expect(validateWebSearchArgs({ query: 'цены', max_results: 0 }).ok).toBe(false);
-    expect(validateWebSearchArgs({ query: 'цены', max_results: 9 }).ok).toBe(false);
+    expect(validateWebSearchArgs({ query: 'цены', max_results: 11 }).ok).toBe(false);
+    expect(validateWebSearchArgs({ query: 'цены', max_results: 10 }).ok).toBe(true);
     expect(validateWebSearchArgs({ query: '  цены  ', max_results: 3 })).toEqual({
       ok: true,
       value: { query: 'цены', maxResults: 3 },
@@ -193,7 +195,8 @@ describe('web_search: DuckDuckGo Lite, резерв DDG HTML и Bing', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tvly-test-key');
     expect(JSON.parse(String(init.body))).toMatchObject({
       query: 'сорта мандаринов',
-      search_depth: 'basic',
+      search_depth: 'advanced',
+      chunks_per_source: 3,
       max_results: 5,
       include_answer: false,
     });
@@ -487,6 +490,86 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     expect(
       (res.attempts as Array<{ error: string }>).every((attempt) => attempt.error === 'timeout'),
     ).toBe(true);
+  });
+
+  it('web_fetch использует Tavily Extract при ключе и возвращает markdown', async () => {
+    const RAW = '# Лучшие сорта мандаринов\n\n' + 'Клементин, сатсума, муркотт. '.repeat(30);
+    const fetchMock = vi.fn(async () =>
+      htmlResponse(JSON.stringify({ results: [{ url: 'https://example.com/page', raw_content: RAW }], failed_results: [] }), {
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    const tool = createWebFetchTool({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      resolveHosts: async () => [],
+      tavilyApiKey: 'tvly-test-key',
+      tavilyExtractEndpoint: 'https://tavily.test/extract',
+    });
+    const res = await tool.execute!(makeCtx() as never, { url: 'https://example.com/page', max_chars: 1000 });
+    expect(res).toMatchObject({
+      ok: true,
+      provider: 'tavily-extract',
+      title: 'Лучшие сорта мандаринов',
+      content_type: 'text/markdown',
+    });
+    expect(String(res.text)).toContain('Клементин');
+    expect(String(res.text).length).toBeLessThanOrEqual(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(url).toBe('https://tavily.test/extract');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tvly-test-key');
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      urls: ['https://example.com/page'],
+      extract_depth: 'basic',
+      format: 'markdown',
+    });
+  });
+
+  it('web_fetch откатывается на прямое чтение, если Tavily Extract не смог извлечь страницу', async () => {
+    const PAGE_HTML = '<html><head><title>Цены</title></head><body><p>' + 'Мандарины цена 150 руб. '.repeat(20) + '</p></body></html>';
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === 'https://tavily.test/extract') {
+        return htmlResponse(JSON.stringify({ results: [], failed_results: [{ url: 'https://example.com/page', error: 'timeout' }] }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return htmlResponse(PAGE_HTML);
+    });
+    const tool = createWebFetchTool({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      resolveHosts: async () => [],
+      tavilyApiKey: 'tvly-test-key',
+      tavilyExtractEndpoint: 'https://tavily.test/extract',
+    });
+    const res = await tool.execute!(makeCtx() as never, { url: 'https://example.com/page' });
+    expect(res.ok).toBe(true);
+    expect(res.provider).toBeUndefined();
+    expect(res.title).toBe('Цены');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[1][0])).toBe('https://example.com/page');
+  });
+
+  it('parseTavilyExtractResult: успех, обрезка, failed_results и не-JSON', () => {
+    const ok = parseTavilyExtractResult(
+      JSON.stringify({ results: [{ url: 'https://a.example/', raw_content: 'x'.repeat(120) }] }),
+      'https://a.example/',
+      50,
+    );
+    expect(ok).toMatchObject({ ok: true, url: 'https://a.example/', truncated: true });
+    if (ok.ok) expect(ok.text).toHaveLength(50);
+
+    expect(
+      parseTavilyExtractResult(
+        JSON.stringify({ results: [], failed_results: [{ error: 'timeout' }] }),
+        'https://a.example/',
+        500,
+      ),
+    ).toMatchObject({ ok: false, error: 'extract_failed' });
+    expect(parseTavilyExtractResult('not json', 'https://a.example/', 500)).toMatchObject({
+      ok: false,
+      error: 'bad_response',
+    });
   });
 
   it('web_search и web_fetch не ходят в сеть после дедлайна прогона', async () => {
