@@ -244,6 +244,7 @@ export const CREATE_PPTX_PARAMETERS = {
 export const CREATE_PPTX_DESCRIPTION =
   'Создать оформленную презентацию .pptx на сервере и вернуть attachment_id. ' +
   'Вход: title, subtitle?, filename (.pptx), theme? (light-corporate|dark-tech|warm-minimal|accent-vivid), brand? ({primary_color, accent_color, logo_attachment_id, subtitle}), slides[]. ' +
+  'title/subtitle создают обложку автоматически; slides[] — только слайды после обложки (всего слайдов = 1 + slides.length). ' +
   'У слайда: layout (title-content|section|two-column|image-left|image-right|image-full|table|chart|quote|closing), heading?, subheading?, bullets? (строки или {text, level}), columns?, image? ({attachment_id} или {url}), table? ({headers, rows}), chart? ({type, labels, series}), notes?. ' +
   'Для layout table/chart/two-column/image-* обязательны соответствующие table/chart/columns/image. Изображения — attachment_id из вложений задачи или https-URL (PNG/JPEG/GIF, до 2 МБ, до 6 штук). ' +
   'После успеха передай attachment_id в submit_result.attachment_ids. Лимиты: до 30 слайдов, 20 буллитов на слайд, 30 000 символов суммарно, файл до 10 МБ.';

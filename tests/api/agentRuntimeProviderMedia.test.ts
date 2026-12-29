@@ -78,6 +78,9 @@ describe('agent-runtime prompt: вложения и медиа-правила', 
     ]);
     const systemWith = withTools[0].content;
     expect(systemWith).toContain('Дизайн create_pptx');
+    expect(systemWith).toContain('title и subtitle автоматически создают титульный слайд');
+    expect(systemWith).toContain('НЕ добавляй в slides ещё один титульный');
+    expect(systemWith).toContain('1 + slides.length');
     expect(systemWith).toContain('generate_image используй экономно');
     expect(systemWith).toContain('convert_pdf_to_docx');
     expect(systemWith).toContain('mode="text"');

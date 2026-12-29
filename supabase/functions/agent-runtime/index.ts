@@ -18,7 +18,11 @@
 import { createClient, type SupabaseClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { runAgent, type RunRequest } from './provider.ts';
 import { runAgentWithTools } from './loop.ts';
-import { persistRunAttachments, resolveGeneratedAttachments } from './persistAttachments.ts';
+import {
+  cleanupUnsubmittedRuntimeAttachments,
+  persistRunAttachments,
+  resolveGeneratedAttachments,
+} from './persistAttachments.ts';
 import { nextSupportsTools } from './toolsProbe.ts';
 import { buildRuntimeTools } from './runtimeTools.ts';
 import { buildDeliveryNote, withDeliveryNote } from './deliveryNote.ts';
@@ -628,6 +632,17 @@ async function handleJob(
       p_runtime_id: runtimeId,
       p_receipt: leaseJob.receipt,
     });
+
+    const cleanup = await cleanupUnsubmittedRuntimeAttachments(supabase, {
+      workspaceId: job.workspace_id,
+      taskId: task.id,
+      executionId: leaseJob.execution_id,
+      keepIds: generatedIds,
+      keepFilenames: manifest.map((item) => item.filename),
+    });
+    if (cleanup.error || cleanup.storageFailed > 0) {
+      console.error('[agent-runtime] cleanup intermediate attachments:', JSON.stringify(cleanup));
+    }
 
     await supabase
       .from('agent_runs')

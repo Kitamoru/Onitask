@@ -479,7 +479,7 @@ export function buildToolLoopMessages(
       : []),
     ...(hasPptxTool
       ? [
-          'Дизайн create_pptx: обложка (title, subtitle) → 3–7 смысловых слайдов → вывод (layout closing или финальный слайд); на слайде не больше 6 тезисов примерно по 120 символов, длинные пояснения — в notes; цифры и сравнения оформляй через layout table или chart; layout выбирай по смыслу (section, two-column, image-left/image-right, quote).',
+          'Дизайн create_pptx: title и subtitle автоматически создают титульный слайд; НЕ добавляй в slides ещё один титульный или обложку — slides[] содержит только содержательные слайды и финальный closing; всего слайдов в файле = 1 + slides.length (если просят N слайдов, передай N-1 элементов в slides[]). На слайде не больше 6 тезисов примерно по 120 символов, длинные пояснения — в notes; цифры и сравнения оформляй через layout table или chart; layout выбирай по смыслу (section, two-column, image-left/image-right, quote).',
           'Изображения в create_pptx: из вложений задачи (image.attachment_id) или https-URL; при наличии generate_image сгенерируй 1–2 изображения и передай их attachment_id в image.attachment_id или в submit_result.attachment_ids. Не вставляй картинку на каждый слайд. Тема — theme, фирменные цвета — brand.primary_color/accent_color (hex из 6 символов без #).',
         ]
       : []),

@@ -7,6 +7,7 @@
 // а утверждения — на результат.
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
+  cleanupUnsubmittedRuntimeAttachments,
   persistRunAttachments,
   resolveArtifactUrl,
   resolveGeneratedAttachments,
@@ -415,27 +416,43 @@ const DOCX_BYTES = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
 
 function makeArtifactClient(opts: {
   existingRow?: Record<string, unknown> | null;
+  existingBytes?: Uint8Array | null;
   rows?: Record<string, unknown>[];
   failUpload?: boolean;
   failInsert?: boolean;
+  failDelete?: boolean;
+  failRemove?: boolean;
 } = {}) {
   const log = {
     uploads: [] as string[],
     uploadBytes: [] as Uint8Array[],
+    uploadOptions: [] as Array<Record<string, unknown> | undefined>,
+    downloads: [] as string[],
     inserts: [] as Record<string, unknown>[],
+    updates: [] as Array<{ patch: Record<string, unknown>; col: string; val: unknown }>,
     removes: [] as string[],
+    deletedIds: [] as string[],
     filters: [] as Array<[string, unknown]>,
   };
   const client = {
     storage: {
       from: () => ({
-        upload: async (path: string, bytes: Uint8Array) => {
+        upload: async (path: string, bytes: Uint8Array, uploadOpts?: Record<string, unknown>) => {
           if (opts.failUpload) return { error: { message: 'storage down' } };
           log.uploads.push(path);
           log.uploadBytes.push(bytes);
+          log.uploadOptions.push(uploadOpts);
           return { error: null };
         },
+        download: async (path: string) => {
+          log.downloads.push(path);
+          if (opts.existingBytes === undefined || opts.existingBytes === null) {
+            return { data: null, error: { message: 'not found' } };
+          }
+          return { data: opts.existingBytes, error: null };
+        },
         remove: async (paths: string[]) => {
+          if (opts.failRemove) return { error: { message: 'remove failed' } };
           log.removes.push(...paths);
           return { error: null };
         },
@@ -470,6 +487,19 @@ function makeArtifactClient(opts: {
             then: (resolve: (v: unknown) => unknown) => resolve(result()),
           };
         },
+        update: (patch: Record<string, unknown>) => ({
+          eq: async (col: string, val: unknown) => {
+            log.updates.push({ patch, col, val });
+            return { error: null };
+          },
+        }),
+        delete: () => ({
+          in: async (col: string, vals: string[]) => {
+            log.filters.push([col, vals]);
+            log.deletedIds.push(...vals);
+            return { error: opts.failDelete ? { message: 'delete failed' } : null };
+          },
+        }),
       };
     },
   };
@@ -512,15 +542,16 @@ describe('ONIT-68: uploadGeneratedArtifact', () => {
     });
   });
 
-  it('повторный вызов с тем же filename в том же исполнении идемпотентен', async () => {
+  it('повторный вызов с тем же filename и теми же байтами идемпотентен', async () => {
     const { client, log } = makeArtifactClient({
       existingRow: {
         id: 'att-existing',
         filename: 'report.docx',
         mime_type: 'application/docx',
-        size_bytes: 4,
+        size_bytes: DOCX_BYTES.length,
         storage_path: 'ws-1/task-1/existing.docx',
       },
+      existingBytes: DOCX_BYTES,
     });
     const res = await uploadGeneratedArtifact(client, base);
 
@@ -528,8 +559,39 @@ describe('ONIT-68: uploadGeneratedArtifact', () => {
     expect(res.attachment?.id).toBe('att-existing');
     expect(log.uploads).toHaveLength(0);
     expect(log.inserts).toHaveLength(0);
+    expect(log.updates).toHaveLength(0);
+    expect(log.downloads).toEqual(['ws-1/task-1/existing.docx']);
     expect(log.filters).toContainEqual(['execution_id', 'exec-1']);
     expect(log.filters).toContainEqual(['filename', 'report.docx']);
+  });
+
+  it('то же имя, но другие байты — перезаписывает объект и обновляет манифест', async () => {
+    const oldBytes = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+    const { client, log } = makeArtifactClient({
+      existingRow: {
+        id: 'att-existing',
+        filename: 'report.docx',
+        mime_type: 'application/docx',
+        size_bytes: oldBytes.length,
+        storage_path: 'ws-1/task-1/existing.docx',
+      },
+      existingBytes: oldBytes,
+    });
+    const res = await uploadGeneratedArtifact(client, base);
+
+    expect(res.ok).toBe(true);
+    expect(res.attachment).toMatchObject({
+      id: 'att-existing',
+      filename: 'report.docx',
+      size_bytes: DOCX_BYTES.length,
+      storage_path: 'ws-1/task-1/existing.docx',
+    });
+    expect(log.uploads).toEqual(['ws-1/task-1/existing.docx']);
+    expect(log.uploadOptions[0]).toMatchObject({ upsert: true });
+    expect(log.updates).toEqual([
+      { patch: expect.objectContaining({ size_bytes: DOCX_BYTES.length }), col: 'id', val: 'att-existing' },
+    ]);
+    expect(log.inserts).toHaveLength(0);
   });
 
   it('отклоняет неподдерживаемое расширение, пустые байты и неверную магию', async () => {
@@ -643,5 +705,63 @@ describe('ONIT-68: persistRunAttachments + existingManifest', () => {
     expect(uploaded).toHaveLength(1);
     expect(inserted).toHaveLength(1);
     expect(inserted[0].filename).toBe('e.txt');
+  });
+});
+
+describe('cleanupUnsubmittedRuntimeAttachments', () => {
+  it('удаляет незасабмиченные runtime-вложения и их объекты, сохраняя финальные и legacy', async () => {
+    const { client, log } = makeArtifactClient({
+      rows: [
+        { id: 'att-final', filename: 'final.pptx', storage_path: 'ws-1/task-1/final.pptx' },
+        { id: 'att-draft', filename: 'draft.pptx', storage_path: 'ws-1/task-1/draft.pptx' },
+        { id: 'att-image', filename: 'cover.jpg', storage_path: 'ws-1/task-1/cover.jpg' },
+        { id: 'att-legacy', filename: 'legacy.pdf', storage_path: 'ws-1/task-1/legacy.pdf' },
+      ],
+    });
+    const res = await cleanupUnsubmittedRuntimeAttachments(client, {
+      workspaceId: 'ws-1',
+      taskId: 'task-1',
+      executionId: 'exec-1',
+      keepIds: ['att-final'],
+      keepFilenames: ['legacy.pdf'],
+    });
+
+    expect(res).toEqual({ removed: 2, storageFailed: 0 });
+    expect(log.deletedIds).toEqual(['att-draft', 'att-image']);
+    expect(log.removes).toEqual(['ws-1/task-1/draft.pptx', 'ws-1/task-1/cover.jpg']);
+    expect(log.filters).toContainEqual(['workspace_id', 'ws-1']);
+    expect(log.filters).toContainEqual(['task_id', 'task-1']);
+    expect(log.filters).toContainEqual(['execution_id', 'exec-1']);
+    expect(log.filters).toContainEqual(['source', 'hosted_runtime']);
+  });
+
+  it('ошибка удаления строк не трогает объекты в Storage', async () => {
+    const { client, log } = makeArtifactClient({
+      rows: [{ id: 'att-draft', filename: 'draft.pptx', storage_path: 'ws-1/task-1/draft.pptx' }],
+      failDelete: true,
+    });
+    const res = await cleanupUnsubmittedRuntimeAttachments(client, {
+      workspaceId: 'ws-1',
+      taskId: 'task-1',
+      executionId: 'exec-1',
+      keepIds: [],
+    });
+
+    expect(res).toMatchObject({ removed: 0, error: 'delete failed' });
+    expect(log.removes).toEqual([]);
+  });
+
+  it('ошибка Storage после удаления строк возвращает storageFailed', async () => {
+    const { client } = makeArtifactClient({
+      rows: [{ id: 'att-draft', filename: 'draft.pptx', storage_path: 'ws-1/task-1/draft.pptx' }],
+      failRemove: true,
+    });
+    const res = await cleanupUnsubmittedRuntimeAttachments(client, {
+      workspaceId: 'ws-1',
+      taskId: 'task-1',
+      executionId: 'exec-1',
+      keepIds: [],
+    });
+    expect(res).toEqual({ removed: 1, storageFailed: 1 });
   });
 });

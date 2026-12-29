@@ -273,13 +273,22 @@ export async function persistRunAttachments(
  * (create_docx/xlsx/pdf/pptx), в Storage + манифест task_attachments.
  *
  * Путь в бакете строит сервер; модель называет только filename. Повторный
- * вызов с тем же filename в том же execution_id идемпотентен: возвращается
- * уже созданная строка (дедуп по execution_id+filename).
+ * вызов с тем же filename в том же execution_id идемпотентен только при
+ * совпадении байтов; если содержимое изменилось, объект перезаписывается,
+ * а манифест обновляется (иначе модель получала бы старый черновик).
  */
 export interface UploadGeneratedArtifactResult {
   ok: boolean;
   attachment?: RuntimeAttachmentMeta & { id: string };
   error?: string;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 export async function uploadGeneratedArtifact(
@@ -321,14 +330,63 @@ export async function uploadGeneratedArtifact(
     .maybeSingle();
   if (existingRow) {
     const row = existingRow as Record<string, unknown>;
+    const existingId = String(row.id);
+    const existingFilename = String(row.filename);
+    const existingPath = typeof row.storage_path === 'string' ? row.storage_path : '';
+    let sameContent = false;
+    if (existingPath) {
+      try {
+        const { data: existingData, error: downloadError } = await supabase.storage
+          .from('task-attachments')
+          .download(existingPath);
+        if (!downloadError && existingData) {
+          let existingBytes: Uint8Array | null = null;
+          if (existingData instanceof Uint8Array) existingBytes = existingData;
+          else if (existingData instanceof ArrayBuffer) existingBytes = new Uint8Array(existingData);
+          else if (typeof existingData.arrayBuffer === 'function') {
+            existingBytes = new Uint8Array(await existingData.arrayBuffer());
+          }
+          if (existingBytes) sameContent = bytesEqual(existingBytes, opts.bytes);
+        }
+      } catch {}
+    }
+    if (sameContent) {
+      return {
+        ok: true,
+        attachment: {
+          id: existingId,
+          filename: existingFilename,
+          mime_type: String(row.mime_type ?? mime),
+          size_bytes: Number(row.size_bytes ?? opts.bytes.length),
+          storage_path: existingPath,
+        },
+      };
+    }
+    const storagePath =
+      existingPath ||
+      opts.workspaceId + '/' + opts.taskId + '/' + crypto.randomUUID().replace(/-/g, '') + '.' + ext;
+    const { error: overwriteError } = await supabase.storage
+      .from('task-attachments')
+      .upload(storagePath, opts.bytes, { contentType: mime, upsert: true });
+    if (overwriteError) return { ok: false, error: overwriteError.message };
+    const patch: Record<string, unknown> = {
+      size_bytes: opts.bytes.length,
+      mime_type: mime,
+    };
+    if (!existingPath) patch.storage_path = storagePath;
+    const { error: updateError } = await supabase
+      .from('task_attachments')
+      .update(patch)
+      .eq('id', existingId);
+    if (updateError) return { ok: false, error: updateError.message };
     return {
       ok: true,
       attachment: {
-        id: String(row.id),
-        filename: String(row.filename),
-        mime_type: String(row.mime_type),
-        size_bytes: Number(row.size_bytes ?? 0),
-        storage_path: String(row.storage_path),
+        id: existingId,
+        filename: existingFilename,
+        mime_type: mime,
+        size_bytes: opts.bytes.length,
+        storage_path: storagePath,
       },
     };
   }
@@ -371,6 +429,58 @@ export async function uploadGeneratedArtifact(
       storage_path: storagePath,
     },
   };
+}
+
+/**
+ * Убирает runtime-артефакты прогона, которые модель не сдала в submit_result.
+ * Инструменты сохраняют файл сразу (attachment_id нужен для цепочки
+ * generate_image → create_pptx), но в задаче должны оставаться только финальные
+ * вложения. keepFilenames защищает legacy-вложения того же исполнения.
+ */
+export async function cleanupUnsubmittedRuntimeAttachments(
+  supabase: SupabaseClient,
+  opts: {
+    workspaceId: string;
+    taskId: string;
+    executionId: string;
+    keepIds: string[];
+    keepFilenames?: string[];
+  },
+): Promise<{ removed: number; storageFailed: number; error?: string }> {
+  const keepIds = new Set((opts.keepIds ?? []).filter(Boolean));
+  const keepFilenames = new Set((opts.keepFilenames ?? []).filter(Boolean));
+  const { data, error } = await supabase
+    .from('task_attachments')
+    .select('id, filename, storage_path')
+    .eq('workspace_id', opts.workspaceId)
+    .eq('task_id', opts.taskId)
+    .eq('execution_id', opts.executionId)
+    .eq('source', 'hosted_runtime');
+  if (error) return { removed: 0, storageFailed: 0, error: error.message };
+  const rows = (data as Record<string, unknown>[] | null) ?? [];
+  const stale = rows.filter((row) => {
+    const id = String(row.id);
+    const filename = String(row.filename ?? '');
+    return !keepIds.has(id) && !keepFilenames.has(filename);
+  });
+  if (stale.length === 0) return { removed: 0, storageFailed: 0 };
+  const ids = stale.map((row) => String(row.id));
+  const paths = stale
+    .map((row) => (typeof row.storage_path === 'string' ? row.storage_path : ''))
+    .filter(Boolean);
+  const { error: deleteError } = await supabase
+    .from('task_attachments')
+    .delete()
+    .in('id', ids);
+  if (deleteError) return { removed: 0, storageFailed: 0, error: deleteError.message };
+  let storageFailed = 0;
+  if (paths.length > 0) {
+    const { error: storageError } = await supabase.storage
+      .from('task-attachments')
+      .remove(paths);
+    if (storageError) storageFailed = paths.length;
+  }
+  return { removed: ids.length, storageFailed };
 }
 
 /**
