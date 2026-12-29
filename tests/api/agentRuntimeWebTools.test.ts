@@ -418,6 +418,24 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     });
   });
 
+  it('web_fetch читает SVG и CSS как текст, чтобы извлечь фирменные цвета', async () => {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg"><path fill="#F26522" d="M0 0h10v10z"/></svg>';
+    const svgTool = createWebFetchTool({
+      fetchImpl: vi.fn(async () => htmlResponse(svg, { headers: { 'content-type': 'image/svg+xml' } })) as unknown as typeof fetch,
+    });
+    const svgRes = await svgTool.execute!(makeCtx() as never, { url: 'https://example.com/logo.svg' });
+    expect(svgRes).toMatchObject({ ok: true, content_type: 'image/svg+xml' });
+    expect(String(svgRes.text)).toContain('#F26522');
+
+    const css = '.brand{color:#EB5A0A;background:#FFE4B8}';
+    const cssTool = createWebFetchTool({
+      fetchImpl: vi.fn(async () => htmlResponse(css, { headers: { 'content-type': 'text/css; charset=utf-8' } })) as unknown as typeof fetch,
+    });
+    const cssRes = await cssTool.execute!(makeCtx() as never, { url: 'https://example.com/site.css' });
+    expect(cssRes).toMatchObject({ ok: true });
+    expect(String(cssRes.text)).toContain('#EB5A0A');
+  });
+
   it('HTTP-ошибка страницы возвращает статус и подсказку не повторять URL', async () => {
     const tool = createWebFetchTool({
       fetchImpl: vi.fn(async () => htmlResponse('Forbidden', { status: 403, headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch,

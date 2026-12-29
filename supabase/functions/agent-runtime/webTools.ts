@@ -1054,7 +1054,7 @@ export function createWebFetchTool(options: WebToolsOptions = {}): ToolDefinitio
               method: 'GET',
               headers: {
                 'User-Agent': USER_AGENT,
-                Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.1',
+                Accept: 'text/html,application/xhtml+xml,application/json,text/plain,image/svg+xml,text/css;q=0.9,*/*;q=0.1',
                 'Accept-Language': 'ru-RU,ru;q=0.9,en;q=0.7',
               },
               redirect: 'manual',
@@ -1117,7 +1117,9 @@ export function createWebFetchTool(options: WebToolsOptions = {}): ToolDefinitio
           contentType.includes('application/json') ||
           contentType.includes('application/xml') ||
           contentType.includes('text/xml') ||
-          contentType.includes('text/markdown');
+          contentType.includes('text/markdown') ||
+          contentType.includes('image/svg+xml') ||
+          contentType.includes('text/css');
         if (!allowed) {
           try {
             await response.body?.cancel();
@@ -1126,7 +1128,7 @@ export function createWebFetchTool(options: WebToolsOptions = {}): ToolDefinitio
             ok: false,
             error: 'unsupported_content_type',
             content_type: contentType,
-            message: 'Поддерживаются только HTML, JSON и текстовые страницы.',
+            message: 'Поддерживаются только HTML, JSON, текстовые страницы, SVG и CSS.',
           };
         }
         const capped = await readTextCapped(response, FETCH_MAX_BYTES);
