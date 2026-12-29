@@ -205,7 +205,7 @@ export function DocumentsCard({
 
   const handleImportArchive = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (!file || !workspaceId) return;
+    if (!file || !workspaceId || !enabled) return;
     setArchiveBusy('import');
     setArchiveError(null);
     try {
@@ -271,11 +271,21 @@ export function DocumentsCard({
         <span className="text-[15px] font-medium text-text">Документы</span>
         <ToggleSwitch
           checked={enabled}
-          onChange={onEnabledChange}
+          onChange={(next) => {
+            onEnabledChange(next);
+            // Выключенная KB = только чтение: невыгруженные файлы не уходят на Save.
+            if (!next && files.length > 0 && onFilesChange) onFilesChange([]);
+          }}
           label="Документы"
           disabled={disabled}
         />
       </div>
+
+      {!enabled && (serverDocuments.length > 0 || files.length > 0) && (
+        <p className="mb-3 text-[12px] leading-[1.4] text-text-muted">
+          Тумблер отключен: документы не используются в подсказках
+        </p>
+      )}
 
       <div
         className={`overflow-hidden transition-all duration-300 ease-in-out ${
@@ -451,7 +461,7 @@ export function DocumentsCard({
                   variant="outline"
                   type="button"
                   onClick={() => archiveInputRef.current?.click()}
-                  disabled={archiveBusy !== null || uploading}
+                  disabled={archiveBusy !== null || uploading || !enabled}
                 >
                   {archiveBusy === 'import' ? 'Импортируем…' : 'Загрузить архив'}
                 </Button>

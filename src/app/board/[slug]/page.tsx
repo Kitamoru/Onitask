@@ -17,6 +17,7 @@ import {
   type StoryPointDoneTask,
 } from '@/lib/storyPoints';
 import { getCurrentInitData } from '@/lib/telegramInitData';
+import { resolveDocKbEnabled } from '@/lib/docKb';
 
 // Сброс скролла при переходе на страницу
 function useScrollReset() {
@@ -211,8 +212,9 @@ export default function BoardDetailPage() {
             spReferenceTasks: storyPointsConfig.referenceTasks,
             cognitiveWeightEnabled: settingsData?.enable_cognitive_budget ?? false,
             context: settingsData?.workspace_context || '',
-            // Show documents section if feature was enabled OR if there are existing documents
-            documentsEnabled: (settingsData?.doc_kb_config?.enabled ?? false) || serverDocuments.length > 0,
+            // Флаг KB — строго из настроек; видимость существующих документов
+            // при выключенной KB обеспечивает DocumentsCard.
+            documentsEnabled: resolveDocKbEnabled(settingsData?.doc_kb_config),
             linksEnabled: linksData.length > 0,
             links: linksData.map((link: any) => ({
               label: link.name || link.label || '',
