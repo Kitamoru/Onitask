@@ -499,7 +499,7 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     const content = String(toolMsg?.content);
     expect(content).toContain('</tool_result>');
     expect(content).toContain('[meter] раундов осталось: 9 из 10');
-    expect(content).toContain('токенов: 100 из 60 000');
+    expect(content).toContain('токенов: 100 из 100 000');
     expect(outcome.diagnostics?.meter_last).toContain('[meter] раундов осталось: 9 из 10');
   });
 
@@ -543,9 +543,9 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     const firstMeterMsg = String(toolMsgs[0]?.content);
     const secondMeterMsg = String(toolMsgs[1]?.content);
     expect(firstMeterMsg).toContain('раундов осталось: 9 из 10');
-    expect(firstMeterMsg).toContain('токенов: 100 из 60 000');
+    expect(firstMeterMsg).toContain('токенов: 100 из 100 000');
     expect(secondMeterMsg).toContain('раундов осталось: 8 из 10');
-    expect(secondMeterMsg).toContain('токенов: 300 из 60 000');
+    expect(secondMeterMsg).toContain('токенов: 300 из 100 000');
     // Время стартовало с 120 с; после двух «потраченных» по 10 с — 100 с.
     expect(secondMeterMsg).toContain('времени: 100 с');
     expect(outcome.diagnostics?.meter_last).toContain('раундов осталось: 8 из 10');
@@ -575,13 +575,13 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     expect(String(toolMsg?.content)).toContain('[meter] раундов осталось: 9 из 10');
   });
 
-  it('превышение 60 000 токенов после раунда → escalate token_budget_exhausted', async () => {
+  it('превышение 100 000 токенов после раунда → escalate token_budget_exhausted', async () => {
     const { tool } = echoTool();
     const chatRound = vi.fn(async () =>
       roundOutcome({
         toolCalls: [{ id: 'call-1', name: 'echo', argumentsRaw: '{"text":"x"}' }],
         finishReason: 'tool_calls',
-        usage: usage(60_000),
+        usage: usage(100_000),
       }),
     );
 
@@ -596,11 +596,53 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     if (!outcome.ok) return;
     expect(outcome.result.outcome).toBe('escalate');
     expect(outcome.result.metadata).toMatchObject({ escalation_reason: 'token_budget_exhausted' });
-    expect(outcome.result.details).toContain('60 000');
+    expect(outcome.result.details).toContain('100 000');
     expect(outcome.diagnostics).toMatchObject({
       path: 'budget_escalated',
       budget_reason: 'token_budget_exhausted',
     });
-    expect(outcome.diagnostics?.meter_last).toContain('токенов: 60 000 из 60 000');
+    expect(outcome.diagnostics?.meter_last).toContain('токенов: 100 000 из 100 000');
+  });
+
+  it('после 3 ошибок web_fetch в раунде добавляет предупреждение прекратить перебор URL', async () => {
+    const failingFetch = {
+      name: 'web_fetch',
+      description: 'Загрузить страницу',
+      parameters: { type: 'object', properties: { url: { type: 'string' } } },
+      governance: 'runtime' as const,
+      quotaKind: 'none' as const,
+      execute: vi.fn(async () => ({
+        ok: false,
+        error: 'http_error',
+        status: 404,
+        message: 'Страница ответила HTTP 404.',
+      })),
+    };
+    const chatRound = vi
+      .fn()
+      .mockResolvedValueOnce(
+        roundOutcome({
+          toolCalls: [
+            { id: 'wf-1', name: 'web_fetch', argumentsRaw: '{"url":"https://a.example/"}' },
+            { id: 'wf-2', name: 'web_fetch', argumentsRaw: '{"url":"https://b.example/"}' },
+            { id: 'wf-3', name: 'web_fetch', argumentsRaw: '{"url":"https://c.example/"}' },
+          ],
+          finishReason: 'tool_calls',
+        }),
+      )
+      .mockResolvedValueOnce(submitRound());
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      tools: [failingFetch],
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps, now: () => 0 },
+    });
+
+    expect(outcome.ok).toBe(true);
+    const second = messagesOf(chatRound, 1);
+    const toolMsgs = second.filter((m) => m.role === 'tool');
+    const content = String(toolMsgs.at(-1)?.content);
+    expect(content).toContain('[warning] web_fetch: ошибок 3');
+    expect(content).toContain('Не перебирай новые URL');
   });
 });

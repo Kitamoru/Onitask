@@ -47,7 +47,9 @@ export const MAX_TOTAL_TIMEOUT_MS = 120_000;
 /** Минимальный остаток бюджета, при котором есть смысл повторить раунд после таймаута. */
 export const MIN_TIMEOUT_RETRY_BUDGET_MS = 15_000;
 /** ONIT-63: жёсткий бюджет токенов прогона (ориентир техплана 1.5.2). */
-export const MAX_TOTAL_TOKENS = 60_000;
+export const MAX_TOTAL_TOKENS = 100_000;
+/** После стольких ошибок web_fetch за прогон напоминаем агенту прекратить перебор URL. */
+export const WEB_FETCH_FAILURE_WARN_THRESHOLD = 3;
 const MAX_TOOL_RESULT_CHARS = 20_000;
 
 type ToolsProbe = 'supported' | 'unsupported' | 'unknown';
@@ -356,6 +358,7 @@ export async function runAgentWithTools(
   let usageTotal = emptyUsage();
   const usageByRound: ProviderUsage[] = [];
   const toolsCalled: string[] = [];
+  let webFetchFailures = 0;
   let rounds = 0;
   let providerRunId: string | null = null;
   let lastRawPreview = '';
@@ -393,9 +396,12 @@ export async function runAgentWithTools(
     const nearBudget =
       checkpointPolicy.budgetSynthesis &&
       (tokensUsed >= Math.floor(MAX_TOTAL_TOKENS * 0.8) || roundsLeft <= 1 || timeLeftSec <= 15);
-    const contentLine = nearBudget
+    let contentLine = nearBudget
       ? `${line}\n[checkpoint] Бюджет на исходе: если задача не завершена, сдай промежуточный результат через submit_result(outcome=escalate, metadata: {checkpoint:true, remaining_steps:["..."], next_action:"..."}).`
       : line;
+    if (webFetchFailures >= WEB_FETCH_FAILURE_WARN_THRESHOLD) {
+      contentLine += `\n[warning] web_fetch: ошибок ${webFetchFailures}. Не перебирай новые URL — используй доступные данные или заверши через submit_result.`;
+    }
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       if (messages[i].role === 'tool') {
         messages[i] = {
@@ -743,6 +749,7 @@ export async function runAgentWithTools(
               ? (exec as Record<string, unknown>)
               : { ok: false, error: 'tool_failed', message: 'Инструмент вернул пустой результат.' };
           if (payload.ok === false) {
+            if (definition.name === 'web_fetch') webFetchFailures += 1;
             lastToolError = `${definition.name}: ${formatToolError(payload).slice(0, 200)}`;
           } else if (
             typeof payload.attachment_id === 'string' &&

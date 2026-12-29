@@ -53,6 +53,14 @@ describe('web_search / web_fetch: валидация и SSRF-защита', () =
       ok: true,
       value: { url: 'https://example.com/page', maxChars: 800 },
     });
+    expect(validateWebFetchArgs({ url: 'https://example.com/page' })).toEqual({
+      ok: true,
+      value: { url: 'https://example.com/page', maxChars: 4000 },
+    });
+    expect(validateWebFetchArgs({ url: 'https://example.com/page', max_chars: 9000 })).toEqual({
+      ok: true,
+      value: { url: 'https://example.com/page', maxChars: 6000 },
+    });
   });
 });
 
