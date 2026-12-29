@@ -45,6 +45,25 @@ function workerSelectSheetOpenTags(): Array<{ file: string; tag: string }> {
   return found;
 }
 
+function taskViewEditTag(): string {
+  const file = join(COMPONENTS_DIR, 'flowboard/FlowBoardPage.tsx');
+  const src = readFileSync(file, 'utf8');
+  const idx = src.indexOf('<TaskViewEdit');
+  if (idx === -1) return '';
+  const end = src.indexOf('/>', idx);
+  return end === -1 ? '' : src.slice(idx, end + 2).replace(/\/\/[^\n]*/g, '');
+}
+
+describe('TaskViewEdit: stacked над шторками-источниками', () => {
+  it('получает stacked при открытой шторке списка задач колонки и шторке воркера', () => {
+    const tag = taskViewEditTag();
+    expect(tag).not.toBe('');
+    expect(tag).toMatch(/stacked=\{[^}]*(columnSheet\.open|selectedWorker)/);
+    expect(tag).toContain('columnSheet.open');
+    expect(tag).toContain('selectedWorker');
+  });
+});
+
 describe('WorkerSelectSheet: проп stacked', () => {
   const usages = workerSelectSheetOpenTags();
 

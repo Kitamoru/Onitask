@@ -1317,13 +1317,14 @@ function FlowBoardPageContent() {
 
                         {/* Task view/edit bottom sheet.
 
-            `stacked={!!selectedWorker}` — задача, открытая из шторки воркера,
-            рисуется ПОВЕРХ неё: `WorkerSheet` объявлен ниже по DOM, а у всех
-            `BottomSheet` общий z-index 60, поэтому без `stacked` карточка легла
-            бы ПОД шторкой воркера (кнопка выглядит рабочей, а ничего не
+            `stacked={!!selectedWorker || columnSheet.open}` — задача, открытая
+            из шторки воркера или из списка задач колонки, рисуется ПОВЕРХ неё:
+            у всех `BottomSheet` общий z-index 60, а порталы в body появляются в
+            порядке первого открытия, поэтому без `stacked` карточка могла лечь
+            ПОД открытой шторкой (кнопка выглядит рабочей, а ничего не
             открывается — тот же класс бага, что дважды уезжал с
-            `WorkerSelectSheet`). Сам воркер при этом не закрывается: по
-            закрытию задачи мы возвращаемся к карточке участника.
+            `WorkerSelectSheet`). Сами шторки-источники при этом не закрываются:
+            по закрытию задачи возвращаемся к списку/участнику.
 
             Комментарий живёт здесь, а не в списке атрибутов: JSX-выражения-
             комментарии внутри него недопустимы (tsc: «'...' expected»). */}
@@ -1344,7 +1345,7 @@ function FlowBoardPageContent() {
           canGoBack={taskSheetHistory.length > 0}
           onTaskStateChange={handleTaskStateChange}
           onVersionConflict={handleVersionConflict}
-          stacked={!!selectedWorker}
+          stacked={!!selectedWorker || columnSheet.open}
           onSave={(updatedTask) => {
             dispatch({ type: 'PATCH_TASK', payload: updatedTask });
             invalidateBoardCounts();
