@@ -26,6 +26,7 @@ import {
   ATTENTION_KIND_LABEL,
   ATTENTION_KIND_TONE,
   ATTENTION_TAG_STYLE,
+  attentionEscalationTarget,
   attentionItemActions,
   attentionItemTitle,
   attentionRowText,
@@ -189,8 +190,9 @@ export function AttentionQueueSheet({
   };
 
   const retryMutation = useMutation({
-    mutationFn: (taskId: string) => retryEscalation(taskId),
-    onSuccess: (_result, taskId) => finish(undefined, `Агент начал новый проход · ${taskId}`),
+    mutationFn: ({ taskId }: { taskId: string; displayId: string }) => retryEscalation(taskId),
+    onSuccess: (_result, variables) =>
+      finish(undefined, `Агент начал новый проход · ${variables.displayId}`),
     onError: (error) =>
       setActionError(
         error instanceof Error ? error.message : 'Не удалось запустить задачу повторно',
@@ -198,10 +200,10 @@ export function AttentionQueueSheet({
   });
 
   const answerMutation = useMutation({
-    mutationFn: ({ taskId, answer }: { taskId: string; answer: string }) =>
+    mutationFn: ({ taskId, answer }: { taskId: string; displayId: string; answer: string }) =>
       retryEscalation(taskId, answer),
     onSuccess: (_result, variables) =>
-      finish(undefined, `Ответ отправлен агенту · ${variables.taskId}`),
+      finish(undefined, `Ответ отправлен агенту · ${variables.displayId}`),
     onError: (error) =>
       setActionError(
         error instanceof Error ? error.message : 'Не удалось отправить ответ',
@@ -444,14 +446,15 @@ export function AttentionQueueSheet({
   const submitSub = (target?: { id: string; name: string }) => {
     if (!subSheet || isPending) return;
     const { item, kind } = subSheet;
-    if (kind === 'retry' && item.task_id) {
-      retryMutation.mutate(item.full_id ?? item.task_id);
+    const escalationTarget = attentionEscalationTarget(item);
+    if (kind === 'retry' && escalationTarget) {
+      retryMutation.mutate(escalationTarget);
       return;
     }
-    if (kind === 'answer' && item.task_id) {
+    if (kind === 'answer' && escalationTarget) {
       const answer = answerText.trim();
       if (answer.length === 0) return;
-      answerMutation.mutate({ taskId: item.full_id ?? item.task_id, answer });
+      answerMutation.mutate({ ...escalationTarget, answer });
       return;
     }
     if (kind === 'handoff' && item.task_id && target) {

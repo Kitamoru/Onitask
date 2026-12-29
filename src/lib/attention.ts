@@ -125,6 +125,17 @@ export function attentionItemActions(item: AttentionItem): AttentionUiAction[] {
 }
 
 /**
+ * Цель для API эскалации: запрос всегда идёт по UUID задачи (task_id),
+ * а full_id («ONIT-121») — только для отображения в тосте.
+ */
+export function attentionEscalationTarget(
+  item: Pick<AttentionItem, 'task_id' | 'full_id'>,
+): { taskId: string; displayId: string } | null {
+  if (!item.task_id) return null;
+  return { taskId: item.task_id, displayId: item.full_id ?? item.task_id };
+}
+
+/**
  * Возраст пункта в человекочитаемом виде (прототип: ageText).
  * `null` — возраста нет (перегрузка: вьюха не отдаёт время) —
  * строку показывать не нужно.
