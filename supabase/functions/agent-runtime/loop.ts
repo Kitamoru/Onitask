@@ -3,7 +3,7 @@
 //
 // ONIT-62: цикл инструментов hosted-агента.
 //   запрос с tools → tool_calls → выполнение → role=tool → повтор → submit_result.
-// Бюджеты: MAX_ROUNDS=6, таймаут раунда 60 с (один повтор при таймауте), общий min(runTimeoutMs, 120 с).
+// Бюджеты: MAX_ROUNDS=10, таймаут раунда 60 с (один повтор при таймауте), общий min(runTimeoutMs, 120 с).
 // Fallback: если провайдер отклонил tools — legacy JSON-путь (runAgent);
 // если модель вернула legacy JSON без tool_calls — принимаем его; если просто
 // текст — bad_response.
@@ -32,6 +32,7 @@ import {
 import {
   buildToolDefinitions,
   buildToolPromptSummaries,
+  formatToolError,
   toOpenAiTools,
   type ToolContext,
   type ToolDefinition,
@@ -40,7 +41,7 @@ import { executeToolCall, type ToolExecutorDeps } from './toolExecutor.ts';
 import { resolveGeneratedAttachments } from './persistAttachments.ts';
 import { normalizeCheckpointPolicy } from './checkpointPolicy.ts';
 
-export const MAX_ROUNDS = 6;
+export const MAX_ROUNDS = 10;
 export const ROUND_TIMEOUT_MS = 60_000;
 export const MAX_TOTAL_TIMEOUT_MS = 120_000;
 /** Минимальный остаток бюджета, при котором есть смысл повторить раунд после таймаута. */
@@ -742,9 +743,7 @@ export async function runAgentWithTools(
               ? (exec as Record<string, unknown>)
               : { ok: false, error: 'tool_failed', message: 'Инструмент вернул пустой результат.' };
           if (payload.ok === false) {
-            lastToolError = `${definition.name}: ${String(
-              payload.error ?? payload.message ?? 'tool_failed',
-            ).slice(0, 200)}`;
+            lastToolError = `${definition.name}: ${formatToolError(payload).slice(0, 200)}`;
           } else if (
             typeof payload.attachment_id === 'string' &&
             payload.attachment_id &&

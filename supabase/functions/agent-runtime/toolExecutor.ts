@@ -10,6 +10,7 @@
 import {
   RUNTIME_ARTIFACT_TOOL_NAMES,
   RUNTIME_WEB_TOOL_NAMES,
+  formatToolError,
   type ToolContext,
   type ToolDefinition,
   type ToolExecutionResult,
@@ -202,9 +203,7 @@ export async function executeToolCall(
       round: meta.round,
       ok: normalized.ok !== false,
       summary,
-      ...(normalized.ok === false
-        ? { error: String(normalized.error ?? normalized.message ?? 'tool_failed') }
-        : {}),
+      ...(normalized.ok === false ? { error: formatToolError(normalized) } : {}),
     });
     return normalized;
   } catch (err) {

@@ -498,9 +498,9 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     const toolMsg = second.filter((m) => m.role === 'tool').at(-1);
     const content = String(toolMsg?.content);
     expect(content).toContain('</tool_result>');
-    expect(content).toContain('[meter] раундов осталось: 5 из 6');
+    expect(content).toContain('[meter] раундов осталось: 9 из 10');
     expect(content).toContain('токенов: 100 из 60 000');
-    expect(outcome.diagnostics?.meter_last).toContain('[meter] раундов осталось: 5 из 6');
+    expect(outcome.diagnostics?.meter_last).toContain('[meter] раундов осталось: 9 из 10');
   });
 
   it('метр убывает по раундам и времени, токены растут', async () => {
@@ -542,13 +542,13 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     const toolMsgs = third.filter((m) => m.role === 'tool');
     const firstMeterMsg = String(toolMsgs[0]?.content);
     const secondMeterMsg = String(toolMsgs[1]?.content);
-    expect(firstMeterMsg).toContain('раундов осталось: 5 из 6');
+    expect(firstMeterMsg).toContain('раундов осталось: 9 из 10');
     expect(firstMeterMsg).toContain('токенов: 100 из 60 000');
-    expect(secondMeterMsg).toContain('раундов осталось: 4 из 6');
+    expect(secondMeterMsg).toContain('раундов осталось: 8 из 10');
     expect(secondMeterMsg).toContain('токенов: 300 из 60 000');
     // Время стартовало с 120 с; после двух «потраченных» по 10 с — 100 с.
     expect(secondMeterMsg).toContain('времени: 100 с');
-    expect(outcome.diagnostics?.meter_last).toContain('раундов осталось: 4 из 6');
+    expect(outcome.diagnostics?.meter_last).toContain('раундов осталось: 8 из 10');
   });
 
   it('невалидный submit_result получает метр в tool-ошибке', async () => {
@@ -572,7 +572,7 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     const second = messagesOf(chatRound, 1);
     const toolMsg = second.filter((m) => m.role === 'tool').at(-1);
     expect(String(toolMsg?.content)).toContain('invalid_arguments');
-    expect(String(toolMsg?.content)).toContain('[meter] раундов осталось: 5 из 6');
+    expect(String(toolMsg?.content)).toContain('[meter] раундов осталось: 9 из 10');
   });
 
   it('превышение 60 000 токенов после раунда → escalate token_budget_exhausted', async () => {

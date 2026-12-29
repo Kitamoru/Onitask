@@ -8,6 +8,7 @@ import {
   validateWebFetchArgs,
   validateWebSearchArgs,
 } from '../../supabase/functions/agent-runtime/webTools';
+import { formatToolError } from '../../supabase/functions/agent-runtime/toolRegistry';
 
 const makeCtx = () => ({
   supabase: {} as never,
@@ -168,7 +169,7 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(htmlResponse('', { status: 302, headers: { location: 'https://final.example/page' } }))
-      .mockResolvedValueOnce(htmlResponse('<html><body>Готово</body></html>'));
+      .mockResolvedValueOnce(htmlResponse('<html><body>Готово: страница успешно загружена. Это достаточно длинный текст для проверки редиректа.</body></html>'));
     const tool = createWebFetchTool({ fetchImpl: fetchMock as unknown as typeof fetch });
     const ok = await tool.execute!(makeCtx() as never, { url: 'https://start.example/' });
     expect(ok.ok).toBe(true);
@@ -212,6 +213,32 @@ describe('web_fetch: загрузка и очистка страниц', () => {
       ok: false,
       error: 'unsupported_content_type',
     });
+  });
+
+  it('HTTP-ошибка страницы возвращает статус и подсказку не повторять URL', async () => {
+    const tool = createWebFetchTool({
+      fetchImpl: vi.fn(async () => htmlResponse('Forbidden', { status: 403, headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch,
+    });
+    const res = await tool.execute!(makeCtx() as never, { url: 'https://blocked.example/' });
+    expect(res).toMatchObject({ ok: false, error: 'http_error', status: 403 });
+    expect(String(res.hint)).toContain('Не повторяй этот адрес');
+  });
+
+  it('JS-заглушка без читаемого текста → empty_page, а не ok=true', async () => {
+    const tool = createWebFetchTool({
+      fetchImpl: vi.fn(async () => htmlResponse('<html><head><title>App</title></head><body><div id="root"></div><script>window.__DATA__={};</script></body></html>')) as unknown as typeof fetch,
+    });
+    const res = await tool.execute!(makeCtx() as never, { url: 'https://spa.example/' });
+    expect(res).toMatchObject({ ok: false, error: 'empty_page', status: 200 });
+    expect(String(res.hint)).toContain('Не повторяй этот URL');
+  });
+});
+
+describe('formatToolError: статус в логах', () => {
+  it('добавляет HTTP-статус к коду ошибки', () => {
+    expect(formatToolError({ error: 'http_error', status: 401 })).toBe('http_error (HTTP 401)');
+    expect(formatToolError({ error: 'empty_page' })).toBe('empty_page');
+    expect(formatToolError({ message: 'boom' })).toBe('boom');
   });
 });
 

@@ -89,3 +89,14 @@ export function toOpenAiTools(tools: ToolDefinition[]) {
 export function buildToolPromptSummaries(tools: ToolDefinition[]) {
   return tools.map((tool) => ({ name: tool.name, description: tool.description }));
 }
+
+/** Человекочитаемая ошибка инструмента для логов и lastToolError: код + HTTP-статус. */
+export function formatToolError(result: {
+  error?: unknown;
+  message?: unknown;
+  status?: unknown;
+}): string {
+  const code = String(result.error ?? result.message ?? 'tool_failed');
+  const status = typeof result.status === 'number' ? ` (HTTP ${result.status})` : '';
+  return code + status;
+}

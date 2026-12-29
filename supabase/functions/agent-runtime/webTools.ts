@@ -502,7 +502,7 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
       try {
         const response = await fetchWithTimeout(
           fetchImpl,
-          `${bingEndpoint}?q=${encodeURIComponent(query)}&setlang=ru`,
+          `${bingEndpoint}?q=${encodeURIComponent(query)}&setlang=ru&mkt=ru-RU&cc=RU`,
           {
             method: 'GET',
             headers: {
@@ -652,6 +652,7 @@ export function createWebFetchTool(options: WebToolsOptions = {}): ToolDefinitio
           error: 'http_error',
           status: response.status,
           message: `Страница ответила HTTP ${response.status}.`,
+          hint: 'Сайт закрыт для автоматического чтения (антибот/авторизация) или URL неверный. Не повторяй этот адрес; используй результаты web_search или другой источник.',
         };
       }
       const contentType = (response.headers?.get?.('content-type') ?? '').toLowerCase();
@@ -683,6 +684,17 @@ export function createWebFetchTool(options: WebToolsOptions = {}): ToolDefinitio
       const looksHtml = contentType.includes('text/html') || contentType.includes('application/xhtml+xml') || /<html[\s>]/i.test(rawText.slice(0, 1000));
       const title = looksHtml ? extractTitle(rawText) : null;
       let text = looksHtml ? htmlToText(rawText) : rawText.replace(/\r\n/g, '\n').trim();
+      if (looksHtml && text.replace(/\s+/g, ' ').trim().length < 80) {
+        return {
+          ok: false,
+          error: 'empty_page',
+          status: response.status,
+          content_type: contentType || null,
+          title,
+          message: 'Страница не содержит читаемого текста (вероятно, JS-приложение или заглушка).',
+          hint: 'Не повторяй этот URL; попробуй другой источник или используй сниппеты web_search.',
+        };
+      }
       let truncated = bodyTruncated;
       if (text.length > validation.value.maxChars) {
         text = text.slice(0, validation.value.maxChars);
