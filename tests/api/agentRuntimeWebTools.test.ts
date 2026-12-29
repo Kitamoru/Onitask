@@ -6,6 +6,7 @@ import {
   parseBingResults,
   parseDuckDuckGoLiteResults,
   parseDuckDuckGoResults,
+  parseTavilyResults,
   parseWikipediaSearchResults,
   validateWebFetchArgs,
   validateWebSearchArgs,
@@ -155,6 +156,82 @@ describe('web_search: DuckDuckGo Lite, резерв DDG HTML и Bing', () => {
     expect(url).toBe('https://search.test/html/');
     expect(init.method).toBe('POST');
     expect(String(init.body)).toContain('q=' + encodeURIComponent('цены на мандарины'));
+  });
+
+  it('Tavily — основной источник при заданном ключе: POST с Bearer, остальные не вызываются', async () => {
+    const TAVILY_JSON = JSON.stringify({
+      results: [
+        {
+          title: 'Лучшие сорта мандаринов',
+          url: 'https://example.com/mandarins',
+          content: 'Обзор сортов:  клементин,   сатсума...',
+          score: 0.9,
+        },
+      ],
+    });
+    const fetchMock = vi.fn(async () =>
+      htmlResponse(TAVILY_JSON, { headers: { 'content-type': 'application/json' } }),
+    );
+    const tool = createWebSearchTool({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      tavilyApiKey: 'tvly-test-key',
+      tavilyEndpoint: 'https://tavily.test/search',
+    });
+    const res = await tool.execute!(makeCtx() as never, { query: 'сорта мандаринов', max_results: 5 });
+    expect(res).toMatchObject({ ok: true, provider: 'tavily' });
+    expect(res.results).toEqual([
+      {
+        title: 'Лучшие сорта мандаринов',
+        url: 'https://example.com/mandarins',
+        snippet: 'Обзор сортов: клементин, сатсума...',
+      },
+    ]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(url).toBe('https://tavily.test/search');
+    expect(init.method).toBe('POST');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tvly-test-key');
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      query: 'сорта мандаринов',
+      search_depth: 'basic',
+      max_results: 5,
+      include_answer: false,
+    });
+  });
+
+  it('Tavily с пустой выдачей уступает резервному DuckDuckGo Lite', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === 'https://tavily.test/search') {
+        return htmlResponse('{"results":[]}', { headers: { 'content-type': 'application/json' } });
+      }
+      if (url.startsWith('https://lite.test/lite/')) return htmlResponse(LITE_HTML);
+      return htmlResponse('');
+    });
+    const tool = createWebSearchTool({
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      ...searchOptions,
+      tavilyApiKey: 'tvly-test-key',
+      tavilyEndpoint: 'https://tavily.test/search',
+    });
+    const res = await tool.execute!(makeCtx() as never, { query: 'цены на мандарины', max_results: 1 });
+    expect(res).toMatchObject({ ok: true, provider: 'duckduckgo-lite' });
+    expect(res.results).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('parseTavilyResults: заголовки, URL, очистка контента и лимит', () => {
+    const parsed = parseTavilyResults(
+      JSON.stringify({
+        results: [
+          { title: 'Сорт 1', url: 'https://a.example/1', content: '  Текст\n\nобзор  ' },
+          { title: 'Сорт 2', url: 'https://a.example/2', content: 'Второй' },
+        ],
+      }),
+      1,
+    );
+    expect(parsed).toEqual([
+      { title: 'Сорт 1', url: 'https://a.example/1', snippet: 'Текст обзор' },
+    ]);
   });
 
   it('если DDG пуст — Wikipedia отвечает раньше Bing и возвращает статьи', async () => {

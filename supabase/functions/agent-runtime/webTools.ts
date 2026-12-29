@@ -17,6 +17,7 @@ const DEFAULT_SEARCH_ENDPOINT = 'https://html.duckduckgo.com/html/';
 const DEFAULT_BING_ENDPOINT = 'https://www.bing.com/search';
 const DEFAULT_WIKI_RU_ENDPOINT = 'https://ru.wikipedia.org/w/api.php';
 const DEFAULT_WIKI_EN_ENDPOINT = 'https://en.wikipedia.org/w/api.php';
+const DEFAULT_TAVILY_ENDPOINT = 'https://api.tavily.com/search';
 const SEARCH_TIMEOUT_MS = 4_000;
 /** Общий потолок одного web_search со всеми резервными источниками. */
 const SEARCH_TOTAL_TIMEOUT_MS = 12_000;
@@ -73,7 +74,7 @@ export const WEB_FETCH_PARAMETERS = {
 };
 
 export const WEB_SEARCH_DESCRIPTION =
-  'Найти информацию в интернете (веб-поиск DuckDuckGo Lite, резервно DuckDuckGo HTML/Bing). ' +
+  'Найти информацию в интернете (Tavily, резервно DuckDuckGo Lite/HTML, Wikipedia, Bing). ' +
   'Вход: query (строка до 300 символов), max_results? (1–8, по умолчанию 5). ' +
   'Возвращает список результатов { title, url, snippet }. ' +
   'Для проверки деталей открой нужный URL через web_fetch. ' +
@@ -92,6 +93,9 @@ export interface WebToolsOptions {
   bingEndpoint?: string;
   wikiRuEndpoint?: string;
   wikiEnEndpoint?: string;
+  /** Tavily Search API (основной источник, если передан ключ или задан TAVILY_API_KEY). */
+  tavilyApiKey?: string;
+  tavilyEndpoint?: string;
   /** Таймаут одного источника поиска (по умолчанию 4 с). */
   searchTimeoutMs?: number;
   /** Общий таймаут одного web_search со всеми резервными источниками. */
@@ -392,6 +396,37 @@ export function parseDuckDuckGoLiteResults(html: string, limit: number): WebSear
   return results;
 }
 
+function readRuntimeEnv(name: string): string | undefined {
+  try {
+    const deno = (globalThis as { Deno?: { env?: { get?: (key: string) => string | undefined } } }).Deno;
+    const value = deno?.env?.get?.(name)?.trim();
+    return value || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function parseTavilyResults(jsonText: string, limit: number): WebSearchResult[] {
+  try {
+    const payload = JSON.parse(jsonText) as {
+      results?: Array<{ title?: unknown; url?: unknown; content?: unknown }>;
+    };
+    const rows = Array.isArray(payload.results) ? payload.results : [];
+    const results: WebSearchResult[] = [];
+    for (const row of rows) {
+      if (results.length >= limit) break;
+      const title = typeof row.title === 'string' ? row.title.trim() : '';
+      const url = typeof row.url === 'string' ? row.url.trim() : '';
+      if (!title || !url) continue;
+      const content = typeof row.content === 'string' ? normalizeWhitespace(row.content) : '';
+      results.push({ title, url, snippet: content.slice(0, 700) });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
 export function parseWikipediaSearchResults(
   jsonText: string,
   limit: number,
@@ -603,6 +638,8 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
   const bingEndpoint = options.bingEndpoint ?? DEFAULT_BING_ENDPOINT;
   const wikiRuEndpoint = options.wikiRuEndpoint ?? DEFAULT_WIKI_RU_ENDPOINT;
   const wikiEnEndpoint = options.wikiEnEndpoint ?? DEFAULT_WIKI_EN_ENDPOINT;
+  const tavilyEndpoint = options.tavilyEndpoint ?? DEFAULT_TAVILY_ENDPOINT;
+  const tavilyApiKey = (options.tavilyApiKey ?? readRuntimeEnv('TAVILY_API_KEY'))?.trim() || null;
   const attemptTimeoutMs = options.searchTimeoutMs ?? SEARCH_TIMEOUT_MS;
   const totalTimeoutMs = options.searchTotalTimeoutMs ?? SEARCH_TOTAL_TIMEOUT_MS;
   return {
@@ -622,6 +659,52 @@ export function createWebSearchTool(options: WebToolsOptions = {}): ToolDefiniti
         typeof ctx.deadlineAt === 'number' ? ctx.deadlineAt : Number.POSITIVE_INFINITY;
       const overallDeadline = Math.min(Date.now() + totalTimeoutMs, runDeadline);
       const attemptBudgetMs = () => Math.min(attemptTimeoutMs, overallDeadline - Date.now());
+
+      // 0) Tavily — основной источник, если в окружении задан TAVILY_API_KEY.
+      if (tavilyApiKey) {
+        const tavilyBudget = attemptBudgetMs();
+        if (tavilyBudget <= 0) {
+          attempts.push({ provider: 'tavily', error: 'timeout' });
+        } else {
+          try {
+            const res = await fetchTextWithTimeout(
+              fetchImpl,
+              tavilyEndpoint,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${tavilyApiKey}`,
+                  'Content-Type': 'application/json',
+                  Accept: 'application/json',
+                },
+                body: JSON.stringify({
+                  query,
+                  search_depth: 'basic',
+                  max_results: maxResults,
+                  include_answer: false,
+                  include_raw_content: false,
+                }),
+              },
+              tavilyBudget,
+              SEARCH_MAX_BYTES,
+            );
+            lastStatus = res.status;
+            if (res.ok) {
+              const results = parseTavilyResults(res.text, maxResults);
+              if (results.length > 0) return { ok: true, query, results, provider: 'tavily' };
+              sawEmptySuccess = true;
+              attempts.push({ provider: 'tavily', status: res.status, error: 'no_results' });
+            } else {
+              attempts.push({ provider: 'tavily', status: res.status, error: 'http_error' });
+            }
+          } catch (err) {
+            attempts.push({
+              provider: 'tavily',
+              error: isAbortError(err) ? 'timeout' : 'unreachable',
+            });
+          }
+        }
+      }
 
       // 1) DuckDuckGo Lite: основной источник (отдаёт веб-выдачу без JS).
       const liteBudget = attemptBudgetMs();
