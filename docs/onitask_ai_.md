@@ -432,7 +432,7 @@ ${JSON.stringify(relatedWithHistory)}
    ПЛОХО (пересказ):  «Задача связана с авторизацией» — нет новой информации
    ПЛОХО (generic):   «Требует внимания» — не actionable
 
-   Опорные примеры (≤80 символов, Russian):
+   Опорные примеры (≤120 символов, Russian):
 
    · anomaly.type = 'duplicate', в related есть похожая задача:
      «Возможный дубль ALPHA-7 — сверь scope перед стартом»
@@ -503,7 +503,7 @@ anomaly: null | {
 //   description.split('\n').length > 8 OR description.length > 800
 // LLM получает флаг is_overscoped_heuristic, но не возвращает 'overscoped' самостоятельно.
 
-ai_hint:          null | string  // Russian, max 80 chars
+ai_hint:          null | string  // Russian, max 120 chars
 cognitive_weight: 1 | 2 | 3     // 0 проставляет Route Handler при skip
 story_points:     null | 1 | 2 | 3 | 5 | 8
 suggested_tags:   string[]
