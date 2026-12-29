@@ -142,6 +142,69 @@ describe('buildAttentionQueue · waiting_agent (ONIT-92)', () => {
   });
 });
 
+describe('buildAttentionQueue · failed-пункты без спама', () => {
+  const failedRuns = [
+    { id: 'run-1', task_id: 't-1', workspace_id: 'ws-1', error_code: 'timeout', error_text: 'таймаут 1', finished_at: hoursAgo(3) },
+    { id: 'run-2', task_id: 't-1', workspace_id: 'ws-1', error_code: 'timeout', error_text: 'таймаут 2', finished_at: hoursAgo(2) },
+    { id: 'run-3', task_id: 't-1', workspace_id: 'ws-1', error_code: 'timeout', error_text: 'таймаут 3', finished_at: hoursAgo(1) },
+  ];
+
+  it('несколько упавших прогонов одной задачи → один пункт с последней ошибкой и числом попыток', () => {
+    const items = buildAttentionQueue(baseInput({
+      failedRunRows: failedRuns,
+      taskTitles: { 't-1': 'Задача' },
+    }));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: 'failed:run-3',
+      kind: 'failed',
+      task_id: 't-1',
+      meta: 'таймаут 3 · попыток: 3',
+    });
+  });
+
+  it('эскалация по задаче скрывает failed-пункты той же задачи — одна карточка на задачу', () => {
+    const items = buildAttentionQueue(baseInput({
+      failedRunRows: failedRuns,
+      escalationRows: [
+        { id: 't-1', title: 'Задача', workspace_id: 'ws-1', escalation_reason: 'max_attempts', moved_to_column_at: hoursAgo(1) },
+      ],
+      taskTitles: { 't-1': 'Задача' },
+    }));
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ id: 'decision:t-1', kind: 'decision' });
+  });
+
+  it('checkpoint-эскалация тоже скрывает failed-пункты', () => {
+    const items = buildAttentionQueue(baseInput({
+      failedRunRows: failedRuns,
+      escalationRows: [
+        { id: 't-1', title: 'Задача', workspace_id: 'ws-1', escalation_reason: 'checkpoint', moved_to_column_at: hoursAgo(1) },
+      ],
+    }));
+    expect(items).toHaveLength(1);
+    expect(items[0].kind).toBe('checkpoint');
+  });
+
+  it('эскалация другой задачи не скрывает failed-пункт', () => {
+    const items = buildAttentionQueue(baseInput({
+      failedRunRows: [failedRuns[0]],
+      escalationRows: [
+        { id: 't-2', title: 'Другая', workspace_id: 'ws-1', escalation_reason: 'max_attempts', moved_to_column_at: hoursAgo(1) },
+      ],
+    }));
+    expect(items.map((item) => item.kind).sort()).toEqual(['decision', 'failed']);
+  });
+
+  it('обработанный последний прогон скрывает всю группу failed', () => {
+    const items = buildAttentionQueue(baseInput({
+      failedRunRows: failedRuns,
+      stateRows: [{ workspace_id: 'ws-1', item_kind: 'failed', item_ref: 'run-3', processed_at: hoursAgo(0.1), snoozed_until: null }],
+    }));
+    expect(items).toHaveLength(0);
+  });
+});
+
 /**
  * Демо-набор прототипа `docs/design/onitask-widget-dark-v11.html` (`demo()` + `sortedItems()`):
  * перегрузка всегда наверху, дальше самое давнее. Возраста в демо разные, поэтому

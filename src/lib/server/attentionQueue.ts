@@ -308,8 +308,49 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
     });
   }
 
+  // Одна задача — один сигнал. Если по задаче уже есть карточка эскалации
+  // (decision/checkpoint), failed-пункты по ней не показываем; несколько
+  // упавших прогонов одной задачи сворачиваем в один пункт с последней
+  // ошибкой и числом попыток — иначе очередь превращается в спам.
+  const escalatedTaskKeys = new Set(
+    input.escalationRows.map((row) => `${row.workspace_id}:${row.id}`),
+  );
+  const failedByTask = new Map<string, { row: AttentionFailedRunRow; count: number }>();
+  const failedWithoutTask: AttentionFailedRunRow[] = [];
   for (const row of input.failedRunRows) {
+    if (row.task_id && escalatedTaskKeys.has(`${row.workspace_id}:${row.task_id}`)) continue;
+    if (!row.task_id) {
+      failedWithoutTask.push(row);
+      continue;
+    }
+    const key = `${row.workspace_id}:${row.task_id}`;
+    const existing = failedByTask.get(key);
+    if (!existing) {
+      failedByTask.set(key, { row, count: 1 });
+      continue;
+    }
+    existing.count += 1;
+    const existingTime = existing.row.finished_at ? Date.parse(existing.row.finished_at) : NaN;
+    const rowTime = row.finished_at ? Date.parse(row.finished_at) : NaN;
+    const rowIsNewer =
+      (Number.isFinite(rowTime) && (!Number.isFinite(existingTime) || rowTime > existingTime)) ||
+      (!Number.isFinite(rowTime) &&
+        !Number.isFinite(existingTime) &&
+        row.id.localeCompare(existing.row.id) > 0);
+    if (rowIsNewer) existing.row = row;
+  }
+
+  const failedGroups = [
+    ...Array.from(failedByTask.values()),
+    ...failedWithoutTask.map((row) => ({ row, count: 1 })),
+  ];
+  for (const { row, count } of failedGroups) {
     const title = row.task_id ? (input.taskTitles?.[row.task_id] ?? 'Задача агента') : 'Запуск агента';
+    const baseMeta = row.error_text ?? row.error_code;
+    const meta =
+      count > 1
+        ? [baseMeta, `попыток: ${count}`].filter(Boolean).join(' · ') || null
+        : baseMeta;
     push({
       id: `failed:${row.id}`,
       kind: 'failed',
@@ -317,7 +358,7 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
       task_id: row.task_id,
       workspace_id: row.workspace_id,
       title,
-      meta: row.error_text ?? row.error_code,
+      meta,
       full_id: row.task_id ? fullId(row.workspace_id, input.taskNumbers?.[row.task_id]) : null,
       agent_name: null,
       assignee_name: null,

@@ -53,6 +53,9 @@ export const RUNTIME_ARTIFACT_TOOL_NAMES = [
   'create_pptx',
 ] as const;
 
+/** Имена веб-инструментов hosted-рантайма (внешние запросы). */
+export const RUNTIME_WEB_TOOL_NAMES = ['web_search', 'web_fetch'] as const;
+
 export const SUBMIT_RESULT_TOOL: ToolDefinition = {
   name: SUBMIT_RESULT_TOOL_NAME,
   description: SUBMIT_RESULT_DESCRIPTION,

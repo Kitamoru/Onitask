@@ -326,7 +326,44 @@ describe('runAgentWithTools', () => {
     expect(outcome.result.details).toContain('бюджет времени');
   });
 
-  it('таймаут раунда в пределах общего бюджета → ProviderFailure(timeout)', async () => {
+  it('таймаут раунда повторяется один раз и завершает прогон, если бюджет остался', async () => {
+    let now = 0;
+    const chatRound = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        now = 45_000;
+        return { ok: false, code: 'timeout', message: 'timeout', usage: null };
+      })
+      .mockImplementationOnce(async () => submitRound());
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      perCallTimeoutMs: 45_000,
+      deps: { chatRound: chatRound as never, now: () => now },
+    });
+
+    expect(outcome.ok).toBe(true);
+    expect(chatRound).toHaveBeenCalledTimes(2);
+  });
+
+  it('повтор таймаута не запускается, если до конца общего бюджета меньше 15 с', async () => {
+    let now = 0;
+    const chatRound = vi.fn(async () => {
+      now = 110_000;
+      return { ok: false, code: 'timeout', message: 'timeout', usage: null };
+    });
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      perCallTimeoutMs: 45_000,
+      deps: { chatRound: chatRound as never, now: () => now },
+    });
+
+    expect(chatRound).toHaveBeenCalledTimes(1);
+    expect(outcome.ok).toBe(false);
+  });
+
+  it('два таймаута раунда подряд → ProviderFailure(timeout), без третьего вызова', async () => {
     const chatRound = vi.fn(async () => ({
       ok: false,
       code: 'timeout',
@@ -340,6 +377,7 @@ describe('runAgentWithTools', () => {
       deps: { chatRound: chatRound as never },
     });
 
+    expect(chatRound).toHaveBeenCalledTimes(2);
     expect(outcome.ok).toBe(false);
     if (outcome.ok) return;
     expect(outcome.code).toBe('timeout');

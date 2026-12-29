@@ -9,6 +9,7 @@
 
 import {
   RUNTIME_ARTIFACT_TOOL_NAMES,
+  RUNTIME_WEB_TOOL_NAMES,
   type ToolContext,
   type ToolDefinition,
   type ToolExecutionResult,
@@ -94,7 +95,7 @@ async function defaultCheckRateLimit(
       .select('id', { count: 'exact', head: true })
       .eq('workspace_id', ctx.workspaceId)
       .eq('agent_name', ctx.agentName)
-      .in('tool', [...RUNTIME_ARTIFACT_TOOL_NAMES])
+      .in('tool', [...RUNTIME_ARTIFACT_TOOL_NAMES, ...RUNTIME_WEB_TOOL_NAMES])
       .gte('created_at', since);
     if (error) {
       // Fail-open, как checkAgentRequestRateLimit: сбой счётчика не должен

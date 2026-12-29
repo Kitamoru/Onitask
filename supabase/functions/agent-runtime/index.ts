@@ -236,8 +236,21 @@ function failureDetail(failure: {
   message: string;
   observedKeys?: string[];
   rawPreview?: string;
+  diagnostics?: {
+    rounds?: number;
+    tools_called?: string[];
+    elapsed_ms?: number;
+  };
 }): string {
   const parts = [`${failure.code}: ${failure.message}`];
+  if (failure.diagnostics) {
+    const d = failure.diagnostics;
+    if (typeof d.rounds === 'number') parts.push(`rounds: ${d.rounds}`);
+    if (Array.isArray(d.tools_called) && d.tools_called.length > 0) {
+      parts.push(`tools: ${d.tools_called.join(',')}`);
+    }
+    if (typeof d.elapsed_ms === 'number') parts.push(`elapsed_ms: ${Math.round(d.elapsed_ms)}`);
+  }
   if (failure.observedKeys?.length) parts.push(`keys: ${failure.observedKeys.join(', ')}`);
   if (failure.rawPreview) parts.push(`raw: ${failure.rawPreview}`);
   return parts.join(' | ').slice(0, 400);

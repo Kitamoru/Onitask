@@ -3,7 +3,7 @@
 //
 // ONIT-62: цикл инструментов hosted-агента.
 //   запрос с tools → tool_calls → выполнение → role=tool → повтор → submit_result.
-// Бюджеты: MAX_ROUNDS=6, таймаут раунда 45 с, общий min(runTimeoutMs, 120 с).
+// Бюджеты: MAX_ROUNDS=6, таймаут раунда 60 с (один повтор при таймауте), общий min(runTimeoutMs, 120 с).
 // Fallback: если провайдер отклонил tools — legacy JSON-путь (runAgent);
 // если модель вернула legacy JSON без tool_calls — принимаем его; если просто
 // текст — bad_response.
@@ -41,8 +41,10 @@ import { resolveGeneratedAttachments } from './persistAttachments.ts';
 import { normalizeCheckpointPolicy } from './checkpointPolicy.ts';
 
 export const MAX_ROUNDS = 6;
-export const ROUND_TIMEOUT_MS = 45_000;
+export const ROUND_TIMEOUT_MS = 60_000;
 export const MAX_TOTAL_TIMEOUT_MS = 120_000;
+/** Минимальный остаток бюджета, при котором есть смысл повторить раунд после таймаута. */
+export const MIN_TIMEOUT_RETRY_BUDGET_MS = 15_000;
 /** ONIT-63: жёсткий бюджет токенов прогона (ориентир техплана 1.5.2). */
 export const MAX_TOTAL_TOKENS = 60_000;
 const MAX_TOOL_RESULT_CHARS = 20_000;
@@ -361,6 +363,7 @@ export async function runAgentWithTools(
   let lastAssistantText = '';
   let meterLast: string | null = null;
   let toolsProbe: ToolsProbe = 'unknown';
+  let timeoutRetryUsed = false;
 
   const failureWithDiagnostics = (
     failure: ProviderFailure,
@@ -416,7 +419,7 @@ export async function runAgentWithTools(
 
   for (let round = 1; round <= maxRounds; round += 1) {
     rounds = round;
-    const remainingBeforeCall = deadline - deps.now();
+    let remainingBeforeCall = deadline - deps.now();
     if (remainingBeforeCall <= 0) {
       return escalateBudget({
         reason: 'time_exhausted',
@@ -435,24 +438,34 @@ export async function runAgentWithTools(
       });
     }
 
-    const callTimeout = Math.min(perCallTimeoutMs, remainingBeforeCall);
+    let callTimeout = Math.min(perCallTimeoutMs, remainingBeforeCall);
     let roundResult: ProviderRoundOutcome | ProviderFailure;
-    try {
-      roundResult = await deps.chatRound({
-        request,
-        messages,
-        tools: openAiTools,
-        timeoutMs: callTimeout,
-      });
-    } catch (err) {
-      return failureWithDiagnostics(
-        {
-          ok: false,
-          code: 'unreachable',
-          message: err instanceof Error ? err.message : 'Не удалось подключиться к агенту.',
-        },
-        'tool_loop_failed',
-      );
+    for (;;) {
+      try {
+        roundResult = await deps.chatRound({
+          request,
+          messages,
+          tools: openAiTools,
+          timeoutMs: callTimeout,
+        });
+      } catch (err) {
+        return failureWithDiagnostics(
+          {
+            ok: false,
+            code: 'unreachable',
+            message: err instanceof Error ? err.message : 'Не удалось подключиться к агенту.',
+          },
+          'tool_loop_failed',
+        );
+      }
+      // Один повтор раунда после таймаута, если общий бюджет ещё позволяет:
+      // медленный ответ модели не должен сразу ронять весь прогон.
+      if (roundResult.ok || roundResult.code !== 'timeout' || timeoutRetryUsed) break;
+      const remainingAfterTimeout = deadline - deps.now();
+      if (remainingAfterTimeout < MIN_TIMEOUT_RETRY_BUDGET_MS) break;
+      timeoutRetryUsed = true;
+      remainingBeforeCall = remainingAfterTimeout;
+      callTimeout = Math.min(perCallTimeoutMs, remainingAfterTimeout);
     }
 
     if (!roundResult.ok) {
