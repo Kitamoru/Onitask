@@ -18,6 +18,7 @@ import {
   invalidParams,
   quotaExceeded,
   requestRateLimit,
+  taskCreationRateLimit,
 } from './errors';
 
 // ============================================================================
@@ -408,11 +409,7 @@ export async function checkTaskCreationRateLimit(
   }
 
   if ((count ?? 0) >= maxPerMinute) {
-    throw new DomainError(
-      429,
-      'task_creation_rate_limit',
-      `Rate limit exceeded: max ${maxPerMinute} tasks/min per agent. Retry after 60s.`
-    );
+    throw taskCreationRateLimit(maxPerMinute);
   }
 }
 
@@ -593,7 +590,14 @@ export async function checkAndDecrementQuota(
   throw quotaExceeded(
     `Daily AI ${label} quota exhausted: ${snapshot.used} of ${snapshot.max} used today. ` +
       `The quota resets at ${snapshot.resets_at} (in ~${hoursLeft}h). ` +
-      'Wait for the reset or ask a human to raise the limit.'
+      'Wait for the reset or ask a human to raise the limit.',
+    {
+      used: snapshot.used,
+      max: snapshot.max,
+      remaining: snapshot.remaining,
+      resets_at: snapshot.resets_at,
+      kind: snapshot.kind,
+    }
   );
 }
 

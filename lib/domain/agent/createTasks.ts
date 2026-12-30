@@ -11,7 +11,7 @@ import {
   checkAndDecrementQuota,
   logAgentEvent,
 } from '../../shared/mcpAuth';
-import { invalidParams, toDomainError } from '../../shared/errors';
+import { DomainError, invalidParams, toDomainError } from '../../shared/errors';
 import { createTask } from './createTask';
 import type {
   BatchItemError,
@@ -82,22 +82,17 @@ export async function createTasks(
     const rawBlockedBy = tasks[i].blocked_by;
     if (rawBlockedBy === undefined) continue;
     if (typeof rawBlockedBy !== 'string' || !rawBlockedBy.trim()) {
-      itemErrors.set(i, {
-        code: 400,
-        type: 'invalid_params',
-        message: 'blocked_by must be a task UUID or temp_key.',
-      });
+      itemErrors.set(i, invalidParams('blocked_by must be a task UUID or temp_key.').toBody());
       continue;
     }
     const ref = rawBlockedBy.trim();
     if (tempKeys.has(ref)) {
       const dep = tempKeys.get(ref)!;
       if (dep === i) {
-        itemErrors.set(i, {
-          code: 400,
-          type: 'invalid_params',
-          message: `Task cannot be blocked by itself (temp_key "${ref}").`,
-        });
+        itemErrors.set(
+          i,
+          invalidParams(`Task cannot be blocked by itself (temp_key "${ref}").`).toBody(),
+        );
         continue;
       }
       deps.set(i, dep);
@@ -105,11 +100,10 @@ export async function createTasks(
       list.push(i);
       dependents.set(dep, list);
     } else if (!UUID_RE.test(ref)) {
-      itemErrors.set(i, {
-        code: 400,
-        type: 'invalid_params',
-        message: `blocked_by "${ref}" is not a task UUID or temp_key in this batch.`,
-      });
+      itemErrors.set(
+        i,
+        invalidParams(`blocked_by "${ref}" is not a task UUID or temp_key in this batch.`).toBody(),
+      );
     }
   }
 
@@ -132,11 +126,7 @@ export async function createTasks(
   }
   for (let i = 0; i < tasks.length; i++) {
     if (!order.includes(i) && !itemErrors.has(i)) {
-      itemErrors.set(i, {
-        code: 400,
-        type: 'invalid_params',
-        message: 'Circular temp_key dependency in batch.',
-      });
+      itemErrors.set(i, invalidParams('Circular temp_key dependency in batch.').toBody());
     }
   }
 
@@ -188,11 +178,15 @@ export async function createTasks(
     if (rawBlockedBy && tempKeys.has(rawBlockedBy)) {
       if (params.dry_run) {
         if (!previewedTempKeys.has(rawBlockedBy)) {
-          fail(index, item, {
-            code: 409,
-            type: 'blocker_failed',
-            message: `Blocked-by task with temp_key "${rawBlockedBy}" was not planned successfully.`,
-          });
+          fail(
+            index,
+            item,
+            new DomainError(
+              409,
+              'blocker_failed',
+              `Blocked-by task with temp_key "${rawBlockedBy}" was not planned successfully.`,
+            ).toBody(),
+          );
           continue;
         }
         tempBlockerKey = rawBlockedBy;
@@ -200,11 +194,15 @@ export async function createTasks(
       } else {
         const resolvedId = createdTempKeys.get(rawBlockedBy);
         if (!resolvedId) {
-          fail(index, item, {
-            code: 409,
-            type: 'blocker_failed',
-            message: `Blocked-by task with temp_key "${rawBlockedBy}" was not created successfully.`,
-          });
+          fail(
+            index,
+            item,
+            new DomainError(
+              409,
+              'blocker_failed',
+              `Blocked-by task with temp_key "${rawBlockedBy}" was not created successfully.`,
+            ).toBody(),
+          );
           continue;
         }
         effectiveBlockedBy = resolvedId;

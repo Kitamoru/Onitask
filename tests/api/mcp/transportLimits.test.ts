@@ -243,9 +243,13 @@ describe('MCP: 429 и Retry-After', () => {
     expect(response.status).toBe(429);
     expect(response.headers.get('retry-after')).toBe('60');
     const payload = (await response.json()) as {
-      error: { data: { type: string } };
+      error: { data: { type: string; retryable: boolean; suggested_action: string } };
     };
-    expect(payload.error.data.type).toBe('request_rate_limit');
+    expect(payload.error.data).toMatchObject({
+      type: 'request_rate_limit',
+      retryable: true,
+    });
+    expect(payload.error.data.suggested_action).toMatch(/Retry-After/);
     expect(mockGetAgentStatus).not.toHaveBeenCalled();
   });
 
@@ -264,9 +268,13 @@ describe('MCP: 429 и Retry-After', () => {
     expect(response.status).toBe(429);
     expect(response.headers.get('retry-after')).toBe('60');
     const payload = (await response.json()) as {
-      error: { data: { type: string } };
+      error: { data: { type: string; retryable: boolean; suggested_action: string } };
     };
-    expect(payload.error.data.type).toBe('task_creation_rate_limit');
+    expect(payload.error.data).toMatchObject({
+      type: 'task_creation_rate_limit',
+      retryable: true,
+    });
+    expect(payload.error.data.suggested_action).toMatch(/60 seconds/);
   });
 });
 
@@ -280,9 +288,13 @@ describe('MCP: лимит размера тела', () => {
 
     expect(response.status).toBe(413);
     const payload = (await response.json()) as {
-      error: { data: { type: string } };
+      error: { data: { type: string; retryable: boolean; suggested_action: string } };
     };
-    expect(payload.error.data.type).toBe('payload_too_large');
+    expect(payload.error.data).toMatchObject({
+      type: 'payload_too_large',
+      retryable: false,
+    });
+    expect(payload.error.data.suggested_action).toMatch(/Reduce/i);
     expect(mockAssertAgentRequest).not.toHaveBeenCalled();
     expect(mockCreateTask).not.toHaveBeenCalled();
   });
@@ -315,9 +327,13 @@ describe('MCP: валидация аргументов по inputSchema', () => 
 
     expect(response.status).toBe(400);
     const payload = (await response.json()) as {
-      error: { data: { type: string; issues: string[] } };
+      error: { data: { type: string; issues: string[]; retryable: boolean; suggested_action: string } };
     };
-    expect(payload.error.data.type).toBe('invalid_params');
+    expect(payload.error.data).toMatchObject({
+      type: 'invalid_params',
+      retryable: false,
+    });
+    expect(payload.error.data.suggested_action).toMatch(/Fix/i);
     expect(payload.error.data.issues.join(' ')).toContain('title');
     expect(mockCreateTask).not.toHaveBeenCalled();
   });

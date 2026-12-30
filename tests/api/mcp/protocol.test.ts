@@ -58,6 +58,7 @@ vi.mock('@core/shared/opsTools', () => ({
 
 import { POST } from '@/app/api/mcp/route';
 import { DomainError } from '@core/shared/mcpAuth';
+import { quotaExceeded } from '@core/shared/errors';
 
 /**
  * Протокол MCP: Origin, аннотации инструментов, outputSchema, isError, тайминги.
@@ -810,9 +811,15 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
 });
 
 describe('MCP: ошибки инструмента', () => {
-  it('бизнес-ошибка приходит результатом с isError, а не сбоем протокола', async () => {
+  it('бизнес-ошибка приходит результатом с isError и полями retryable/suggested_action/data', async () => {
     mockGetAgentStatus.mockRejectedValue(
-      new DomainError(422, 'quota_exceeded', 'Quota exceeded'),
+      quotaExceeded('Quota exceeded', {
+        used: 300,
+        max: 300,
+        remaining: 0,
+        resets_at: '2026-12-11T00:00:00+00:00',
+        kind: 'work',
+      }),
     );
 
     const response = await POST(
@@ -830,7 +837,29 @@ describe('MCP: ошибки инструмента', () => {
 
     expect(payload.error).toBeUndefined();
     expect(payload.result?.isError).toBe(true);
-    expect(payload.result?.content?.[0].text).toContain('quota_exceeded');
+    const text = payload.result?.content?.[0].text ?? '';
+    const [firstLine, jsonLine] = text.split('\n');
+    expect(firstLine).toBe('quota_exceeded: Quota exceeded');
+    const details = JSON.parse(jsonLine) as {
+      code: number;
+      type: string;
+      retryable: boolean;
+      suggested_action: string;
+      data: Record<string, unknown>;
+    };
+    expect(details).toMatchObject({
+      code: 422,
+      type: 'quota_exceeded',
+      retryable: false,
+      data: {
+        used: 300,
+        max: 300,
+        remaining: 0,
+        resets_at: '2026-12-11T00:00:00+00:00',
+        kind: 'work',
+      },
+    });
+    expect(details.suggested_action).toMatch(/resets_at/);
   });
 
   it('ошибка доступа остаётся JSON-RPC-ошибкой (клиент обязан починить конфиг)', async () => {
@@ -847,12 +876,19 @@ describe('MCP: ошибки инструмента', () => {
       }),
     );
     const payload = (await response.json()) as {
-      error?: { message: string; data?: { type?: string } };
+      error?: {
+        message: string;
+        data?: { type?: string; retryable?: boolean; suggested_action?: string };
+      };
       result?: unknown;
     };
 
     expect(payload.result).toBeUndefined();
-    expect(payload.error?.data?.type).toBe('unauthorized');
+    expect(payload.error?.data).toMatchObject({
+      type: 'unauthorized',
+      retryable: false,
+    });
+    expect(payload.error?.data?.suggested_action).toMatch(/API key/i);
   });
 });
 

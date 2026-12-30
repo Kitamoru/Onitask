@@ -21,7 +21,7 @@ vi.mock('@core/shared/mcpAuth', async (importOriginal) => {
 vi.mock('@core/shared/toolUsage', () => ({ recordToolUsage: mockRecordToolUsage }));
 
 import { handleAgentRequest } from '@core/shared/transport';
-import { DomainError } from '@core/shared/errors';
+import { DomainError, invalidParams, quotaExceeded } from '@core/shared/errors';
 
 const CTX = {
   workspaceId: 'ws-1',
@@ -73,9 +73,11 @@ describe('REST: Retry-After на 429', () => {
     expect(response.status).toBe(429);
     expect(response.headers.get('retry-after')).toBe('60');
     const payload = (await response.json()) as {
-      error: { type: string };
+      error: { type: string; retryable: boolean; suggested_action: string };
     };
     expect(payload.error.type).toBe('request_rate_limit');
+    expect(payload.error.retryable).toBe(true);
+    expect(payload.error.suggested_action).toMatch(/Retry-After/);
   });
 });
 
@@ -91,10 +93,74 @@ describe('REST: лимит размера тела', () => {
 
     expect(response.status).toBe(413);
     const payload = (await response.json()) as {
-      error: { type: string };
+      error: { type: string; retryable: boolean; suggested_action: string };
     };
     expect(payload.error.type).toBe('payload_too_large');
+    expect(payload.error.retryable).toBe(false);
+    expect(payload.error.suggested_action).toMatch(/Reduce/i);
     expect(mockAssertAgentRequest).not.toHaveBeenCalled();
+  });
+});
+
+describe('REST: конверт ошибок ONIT-96', () => {
+  it('quota_exceeded — 422, не retryable, data с used/max/remaining/resets_at', async () => {
+    const response = await handleAgentRequest(
+      post({ title: 'x' }),
+      'create_task',
+      async () => {
+        throw quotaExceeded('Daily quota exhausted', {
+          used: 500,
+          max: 500,
+          remaining: 0,
+          resets_at: '2026-12-11T00:00:00+00:00',
+          kind: 'board',
+        });
+      }
+    );
+
+    expect(response.status).toBe(422);
+    expect(response.headers.get('retry-after')).toBeNull();
+    const payload = (await response.json()) as {
+      success: boolean;
+      error: {
+        code: number;
+        type: string;
+        retryable: boolean;
+        suggested_action: string;
+        data: Record<string, unknown>;
+      };
+    };
+    expect(payload.success).toBe(false);
+    expect(payload.error).toMatchObject({
+      code: 422,
+      type: 'quota_exceeded',
+      retryable: false,
+      data: {
+        used: 500,
+        max: 500,
+        remaining: 0,
+        resets_at: '2026-12-11T00:00:00+00:00',
+        kind: 'board',
+      },
+    });
+    expect(payload.error.suggested_action).toMatch(/resets_at/);
+  });
+
+  it('invalid_params — не retryable и с suggested_action', async () => {
+    const response = await handleAgentRequest(
+      post({ query: 'x' }),
+      'find_tasks',
+      async () => {
+        throw invalidParams('query must be a non-empty string.');
+      }
+    );
+
+    expect(response.status).toBe(400);
+    const payload = (await response.json()) as {
+      error: { type: string; retryable: boolean; suggested_action: string };
+    };
+    expect(payload.error).toMatchObject({ type: 'invalid_params', retryable: false });
+    expect(payload.error.suggested_action).toMatch(/Fix/i);
   });
 });
 

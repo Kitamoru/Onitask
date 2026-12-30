@@ -94,11 +94,7 @@ export async function getSubtasks(
         results.push({
           task_id: typeof raw === 'string' ? raw : String(raw ?? ''),
           success: false,
-          error: {
-            code: 400,
-            type: 'invalid_params',
-            message: 'task_id must be a non-empty string.',
-          },
+          error: invalidParams('task_id must be a non-empty string.').toBody(),
         });
         continue;
       }

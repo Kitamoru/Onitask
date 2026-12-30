@@ -6,12 +6,306 @@ export interface DomainErrorBody {
   code: number;
   type: string;
   message: string;
+  /** Можно ли повторить вызов (с учётом Retry-After/refetch) и что делать. */
+  retryable: boolean;
+  suggested_action: string;
+  /** Структурированные детали (например, used/max/remaining/resets_at квоты). */
+  data?: Record<string, unknown>;
+}
+
+export interface DomainErrorPolicy {
+  retryable: boolean;
+  suggested_action: string;
+}
+
+/**
+ * Матрица политик для каждого типа ошибки (ONIT-96).
+ *
+ * retryable=true — тот же вызов (после Retry-After или refetch/нового
+ * version/checksum) имеет смысл повторить. retryable=false — сначала нужно
+ * исправить запрос/состояние либо остановиться и передать человеку.
+ */
+export const DOMAIN_ERROR_MATRIX: Readonly<Record<string, DomainErrorPolicy>> = {
+  // Валидация и клиентские ошибки (не повторять без исправления)
+  invalid_params: {
+    retryable: false,
+    suggested_action: 'Fix the invalid parameters and call again; do not retry the request unchanged.',
+  },
+  payload_too_large: {
+    retryable: false,
+    suggested_action: 'Reduce the request body size (see data.limit_bytes) and call again.',
+  },
+  relation_self_link: {
+    retryable: false,
+    suggested_action: 'Pass two different task ids for the relation.',
+  },
+  subtask_assignee_forbidden: {
+    retryable: false,
+    suggested_action: 'Assign the subtask to an active human worker of this workspace.',
+  },
+  unsupported_document_type: {
+    retryable: false,
+    suggested_action: 'Only markdown documents support section updates; choose a markdown document.',
+  },
+  document_id_required: {
+    retryable: false,
+    suggested_action: 'Pass document_id from search_docs/get_doc; the workspace already has documents.',
+  },
+  max_files_limit_reached: {
+    retryable: false,
+    suggested_action: 'Remove an existing file or ask a human; the file limit is reached.',
+  },
+  max_file_size_exceeded: {
+    retryable: false,
+    suggested_action: 'Shorten the content so it fits within max_file_bytes.',
+  },
+  max_total_size_exceeded: {
+    retryable: false,
+    suggested_action: 'Reduce the content size so the workspace total fits within max_total_bytes.',
+  },
+  invalid_request: {
+    retryable: false,
+    suggested_action: 'Fix the request fields and call again; do not retry unchanged.',
+  },
+
+  // Доступ и аутентификация
+  unauthorized: {
+    retryable: false,
+    suggested_action: 'Stop and check the API key: it is missing, invalid, expired or revoked.',
+  },
+  invalid_credentials: {
+    retryable: false,
+    suggested_action: 'Check the agent key in the Authorization header.',
+  },
+  forbidden: {
+    retryable: false,
+    suggested_action: 'Stop: the request is outside the API key workspace or scope.',
+  },
+  forbidden_workspace: {
+    retryable: false,
+    suggested_action: 'Use the workspace bound to the API key; do not retry with another workspace_id.',
+  },
+  tool_not_permitted: {
+    retryable: false,
+    suggested_action: 'Ask an administrator to add this tool to allowed_tools for the API key; do not retry.',
+  },
+  agent_not_allowed: {
+    retryable: false,
+    suggested_action: 'Use agent_name matching the API key identity (or omit it); do not retry with another name.',
+  },
+  origin_not_allowed: {
+    retryable: false,
+    suggested_action: 'Stop: the request Origin is not allowed to call the MCP endpoint.',
+  },
+  task_forbidden: {
+    retryable: false,
+    suggested_action: 'Only edit tasks created by this agent or assigned to it; do not retry this task.',
+  },
+  relation_not_owned: {
+    retryable: false,
+    suggested_action: 'Only remove relations created by this agent; ask a human to remove relations created by others.',
+  },
+
+  // Не найдено
+  task_not_found: {
+    retryable: false,
+    suggested_action: 'Refresh the task list or call get_task_context; do not retry the same task_id.',
+  },
+  worker_not_found: {
+    retryable: false,
+    suggested_action: 'Check target_agent via get_workspace_settings; do not retry with the same value.',
+  },
+  blocker_not_found: {
+    retryable: false,
+    suggested_action: 'Verify the blocked_by task_id exists in this workspace or omit it.',
+  },
+  relation_not_for_task: {
+    retryable: false,
+    suggested_action: 'Check relation_id and task_id via get_task_context; do not retry unchanged.',
+  },
+  document_not_found: {
+    retryable: false,
+    suggested_action: 'Call search_docs or get_doc to choose an existing document_id.',
+  },
+  heading_not_found: {
+    retryable: false,
+    suggested_action: 'Call get_doc to read available headings and retry with an existing heading.',
+  },
+  execution_not_found: {
+    retryable: false,
+    suggested_action: 'Check execution_id; the execution may already be closed or expired.',
+  },
+
+  // Конфликты и состояние
+  version_conflict: {
+    retryable: true,
+    suggested_action: 'Refetch the task or document, apply your change to the new version or checksum, then retry.',
+  },
+  idempotency_key_conflict: {
+    retryable: false,
+    suggested_action: 'Use a new idempotency_key for a different request; do not reuse this key.',
+  },
+  idempotency_in_progress: {
+    retryable: true,
+    suggested_action: 'Wait a few seconds and retry with the same idempotency_key.',
+  },
+  task_escalated: {
+    retryable: false,
+    suggested_action: 'Wait for a human to resolve the escalation and refetch the task; do not mutate it now.',
+  },
+  task_has_human_activity: {
+    retryable: false,
+    suggested_action: 'Ask a human to resolve or delete the task; an agent cannot delete it.',
+  },
+  relation_task_done: {
+    retryable: false,
+    suggested_action: 'Choose a non-done task for the relation or ask a human to reopen it.',
+  },
+  relation_active_execution: {
+    retryable: true,
+    suggested_action: 'Wait for the active execution to finish, refetch the task and retry.',
+  },
+  already_claimed: {
+    retryable: false,
+    suggested_action: 'Choose another unblocked task; do not retry the claim on this task.',
+  },
+  circular_dependency: {
+    retryable: false,
+    suggested_action: 'Change blocked_by to avoid the dependency cycle; do not retry unchanged.',
+  },
+  subtask_completion_required: {
+    retryable: false,
+    suggested_action: 'Do not close a subtask via move_task; its human assignee closes it through review.',
+  },
+  subtask_limit_reached: {
+    retryable: false,
+    suggested_action: 'Create a separate parent task instead of another subtask.',
+  },
+  blocker_failed: {
+    retryable: false,
+    suggested_action: 'Fix the blocked_by reference or the failed batch item, then send a new batch.',
+  },
+  review_approval_required: {
+    retryable: false,
+    suggested_action: 'Wait for human approval in review; do not move the task to done.',
+  },
+  attachment_filename_exists: {
+    retryable: false,
+    suggested_action: 'Use a different filename or read the existing attachment from the task.',
+  },
+  document_not_ready: {
+    retryable: true,
+    suggested_action: 'Wait until the document status becomes ready (get_doc), then retry.',
+  },
+  ambiguous_heading: {
+    retryable: false,
+    suggested_action: 'Read document headings via get_doc and use a unique heading or mode.',
+  },
+  duplicate_document_content: {
+    retryable: false,
+    suggested_action: 'Change the content or edit the existing document; duplicate content is rejected.',
+  },
+  history_doc_disabled: {
+    retryable: false,
+    suggested_action: 'Pass an existing document_id or ask a human to restore the board history document.',
+  },
+  stale_claim: {
+    retryable: false,
+    suggested_action: 'The lease or execution is no longer current; stop using this execution_id.',
+  },
+  claim_closed: {
+    retryable: false,
+    suggested_action: 'The execution is already closed; do not retry the same terminal call.',
+  },
+  lease_expired: {
+    retryable: false,
+    suggested_action: 'The lease expired and the task was requeued; lease the task again if still needed.',
+  },
+  terminal_required: {
+    retryable: false,
+    suggested_action: 'Call ops_terminal for the current execution first.',
+  },
+  task_already_claimed: {
+    retryable: false,
+    suggested_action: 'Do not lease or claim again; the task is already being executed.',
+  },
+
+  // 410
+  undo_window_expired: {
+    retryable: false,
+    suggested_action: 'The undo window (5 minutes) has expired; make a new change or ask a human.',
+  },
+
+  // 422
+  quota_exceeded: {
+    retryable: false,
+    suggested_action:
+      'Do not retry now: wait until data.resets_at (UTC) or ask a human to raise the limit; use send_message_to_chat for status, move in_progress tasks to backlog, then stop.',
+  },
+  secret_detected: {
+    retryable: false,
+    suggested_action: 'Remove secrets from the content and retry the update.',
+  },
+  invalid_terminal_transition: {
+    retryable: false,
+    suggested_action: 'Call ops_terminal only for an open execution owned by this runtime.',
+  },
+
+  // 429 — временные лимиты, повторять после паузы
+  rate_limited: {
+    retryable: true,
+    suggested_action: 'Wait for the Retry-After header seconds (exponential backoff), then retry.',
+  },
+  task_creation_rate_limit: {
+    retryable: true,
+    suggested_action: 'Wait 60 seconds (Retry-After header), then retry; reduce the create_task rate.',
+  },
+  request_rate_limit: {
+    retryable: true,
+    suggested_action: 'Wait for the Retry-After header seconds, then retry with a lower request rate.',
+  },
+
+  // 5xx — временные сбои
+  internal_error: {
+    retryable: true,
+    suggested_action: 'Retry once after 2 seconds; if the error repeats, stop and report the failure.',
+  },
+  dispatch_unavailable: {
+    retryable: true,
+    suggested_action: 'Retry with exponential backoff; dispatch may be temporarily unavailable.',
+  },
+  quota_unavailable: {
+    retryable: true,
+    suggested_action: 'Retry with exponential backoff; the quota check is temporarily unavailable.',
+  },
+};
+
+/** Политика ошибки по type; неизвестный тип получает fallback по HTTP-коду. */
+export function errorPolicyFor(type: string, code?: number): DomainErrorPolicy {
+  const known = DOMAIN_ERROR_MATRIX[type];
+  if (known) return known;
+  if (typeof code === 'number' && code >= 500) {
+    return {
+      retryable: true,
+      suggested_action: 'Retry once after a short delay; if the error persists, stop and report it.',
+    };
+  }
+  return {
+    retryable: false,
+    suggested_action: 'Read the error message, fix the cause and retry only if the request changed.',
+  };
+}
+
+export interface DomainErrorExtra {
+  retryable?: boolean;
+  suggestedAction?: string;
+  data?: Record<string, unknown>;
 }
 
 /**
  * DomainError carries an HTTP-compatible code and a stable `type`
  * from the contract §6 error matrix. Both transports serialize it
- * into the same envelope: { error: { code, type, message } }.
+ * into the same envelope: { error: { code, type, message, retryable, suggested_action, data? } }.
  */
 export class DomainError extends Error {
   readonly code: number;
@@ -21,23 +315,66 @@ export class DomainError extends Error {
    * Транспорты превращают его в HTTP-заголовок `Retry-After`.
    */
   readonly retryAfterSeconds?: number;
+  readonly retryable: boolean;
+  readonly suggestedAction: string;
+  readonly data?: Record<string, unknown>;
 
   constructor(
     code: number,
     type: string,
     message: string,
-    retryAfterSeconds?: number
+    retryAfterSeconds?: number,
+    extra?: DomainErrorExtra
   ) {
     super(message);
     this.name = 'DomainError';
     this.code = code;
     this.type = type;
     this.retryAfterSeconds = retryAfterSeconds;
+    const policy = errorPolicyFor(type, code);
+    this.retryable = extra?.retryable ?? policy.retryable;
+    this.suggestedAction = extra?.suggestedAction ?? policy.suggested_action;
+    this.data = extra?.data;
   }
 
   toBody(): DomainErrorBody {
-    return { code: this.code, type: this.type, message: this.message };
+    const body: DomainErrorBody = {
+      code: this.code,
+      type: this.type,
+      message: this.message,
+      retryable: this.retryable,
+      suggested_action: this.suggestedAction,
+    };
+    if (this.data) body.data = this.data;
+    return body;
   }
+}
+
+/** Восстановить DomainError из сериализованного конверта (MCP success:false и т.п.). */
+export function domainErrorFromBody(input: unknown): DomainError {
+  const raw = (input && typeof input === 'object' ? input : {}) as {
+    code?: unknown;
+    type?: unknown;
+    message?: unknown;
+    retryable?: unknown;
+    suggested_action?: unknown;
+    data?: unknown;
+  };
+  const code = typeof raw.code === 'number' && Number.isFinite(raw.code) ? raw.code : 500;
+  const type =
+    typeof raw.type === 'string' && raw.type.trim() ? raw.type : 'internal_error';
+  const message = typeof raw.message === 'string' ? raw.message : 'Unknown error.';
+  return new DomainError(code, type, message, undefined, {
+    retryable: typeof raw.retryable === 'boolean' ? raw.retryable : undefined,
+    suggestedAction:
+      typeof raw.suggested_action === 'string' && raw.suggested_action
+        ? raw.suggested_action
+        : undefined,
+    data:
+      raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
+        ? (raw.data as Record<string, unknown>)
+        : undefined,
+  });
 }
 
 // ============================================================================
@@ -228,9 +565,29 @@ export const circularDependency = () =>
  * «использовано X из Y, сброс в 00:00 UTC» — агент должен понимать, сколько
  * осталось и когда ждать, а не разбирать общий отказ.
  */
+export interface QuotaExceededDetails {
+  used: number;
+  max: number;
+  remaining: number;
+  resets_at: string;
+  kind?: string;
+}
+
 export const quotaExceeded = (
-  message = 'AI mutation quota exhausted. Wait for the daily reset or ask a human to raise the limit.'
-) => new DomainError(422, 'quota_exceeded', message);
+  message = 'AI mutation quota exhausted. Wait for the daily reset or ask a human to raise the limit.',
+  details?: QuotaExceededDetails
+) =>
+  new DomainError(422, 'quota_exceeded', message, undefined, {
+    data: details
+      ? {
+          used: details.used,
+          max: details.max,
+          remaining: details.remaining,
+          resets_at: details.resets_at,
+          ...(details.kind ? { kind: details.kind } : {}),
+        }
+      : undefined,
+  });
 
 export const rateLimited = (retryAfterSeconds: number) =>
   new DomainError(

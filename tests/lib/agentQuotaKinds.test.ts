@@ -88,11 +88,49 @@ describe('квота — работа и доска', () => {
     };
 
     await expect(checkAndDecrementQuota(WS, 'agent-1', 'board')).rejects.toMatchObject(
-      { code: 422, type: 'quota_exceeded' },
+      {
+        code: 422,
+        type: 'quota_exceeded',
+        retryable: false,
+        data: {
+          used: 500,
+          max: 500,
+          remaining: 0,
+          resets_at: '2026-12-11T00:00:00+00:00',
+          kind: 'board',
+        },
+      },
     );
     await expect(
       checkAndDecrementQuota(WS, 'agent-1', 'board'),
     ).rejects.toThrow(/board operations/);
+  });
+
+  it('work-квота тоже отдаёт структурированные поля счётчика', async () => {
+    rpcResponse = {
+      data: snapshot({
+        success: false,
+        kind: 'work',
+        used: 300,
+        max: 300,
+        remaining: 0,
+        work: { used: 300, max: 300, remaining: 0 },
+      }),
+      error: null,
+    };
+
+    await expect(checkAndDecrementQuota(WS, 'agent-1', 'work')).rejects.toMatchObject({
+      code: 422,
+      type: 'quota_exceeded',
+      retryable: false,
+      data: {
+        used: 300,
+        max: 300,
+        remaining: 0,
+        resets_at: '2026-12-11T00:00:00+00:00',
+        kind: 'work',
+      },
+    });
   });
 
   it('сбой RPC — 500, а не молчаливое разрешение мутации', async () => {

@@ -4,6 +4,7 @@
 
 import type { AgentKeyContext } from './mcpAuth';
 import type { DryRunToolName } from './dryRun';
+import type { DomainErrorBody } from './errors';
 
 // ============================================================================
 // Common
@@ -82,7 +83,7 @@ export interface DomainContext {
 
 export type DomainResult<T> =
   | ({ success: true } & T)
-  | { success: false; error: { code: number; type: string; message: string } };
+  | { success: false; error: DomainErrorBody };
 
 /**
  * Ответ мутирующего инструмента в режиме dry_run: успешная валидация и
@@ -208,11 +209,7 @@ export interface CreateTaskResult {
 // create_tasks / update_tasks — пакетные мутации (ONIT-93)
 // ============================================================================
 
-export interface BatchItemError {
-  code: number;
-  type: string;
-  message: string;
-}
+export type BatchItemError = DomainErrorBody;
 
 export type CreateTaskBatchItem = Omit<
   CreateTaskParams,

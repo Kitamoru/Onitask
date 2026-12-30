@@ -13,7 +13,11 @@ import {
   DomainError,
   resolveAgentWorkerId,
 } from '../../../../lib/shared/mcpAuth';
-import { toDomainError } from '../../../../lib/shared/errors';
+import {
+  domainErrorFromBody,
+  errorPolicyFor,
+  toDomainError,
+} from '../../../../lib/shared/errors';
 import { recordToolUsage } from '../../../../lib/shared/toolUsage';
 import {
   TOOL_ANNOTATIONS,
@@ -773,11 +777,18 @@ function invalidParamsResponse(
   issues: string[],
   headers?: Record<string, string>
 ) {
+  const policy = errorPolicyFor('invalid_params', 400);
   return rpcError(
     id,
     -32602,
     message,
-    { type: 'invalid_params', http_status: 400, issues },
+    {
+      type: 'invalid_params',
+      http_status: 400,
+      retryable: policy.retryable,
+      suggested_action: policy.suggested_action,
+      issues,
+    },
     { status: 400, headers }
   );
 }
@@ -790,33 +801,33 @@ function invalidParamsResponse(
  * поломкой протокола. Остальные ошибки домена остаются в теле ответа с
  * HTTP 200 — так же, как раньше.
  */
+function domainErrorData(err: DomainError): Record<string, unknown> {
+  const body = err.toBody();
+  return {
+    type: body.type,
+    http_status: body.code,
+    retryable: body.retryable,
+    suggested_action: body.suggested_action,
+    ...(body.data ?? {}),
+  };
+}
+
 function domainErrorResponse(
   id: JsonRpcId,
   err: DomainError,
   headers?: Record<string, string>
 ) {
+  const data = domainErrorData(err);
   if (err.code === 429) {
-    return rpcError(
-      id,
-      -32000,
-      err.message,
-      { type: err.type, http_status: err.code },
-      {
-        status: 429,
-        headers: {
-          ...headers,
-          'Retry-After': String(err.retryAfterSeconds ?? 60),
-        },
-      }
-    );
+    return rpcError(id, -32000, err.message, data, {
+      status: 429,
+      headers: {
+        ...headers,
+        'Retry-After': String(err.retryAfterSeconds ?? 60),
+      },
+    });
   }
-  return rpcError(
-    id,
-    -32000,
-    err.message,
-    { type: err.type, http_status: err.code },
-    { headers }
-  );
+  return rpcError(id, -32000, err.message, data, { headers });
 }
 
 /**
@@ -843,9 +854,19 @@ function isToolExecutionError(type: string): boolean {
  * а не считает его поломкой транспорта. structuredContent здесь нет намеренно:
  * объявленная outputSchema описывает успешный ответ.
  */
-function toolErrorResult(id: JsonRpcId, type: string, message: string) {
+function toolErrorResult(id: JsonRpcId, err: DomainError) {
+  const body = err.toBody();
+  const details: Record<string, unknown> = {
+    code: body.code,
+    type: body.type,
+    retryable: body.retryable,
+    suggested_action: body.suggested_action,
+  };
+  if (body.data) details.data = body.data;
   return rpcResult(id, {
-    content: [{ type: 'text', text: `${type}: ${message}` }],
+    content: [
+      { type: 'text', text: `${body.type}: ${body.message}\n${JSON.stringify(details)}` },
+    ],
     isError: true,
   });
 }
@@ -1113,14 +1134,22 @@ export async function POST(req: Request) {
   // 2. Лимит размера тела (contract §2.4): слишком большой запрос
   //    отклоняется ДО разбора JSON.
   const maxBytes = maxRequestBodyBytes();
-  const tooLarge = () =>
-    rpcError(
+  const tooLarge = () => {
+    const policy = errorPolicyFor('payload_too_large', 413);
+    return rpcError(
       null,
       -32600,
       'Request body is too large.',
-      { type: 'payload_too_large', limit_bytes: maxBytes },
+      {
+        type: 'payload_too_large',
+        http_status: 413,
+        retryable: policy.retryable,
+        suggested_action: policy.suggested_action,
+        limit_bytes: maxBytes,
+      },
       { status: 413, headers: protocolHeaders }
     );
+  };
 
   const declared = declaredBodySize(req.headers);
   if (declared !== null && declared > maxBytes) {
@@ -1165,7 +1194,7 @@ export async function POST(req: Request) {
         error: {
           code: -32000,
           message: originDomainErr.message,
-          data: { type: originDomainErr.type, http_status: originDomainErr.code },
+          data: domainErrorData(originDomainErr),
         },
       },
       { status: 403, headers: protocolHeaders },
@@ -1303,17 +1332,21 @@ export async function POST(req: Request) {
             'success' in result &&
             (result as { success: boolean }).success === false
           ) {
-            const err = (result as unknown as {
-              error: { code: number; type: string; message: string };
-            }).error;
-            if (err.code === 429) {
+            const domainErr = domainErrorFromBody(
+              (result as unknown as { error: unknown }).error
+            );
+            if (domainErr.code === 429) {
               return domainErrorResponse(
                 id,
-                new DomainError(429, err.type, err.message, 60),
+                new DomainError(429, domainErr.type, domainErr.message, 60, {
+                  data: domainErr.data,
+                  retryable: domainErr.retryable,
+                  suggestedAction: domainErr.suggestedAction,
+                }),
                 protocolHeaders
               );
             }
-            return toolErrorResult(id, err.type, err.message);
+            return toolErrorResult(id, domainErr);
           }
 
           // Формат ответа зависит от согласованной версии: 2025-03-26 читает
@@ -1333,31 +1366,29 @@ export async function POST(req: Request) {
           // Arch 0.9 ops errors: same envelope as the Ops REST API (contract 02)
           // — type = machine code, http_status = REST status.
           if (err instanceof OpsApiError) {
+            const opsData =
+              err.details && Object.keys(err.details).length > 0
+                ? err.details
+                : undefined;
+            const opsDomain = new DomainError(
+              err.status,
+              err.code,
+              err.message,
+              err.status === 429 ? 60 : undefined,
+              { data: opsData }
+            );
             if (err.status === 429) {
-              return rpcError(
-                id,
-                -32000,
-                err.message,
-                { type: err.code, http_status: err.status },
-                {
-                  status: 429,
-                  headers: { ...protocolHeaders, 'Retry-After': '60' },
-                }
-              );
+              return domainErrorResponse(id, opsDomain, protocolHeaders);
             }
             if (err.code === 'invalid_params') {
               return invalidParamsResponse(id, err.message, [], protocolHeaders);
             }
             if (isToolExecutionError(err.code)) {
-              return toolErrorResult(id, err.code, err.message);
+              return toolErrorResult(id, opsDomain);
             }
-            return rpcError(
-              id,
-              -32000,
-              err.message,
-              { type: err.code, http_status: err.status },
-              { headers: protocolHeaders }
-            );
+            return rpcError(id, -32000, err.message, domainErrorData(opsDomain), {
+              headers: protocolHeaders,
+            });
           }
           const domainErr = toDomainError(err);
           if (domainErr.code === 429) {
@@ -1367,13 +1398,13 @@ export async function POST(req: Request) {
             return invalidParamsResponse(id, domainErr.message, [], protocolHeaders);
           }
           if (isToolExecutionError(domainErr.type)) {
-            return toolErrorResult(id, domainErr.type, domainErr.message);
+            return toolErrorResult(id, domainErr);
           }
           return rpcError(
             id,
             -32000,
             domainErr.message,
-            { type: domainErr.type, http_status: domainErr.code },
+            domainErrorData(domainErr),
             { headers: protocolHeaders }
           );
         } finally {
@@ -1413,7 +1444,7 @@ export async function POST(req: Request) {
           id,
           -32000,
           authDomainErr.message,
-          { type: authDomainErr.type, http_status: authDomainErr.code },
+          domainErrorData(authDomainErr),
           { headers: protocolHeaders }
         );
       }

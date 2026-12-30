@@ -95,6 +95,9 @@ const BATCH_ERROR_SCHEMA: McpJsonSchema = {
     code: { type: 'number' },
     type: { type: 'string' },
     message: { type: 'string' },
+    retryable: { type: 'boolean' },
+    suggested_action: { type: 'string' },
+    data: { type: 'object' },
   },
   required: ['code', 'type', 'message'],
 };

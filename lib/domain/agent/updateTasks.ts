@@ -64,11 +64,7 @@ export async function updateTasks(
     const item = updates[index];
     const taskId = taskIdOf(item);
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      const error: BatchItemError = {
-        code: 400,
-        type: 'invalid_params',
-        message: 'Update item must be an object.',
-      };
+      const error: BatchItemError = invalidParams('Update item must be an object.').toBody();
       resultsByIndex[index] = { index, task_id: null, success: false, error };
       failedCount++;
       continue;
