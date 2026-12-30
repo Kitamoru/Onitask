@@ -217,6 +217,38 @@ export async function PATCH(
       }
     }
 
+    // ONIT-86: если человек явно переназначает остановленную задачу
+    // (dispatch_blocked=true) на активного агента (смена исполнителя), это
+    // осознанный возврат в работу — снимаем метку, иначе trg_dispatch_outbox_
+    // guard_blocked отбросит outbox и агент не запустится. Простое
+    // редактирование без смены исполнителя метку НЕ снимает.
+    const rowMeta = ((taskRow.metadata as Record<string, unknown> | null) ?? {});
+    if (
+      rowMeta.dispatch_blocked === true &&
+      'assigned_to' in update &&
+      update.assigned_to &&
+      update.assigned_to !== taskRow.assigned_to
+    ) {
+      const { data: assignee } = await supabase
+        .from('workers')
+        .select('id, type, is_active, workspace_id')
+        .eq('id', update.assigned_to as string)
+        .maybeSingle();
+      if (
+        assignee &&
+        assignee.type === 'agent' &&
+        assignee.is_active === true &&
+        assignee.workspace_id === taskRow.workspace_id
+      ) {
+        const baseMeta =
+          update.metadata && typeof update.metadata === 'object' && !Array.isArray(update.metadata)
+            ? { ...(update.metadata as Record<string, unknown>) }
+            : { ...rowMeta };
+        delete baseMeta.dispatch_blocked;
+        update.metadata = baseMeta as unknown as TasksRow['metadata'];
+      }
+    }
+
     const { data: settingsRow } = await supabase
       .from('workspace_settings')
       .select('enable_cognitive_budget, story_points_config')
