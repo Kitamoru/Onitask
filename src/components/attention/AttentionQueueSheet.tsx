@@ -227,7 +227,7 @@ export function AttentionQueueSheet({
   const actionMutation = useMutation({
     mutationFn: (params: {
       item: AttentionItem;
-      action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze' | 'release_task';
+      action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze' | 'release_task' | 'resume';
       targetWorkerId?: string;
       targetName?: string;
     }) =>
@@ -238,7 +238,7 @@ export function AttentionQueueSheet({
         action: params.action,
         targetWorkerId: params.targetWorkerId,
       }),
-    onSuccess: (_result, variables) => {
+    onSuccess: (result, variables) => {
       const id = variables.item.full_id ?? variables.item.id;
       if (variables.action === 'snooze') {
         // Пункт исчезает сразу и возвращается завтра утром — отдельной вкладки
@@ -264,9 +264,20 @@ export function AttentionQueueSheet({
         finish(variables.item, `Задача снова в работе · ${id}`);
         return;
       }
+      if (variables.action === 'resume') {
+        removeItemOptimistically(variables.item);
+        const agent = result?.target_agent_name ? ` · ${result.target_agent_name}` : '';
+        finish(variables.item, `Задача продолжена${agent} · ${id}`);
+        return;
+      }
       if (variables.action === 'release_task') {
         removeItemOptimistically(variables.item);
-        finish(variables.item, `Задача снята с агента · ${id}`);
+        finish(
+          variables.item,
+          variables.item.kind === 'stopped'
+            ? `Задача снята · ${id}`
+            : `Задача снята с агента · ${id}`,
+        );
         return;
       }
       if (variables.action === 'reassign') {
@@ -278,10 +289,11 @@ export function AttentionQueueSheet({
       }
       finish(variables.item);
     },
-    onError: (error) =>
-      setActionError(
-        error instanceof Error ? error.message : 'Не удалось выполнить действие',
-      ),
+    onError: (error) => {
+      const message = error instanceof Error ? error.message : 'Не удалось выполнить действие';
+      setActionError(message);
+      showToast(message);
+    },
   });
 
   const checkpointMutation = useMutation({
@@ -422,6 +434,15 @@ export function AttentionQueueSheet({
     if (action === 'unsnooze') {
       setActionError(null);
       actionMutation.mutate({ item, action: 'unsnooze' });
+      return;
+    }
+    if (action === 'resume') {
+      if (item.kind === 'stopped' && item.resume_available === false) {
+        showToast('Нет доступных агентов для продолжения');
+        return;
+      }
+      setActionError(null);
+      actionMutation.mutate({ item, action: 'resume' });
       return;
     }
     if (action === 'release_task') {
@@ -1109,7 +1130,9 @@ function AttentionRow({
                   action={action.action}
                   variant={action.variant}
                   short={action.short}
+                  label={action.label}
                   span2={action.span2}
+                  unavailable={action.unavailable}
                   disabled={disabled}
                   onClick={() => onAction(action.action)}
                   className={index === 0 ? '' : 'col-start-auto'}
@@ -1145,7 +1168,9 @@ function rowActions(item: AttentionItem): Array<{
   action: AttentionUiAction;
   variant: 'solid' | 'outline';
   short?: string;
+  label?: string;
   span2?: boolean;
+  unavailable?: boolean;
 }> {
   if (item.snoozed) {
     return [{ action: 'unsnooze', variant: 'outline' }];
@@ -1156,7 +1181,9 @@ function rowActions(item: AttentionItem): Array<{
     action: AttentionUiAction;
     variant: 'solid' | 'outline';
     short?: string;
+    label?: string;
     span2?: boolean;
+    unavailable?: boolean;
   }> = [];
 
   switch (item.kind) {
@@ -1197,6 +1224,26 @@ function rowActions(item: AttentionItem): Array<{
     case 'overload':
       layout.push({ action: 'reassign', variant: 'solid' });
       break;
+    case 'stopped':
+      // «Продолжить» неактивна без доступных агентов, но остаётся кликабельной —
+      // по нажатию показываем небольшой алерт «Нет доступных агентов для продолжения».
+      layout.push(
+        {
+          action: 'resume',
+          variant: 'solid',
+          short: 'Продолжить',
+          unavailable: item.resume_available === false,
+        },
+        { action: 'open', variant: 'outline', short: 'Открыть' },
+        {
+          action: 'release_task',
+          variant: 'outline',
+          short: 'Снять задачу',
+          label: 'Снять задачу',
+          span2: true,
+        },
+      );
+      break;
     default:
       layout.push({ action: 'open', variant: 'outline', short: 'Открыть' });
       break;
@@ -1213,21 +1260,25 @@ function ActionButton({
   action,
   variant,
   short,
+  label,
   span2,
+  unavailable,
   disabled,
   onClick,
 }: {
   action: AttentionUiAction;
   variant: 'solid' | 'outline';
   short?: string;
+  label?: string;
   span2?: boolean;
+  unavailable?: boolean;
   disabled: boolean;
   onClick: () => void;
   className?: string;
 }) {
   const labelRef = useRef<HTMLSpanElement>(null);
   const [useShort, setUseShort] = useState(false);
-  const long = ATTENTION_ACTION_LABEL[action];
+  const long = label ?? ATTENTION_ACTION_LABEL[action];
 
   useEffect(() => {
     const el = labelRef.current;
@@ -1244,8 +1295,9 @@ function ActionButton({
     <Button
       variant={variant}
       disabled={disabled}
+      aria-disabled={unavailable ? 'true' : undefined}
       onClick={onClick}
-      className={`h-11 ${span2 ? 'col-span-2' : ''}`}
+      className={`h-11 ${span2 ? 'col-span-2' : ''} ${unavailable ? 'opacity-40' : ''}`}
     >
       <span
         ref={labelRef}

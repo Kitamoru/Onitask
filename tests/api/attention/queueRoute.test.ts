@@ -320,4 +320,94 @@ describe('POST /api/attention/queue — контракт со схемой', () 
     expect(VIEW_COLUMNS.get('orphan_blockers')?.has('task_number')).toBe(false);
     expect(VIEW_COLUMNS.get('waiting_agent_tasks')?.has('agent_name')).toBe(true);
   });
+
+  it('вьюха stopped_tasks содержит все колонки, которые запрашивает роут', () => {
+    const columns = VIEW_COLUMNS.get('stopped_tasks');
+    expect(columns).toBeDefined();
+    for (const column of [
+      'task_id', 'workspace_id', 'title', 'task_number', 'moved_to_column_at',
+      'stopped_at', 'stopped_by_name', 'stop_reason', 'execution_id',
+      'agent_name', 'resume_agent_name', 'resume_available',
+    ]) {
+      expect(columns?.has(column)).toBe(true);
+    }
+  });
+
+  it('остановленная задача попадает в очередь видом stopped (ref_id = execution)', async () => {
+    const { client } = makeClient({
+      responses: [
+        {
+          table: 'workers',
+          marker: 'workspace_id',
+          data: [
+            { id: 'w-me', workspace_id: 'ws-1', type: 'human', role: 'member', source_id: 'profile-1', display_name: 'Я' },
+          ],
+        },
+        {
+          table: 'tasks',
+          marker: 'moved_to_column_at',
+          data: [],
+        },
+        {
+          table: 'stopped_tasks',
+          marker: 'resume_available',
+          data: [
+            {
+              task_id: 't-9',
+              workspace_id: 'ws-1',
+              title: 'Остановленная задача',
+              task_number: 9,
+              moved_to_column_at: '2026-12-11T09:00:00.000Z',
+              stopped_at: '2026-12-11T10:00:00.000Z',
+              stopped_by_name: 'Я',
+              stop_reason: 'стоп',
+              execution_id: 'exec-9',
+              agent_name: 'Onitask',
+              resume_agent_name: 'Onitask',
+              resume_available: true,
+            },
+          ],
+        },
+        {
+          table: 'tasks',
+          marker: 'task_number',
+          data: [
+            {
+              id: 't-9',
+              title: 'Остановленная задача',
+              task_number: 9,
+              workspace_id: 'ws-1',
+              created_by: 'w-me',
+              assigned_to: null,
+              reviewer_id: null,
+            },
+          ],
+        },
+        {
+          table: 'workspaces',
+          marker: 'task_prefix',
+          data: [{ id: 'ws-1', task_prefix: 'ONIT' }],
+        },
+      ],
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(
+      request({ init_data: 'x', scope: 'all', filter: 'all', limit: 20 }),
+    );
+
+    expect(response.status).toBe(200);
+    const payload = (await response.json()) as {
+      data: { counters: { all: number }; items: Array<Record<string, unknown>> };
+    };
+    expect(payload.data.counters.all).toBe(1);
+    expect(payload.data.items[0]).toMatchObject({
+      kind: 'stopped',
+      ref_id: 'exec-9',
+      task_id: 't-9',
+      full_id: 'ONIT-9',
+      title: 'Остановленная задача',
+      resume_available: true,
+    });
+  });
 });

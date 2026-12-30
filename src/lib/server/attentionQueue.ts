@@ -11,6 +11,7 @@
  *   failed    ← agent_runs.status = 'failed'
  *   overload  ← overloaded_workers
  *   waiting_agent ← waiting_agent_tasks (ONIT-92), не моложе 15 минут
+ *   stopped   ← stopped_tasks (ONIT-86), dispatch_blocked=true
  *   question — источника пока нет (ONIT-108), вид остаётся в справочнике.
  */
 
@@ -23,6 +24,7 @@ export const ATTENTION_KINDS = [
   'review',
   'overload',
   'waiting_agent',
+  'stopped',
 ] as const;
 
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
@@ -51,6 +53,8 @@ export interface AttentionItem {
   waiting_for: AttentionWaitingFor;
   age_hours: number | null;
   actions: string[];
+  /** Остановленная задача: есть ли доступный агент для «Продолжить». */
+  resume_available?: boolean;
 }
 
 export interface AttentionReviewRow {
@@ -116,6 +120,22 @@ export interface AttentionWaitingAgentRow {
   connector_paused: boolean | null;
 }
 
+/** Строка вьюхи stopped_tasks (ONIT-86). */
+export interface AttentionStoppedRow {
+  task_id: string;
+  workspace_id: string;
+  title: string;
+  task_number?: number | null;
+  moved_to_column_at: string | null;
+  stopped_at: string | null;
+  stopped_by_name?: string | null;
+  stop_reason?: string | null;
+  execution_id?: string | null;
+  agent_name?: string | null;
+  resume_agent_name?: string | null;
+  resume_available?: boolean | null;
+}
+
 /**
  * Порог пункта «Ждёт агента»: задача, ждущая меньше, — это нормальная пауза
  * между постановкой и тем, как pull-агент заберёт её; в очередь она не попадает.
@@ -148,6 +168,8 @@ export interface BuildAttentionQueueInput {
   stateRows: AttentionStateRow[];
   /** ONIT-92: задачи, ждущие pull-агента (вьюха waiting_agent_tasks). */
   waitingAgentRows?: AttentionWaitingAgentRow[];
+  /** ONIT-86: остановленные задачи (вьюха stopped_tasks). */
+  stoppedRows?: AttentionStoppedRow[];
   /** task_id → title для прогонов агента (в agent_runs названия задачи нет) */
   taskTitles?: Record<string, string>;
   /** task_id → номер задачи (для full_id упавших прогонов). */
@@ -181,6 +203,7 @@ const ACTIONS_BY_KIND: Record<AttentionKind, string[]> = {
   review: ['review'],
   overload: ['reassign'],
   waiting_agent: ['notify'],
+  stopped: ['resume', 'release_task', 'open'],
 };
 
 function hoursSince(value: string | null | undefined, now: Date): number | null {
@@ -308,17 +331,48 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
     });
   }
 
+  // ONIT-86: остановленные задачи. ref_id — последний execution (иначе
+  // task_id): повторная остановка после продолжения даёт новый execution и
+  // новый пункт, а не тот же самый.
+  const stoppedRows = input.stoppedRows ?? [];
+  for (const row of stoppedRows) {
+    const refId = row.execution_id ?? row.task_id;
+    const metaParts: string[] = [];
+    if (row.stop_reason) metaParts.push(`Причина: ${row.stop_reason}`);
+    if (row.stopped_by_name) metaParts.push(`Остановил: ${row.stopped_by_name}`);
+    push({
+      id: `stopped:${refId}`,
+      kind: 'stopped',
+      ref_id: refId,
+      task_id: row.task_id,
+      workspace_id: row.workspace_id,
+      title: row.title,
+      meta: metaParts.length > 0 ? metaParts.join(' · ') : null,
+      agent_name: row.agent_name ?? null,
+      assignee_name: null,
+      full_id: fullId(row.workspace_id, input.taskNumbers?.[row.task_id] ?? row.task_number),
+      waiting_for: 'human',
+      age_hours: hoursSince(row.stopped_at ?? row.moved_to_column_at, now),
+      actions: ACTIONS_BY_KIND.stopped,
+      resume_available: row.resume_available ?? true,
+    });
+  }
+
   // Одна задача — один сигнал. Если по задаче уже есть карточка эскалации
-  // (decision/checkpoint), failed-пункты по ней не показываем; несколько
-  // упавших прогонов одной задачи сворачиваем в один пункт с последней
-  // ошибкой и числом попыток — иначе очередь превращается в спам.
+  // (decision/checkpoint) или остановки, failed-пункты по ней не показываем;
+  // несколько упавших прогонов одной задачи сворачиваем в один пункт с
+  // последней ошибкой и числом попыток — иначе очередь превращается в спам.
   const escalatedTaskKeys = new Set(
     input.escalationRows.map((row) => `${row.workspace_id}:${row.id}`),
+  );
+  const stoppedTaskKeys = new Set(
+    stoppedRows.map((row) => `${row.workspace_id}:${row.task_id}`),
   );
   const failedByTask = new Map<string, { row: AttentionFailedRunRow; count: number }>();
   const failedWithoutTask: AttentionFailedRunRow[] = [];
   for (const row of input.failedRunRows) {
     if (row.task_id && escalatedTaskKeys.has(`${row.workspace_id}:${row.task_id}`)) continue;
+    if (row.task_id && stoppedTaskKeys.has(`${row.workspace_id}:${row.task_id}`)) continue;
     if (!row.task_id) {
       failedWithoutTask.push(row);
       continue;

@@ -316,6 +316,7 @@ export interface AttentionBundle {
     workers?: Array<Record<string, unknown>>;
     state?: Array<Record<string, unknown>>;
     waiting_agent?: Array<Record<string, unknown>>;
+    stopped?: Array<Record<string, unknown>>;
     tasks?: Array<Record<string, unknown>>;
   };
   workspaces: Array<{ id: string; task_prefix: string | null }>;

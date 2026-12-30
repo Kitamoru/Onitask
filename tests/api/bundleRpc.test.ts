@@ -366,6 +366,62 @@ describe('RPC-бандл (шаг 2): флаг, fallback, degraded', () => {
     );
   });
 
+  it('attention/queue: источник stopped из бандла даёт карточку «Остановлено»', async () => {
+    const bundle = {
+      ...ATTENTION_BUNDLE,
+      sources: {
+        ...ATTENTION_BUNDLE.sources,
+        stopped: [
+          {
+            task_id: 't-2',
+            workspace_id: 'ws-1',
+            title: 'Остановленная задача',
+            task_number: 42,
+            moved_to_column_at: '2026-12-11T09:00:00.000Z',
+            stopped_at: '2026-12-11T10:00:00.000Z',
+            stopped_by_name: 'Я',
+            stop_reason: 'стоп',
+            execution_id: 'exec-2',
+            agent_name: 'Onitask',
+            resume_agent_name: 'Onitask',
+            resume_available: true,
+          },
+        ],
+        tasks: [
+          ...ATTENTION_BUNDLE.sources.tasks,
+          {
+            id: 't-2',
+            title: 'Остановленная задача',
+            task_number: 42,
+            workspace_id: 'ws-1',
+            created_by: 'w-me',
+            assigned_to: null,
+            reviewer_id: null,
+          },
+        ],
+      },
+    };
+    const { client } = buildClient({
+      rpc: async () => ({ data: bundle, error: null, status: 200 }),
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await attentionQueuePost(
+      request({ init_data: 'x', scope: 'all', filter: 'all', limit: 20 }),
+    );
+    const payload = (await response.json()) as {
+      success: boolean;
+      data: { items: Array<{ kind: string; ref_id: string; resume_available?: boolean }> };
+    };
+
+    expect(response.status).toBe(200);
+    const stopped = payload.data.items.find((item) => item.kind === 'stopped');
+    expect(stopped).toMatchObject({
+      ref_id: 'exec-2',
+      resume_available: true,
+    });
+  });
+
   it('ошибка 403 → один откат на старый путь', async () => {
     const { client, from } = buildClient({
       rpc: async () => PERMISSION_ERROR,

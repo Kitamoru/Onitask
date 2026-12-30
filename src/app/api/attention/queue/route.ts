@@ -163,7 +163,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, data: EMPTY_PAGE });
     }
 
-    const [reviewResult, escalationResult, orphanResult, overloadResult, failedResult, workersResult, stateResult, waitingAgentResult] =
+    const [reviewResult, escalationResult, orphanResult, overloadResult, failedResult, workersResult, stateResult, waitingAgentResult, stoppedResult] =
       await Promise.all([
         supabase
           .from('tasks')
@@ -201,6 +201,10 @@ export async function POST(req: NextRequest) {
           .from('waiting_agent_tasks')
           .select('task_id, workspace_id, title, agent_name, waiting_since, connector_paused')
           .in('workspace_id', workspaceIds),
+        anySupabase
+          .from('stopped_tasks')
+          .select('task_id, workspace_id, title, task_number, moved_to_column_at, stopped_at, stopped_by_name, stop_reason, execution_id, agent_name, resume_agent_name, resume_available')
+          .in('workspace_id', workspaceIds),
       ]);
 
     for (const [name, result] of Object.entries({
@@ -212,6 +216,7 @@ export async function POST(req: NextRequest) {
       workers: workersResult,
       state: stateResult,
       waitingAgent: waitingAgentResult,
+      stopped: stoppedResult,
     })) {
       if (result.error) {
         console.error(`attention/queue: ${name} query error`, result.error);
@@ -249,6 +254,7 @@ export async function POST(req: NextRequest) {
         ...(orphanResult.data || []).map((row: { id: string }) => row.id),
         ...(reviewResult.data || []).map((row: { id: string }) => row.id),
         ...(waitingAgentResult.data || []).map((row: { task_id: string }) => row.task_id),
+        ...(stoppedResult.data || []).map((row: { task_id: string }) => row.task_id),
       ]),
     );
     const taskTitles: Record<string, string> = {};
@@ -310,6 +316,7 @@ export async function POST(req: NextRequest) {
       workerRows: (workersResult.data || []) as never,
       stateRows: (stateResult.data || []) as never,
       waitingAgentRows: (waitingAgentResult.data || []) as never,
+      stoppedRows: (stoppedResult.data || []) as never,
       taskTitles,
       taskNumbers,
       taskPrefixByWorkspace,
@@ -391,6 +398,7 @@ async function buildAttentionBundleResponse(
   const workerRows = (sources.workers ?? []) as never;
   const stateRows = (sources.state ?? []) as never;
   const waitingAgentRows = (sources.waiting_agent ?? []) as never;
+  const stoppedRows = (sources.stopped ?? []) as never;
   const taskRows = (sources.tasks ?? []) as Array<{
     id: string;
     title: string;
@@ -445,6 +453,7 @@ async function buildAttentionBundleResponse(
     workerRows,
     stateRows,
     waitingAgentRows,
+    stoppedRows,
     taskTitles,
     taskNumbers,
     taskPrefixByWorkspace,

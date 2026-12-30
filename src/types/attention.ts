@@ -12,7 +12,8 @@ export type AttentionKind =
   | 'unblocked'
   | 'review'
   | 'overload'
-  | 'waiting_agent';
+  | 'waiting_agent'
+  | 'stopped';
 
 export type AttentionWaitingFor = 'agent' | 'human';
 
@@ -39,6 +40,8 @@ export interface AttentionItem {
   waiting_for: AttentionWaitingFor;
   age_hours: number | null;
   actions: string[];
+  /** Остановленная задача: есть ли доступный агент для «Продолжить». */
+  resume_available?: boolean;
 }
 
 export interface AttentionCounters {
@@ -74,4 +77,6 @@ export type AttentionUiAction =
   /** Вернуть отложенный пункт в очередь. */
   | 'unsnooze'
   /** Снять задачу с агента, который не справился (исполнитель пустой). */
-  | 'release_task';
+  | 'release_task'
+  /** ONIT-86: продолжить остановленную задачу на доступном агенте. */
+  | 'resume';

@@ -405,3 +405,98 @@ describe('ONIT-71: контрольная точка в очереди', () => {
     expect(counters.byKind.decision).toBe(0);
   });
 });
+
+describe('ONIT-86: остановленные задачи в очереди', () => {
+  it('строит пункт stopped: ref_id — execution, действия продолжить/снять/открыть', () => {
+    const items = buildAttentionQueue(baseInput({
+      stoppedRows: [
+        {
+          task_id: 't-1',
+          workspace_id: 'ws-1',
+          title: 'Остановленная задача',
+          task_number: 41,
+          moved_to_column_at: hoursAgo(3),
+          stopped_at: hoursAgo(2),
+          stopped_by_name: 'Вадим',
+          stop_reason: 'передумал',
+          execution_id: 'exec-1',
+          agent_name: 'Onitask',
+          resume_agent_name: 'Onitask',
+          resume_available: true,
+        },
+      ],
+      taskPrefixByWorkspace: { 'ws-1': 'ONIT' },
+    }));
+
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      id: 'stopped:exec-1',
+      kind: 'stopped',
+      ref_id: 'exec-1',
+      task_id: 't-1',
+      title: 'Остановленная задача',
+      full_id: 'ONIT-41',
+      agent_name: 'Onitask',
+      meta: 'Причина: передумал · Остановил: Вадим',
+      waiting_for: 'human',
+      actions: ['resume', 'release_task', 'open'],
+      resume_available: true,
+    });
+    expect(items[0].age_hours).toBe(2);
+  });
+
+  it('сохраняет resume_available=false — кнопка «Продолжить» неактивна', () => {
+    const items = buildAttentionQueue(baseInput({
+      stoppedRows: [
+        {
+          task_id: 't-1',
+          workspace_id: 'ws-1',
+          title: 'Остановленная',
+          moved_to_column_at: null,
+          stopped_at: hoursAgo(1),
+          execution_id: 'exec-1',
+          resume_available: false,
+        },
+      ],
+    }));
+    expect(items[0].resume_available).toBe(false);
+  });
+
+  it('без execution_id ref_id — task_id (задача всё равно открывается)', () => {
+    const items = buildAttentionQueue(baseInput({
+      stoppedRows: [
+        {
+          task_id: 't-7',
+          workspace_id: 'ws-1',
+          title: 'Без прогона',
+          moved_to_column_at: hoursAgo(1),
+          stopped_at: null,
+          execution_id: null,
+          resume_available: true,
+        },
+      ],
+    }));
+    expect(items[0].id).toBe('stopped:t-7');
+    expect(items[0].ref_id).toBe('t-7');
+  });
+
+  it('остановка скрывает failed-пункт той же задачи — одна карточка на задачу', () => {
+    const items = buildAttentionQueue(baseInput({
+      failedRunRows: [
+        { id: 'run-1', task_id: 't-1', workspace_id: 'ws-1', error_code: 'timeout', error_text: 'таймаут', finished_at: hoursAgo(1) },
+      ],
+      stoppedRows: [
+        {
+          task_id: 't-1',
+          workspace_id: 'ws-1',
+          title: 'Задача',
+          moved_to_column_at: hoursAgo(2),
+          stopped_at: hoursAgo(1),
+          execution_id: 'exec-1',
+          resume_available: true,
+        },
+      ],
+    }));
+    expect(items.map((item) => item.kind)).toEqual(['stopped']);
+  });
+});

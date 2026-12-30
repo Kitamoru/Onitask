@@ -22,6 +22,7 @@ export const ATTENTION_KIND_LABEL: Record<AttentionKind, string> = {
   review: 'Ревью',
   overload: 'Перегружен',
   waiting_agent: 'Ждёт агента',
+  stopped: 'Остановлено',
 };
 
 /** Тон тега вида сигнала (прототип: .tag.amber / .red / .green / .cyan / .over). */
@@ -36,6 +37,7 @@ export const ATTENTION_KIND_TONE: Record<AttentionKind, AttentionTagTone> = {
   review: 'cyan',
   overload: 'over',
   waiting_agent: 'amber',
+  stopped: 'amber',
 };
 
 /** Цвета тега — значения из CSS прототипа. */
@@ -82,6 +84,7 @@ export const ATTENTION_ACTION_LABEL: Record<AttentionUiAction, string> = {
   snooze: 'Отложить до завтра',
   unsnooze: 'Вернуть в очередь',
   release_task: 'Снять задачу с агента',
+  resume: 'Продолжить',
 };
 
 /**
@@ -115,6 +118,11 @@ export function attentionItemActions(item: AttentionItem): AttentionUiAction[] {
     case 'review':
       // Ревью-решение по сдаче — отдельный поступок (approve / fix).
       if (item.task_id) actions.push('review');
+      break;
+    case 'stopped':
+      // Остановленную задачу можно продолжить (на доступном агенте) или
+      // снять с очереди; без задачи продолжать нечего.
+      if (item.task_id) actions.push('resume', 'release_task');
       break;
     default:
       // question / waiting_agent — только переход в задачу.
@@ -223,6 +231,14 @@ export function attentionRowText(item: AttentionItem): AttentionRowText {
           ? `◆ Агент «${item.agent_name}» не справился`
           : '◆ Агент не справился',
         l2: 'Задачу можно попробовать снова',
+        hint: item.meta ?? undefined,
+      };
+    case 'stopped':
+      return {
+        l1: item.agent_name
+          ? `◆ Задача остановлена · агент «${item.agent_name}»`
+          : '◆ Задача остановлена',
+        l2: 'Задачу можно продолжить или снять',
         hint: item.meta ?? undefined,
       };
     default:

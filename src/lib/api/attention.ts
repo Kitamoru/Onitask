@@ -16,6 +16,7 @@ import { getCurrentInitData } from '@/lib/telegramInitData';
 /** Тексты для служебных кодов ответа — пользователю показываем понятное. */
 const ATTENTION_ERROR_TEXTS: Record<string, string> = {
   attention_unavailable: 'Очередь временно недоступна — сервер не отвечает.',
+  no_available_agent: 'Нет доступных агентов для продолжения',
 };
 
 function getErrorMessage(payload: unknown, fallback: string): string {
@@ -61,7 +62,7 @@ export interface AttentionActionParams {
   workspaceId: string;
   kind: AttentionKind;
   refId: string;
-  action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze' | 'release_task';
+  action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze' | 'release_task' | 'resume';
   targetWorkerId?: string;
 }
 
@@ -71,6 +72,8 @@ export interface AttentionActionResult {
   ref_id: string;
   task_id?: string;
   target_worker_id?: string;
+  /** ONIT-86: имя агента, на которого переназначена остановленная задача. */
+  target_agent_name?: string;
   reassigned?: { assigned: number; review: number };
   /** Срок откладывания (ISO) — для тоста «Отложено до завтра». */
   snoozed_until?: string | null;

@@ -73,6 +73,20 @@ describe('attentionItemActions', () => {
       'review',
     ]);
   });
+
+  it('остановлено: открыть, продолжить и снять задачу', () => {
+    expect(attentionItemActions(makeItem({ kind: 'stopped' }))).toEqual([
+      'open',
+      'resume',
+      'release_task',
+    ]);
+  });
+
+  it('остановлено без доступных агентов: «Продолжить» остаётся (кнопка неактивна в UI)', () => {
+    expect(
+      attentionItemActions(makeItem({ kind: 'stopped', resume_available: false })),
+    ).toEqual(['open', 'resume', 'release_task']);
+  });
 });
 
 describe('formatAttentionAge', () => {
@@ -109,6 +123,7 @@ describe('ATTENTION_KIND_LABEL', () => {
       'review',
       'overload',
       'waiting_agent',
+      'stopped',
     ];
     for (const kind of kinds) {
       expect(ATTENTION_KIND_LABEL[kind]).toBeTruthy();
@@ -165,5 +180,18 @@ describe('тексты строк очереди', () => {
       makeItem({ kind: 'failed', meta: 'Пустой ответ' }),
     );
     expect(text.hint).toBe('Пустой ответ');
+  });
+
+  it('остановлено: строка и причина/кто остановил в подсказке', () => {
+    const text = attentionRowText(
+      makeItem({
+        kind: 'stopped',
+        agent_name: 'Onitask',
+        meta: 'Причина: стоп · Остановил: Вадим',
+      }),
+    );
+    expect(text.l1).toBe('◆ Задача остановлена · агент «Onitask»');
+    expect(text.l2).toBe('Задачу можно продолжить или снять');
+    expect(text.hint).toBe('Причина: стоп · Остановил: Вадим');
   });
 });

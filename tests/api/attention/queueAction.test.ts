@@ -319,3 +319,219 @@ describe('POST /api/attention/queue/action — unblocked · return_to_work', () 
   });
 });
 
+
+const STOPPED_TASK_ROW = {
+  id: 'task-1',
+  workspace_id: 'ws-1',
+  column: 'backlog',
+  created_by: 'worker-1',
+  assigned_to: null,
+  version: 5,
+  metadata: { dispatch_blocked: true, stopped_by_name: 'Вадим', stop_reason: 'стоп' },
+  active_claim_id: null,
+};
+
+const RESUME_BODY = {
+  init_data: 'x',
+  workspace_id: 'ws-1',
+  kind: 'stopped',
+  ref_id: 'exec-1',
+  action: 'resume',
+};
+
+const RELEASE_STOPPED_BODY = {
+  init_data: 'x',
+  workspace_id: 'ws-1',
+  kind: 'stopped',
+  ref_id: 'exec-1',
+  action: 'release_task',
+};
+
+function makeStoppedClient(options: {
+  execution?: TableResult;
+  task?: TableResult;
+  updated?: TableResult;
+  rpc?: TableResult;
+  outboxError?: unknown;
+} = {}) {
+  const calls = {
+    updates: [] as Array<{ table: string; payload: Record<string, unknown> }>,
+    rpc: null as { name: string; args: Record<string, unknown> } | null,
+  };
+
+  const from = vi.fn((table: string) => {
+    let isUpdate = false;
+    const chain: Record<string, unknown> = {};
+    chain.select = vi.fn(() => chain);
+    chain.eq = vi.fn(() => chain);
+    chain.in = vi.fn(() => chain);
+    chain.update = vi.fn((payload: Record<string, unknown>) => {
+      isUpdate = true;
+      calls.updates.push({ table, payload });
+      return chain;
+    });
+    chain.then = (resolveValue: (value: unknown) => unknown) =>
+      Promise.resolve(
+        resolveValue({ error: table === 'dispatch_outbox' ? options.outboxError ?? null : null }),
+      );
+    chain.maybeSingle = vi.fn(async () => {
+      if (table === 'task_executions') {
+        return (
+          options.execution ?? {
+            data: { id: 'exec-1', task_id: 'task-1', workspace_id: 'ws-1' },
+            error: null,
+          }
+        );
+      }
+      if (table === 'tasks') {
+        if (isUpdate) return options.updated ?? { data: { id: 'task-1' }, error: null };
+        return options.task ?? { data: STOPPED_TASK_ROW, error: null };
+      }
+      return { data: null, error: null };
+    });
+    return chain;
+  });
+
+  const rpc = vi.fn(async (name: string, args: Record<string, unknown>) => {
+    calls.rpc = { name, args };
+    return (
+      options.rpc ?? {
+        data: {
+          success: true,
+          task_id: 'task-1',
+          target_worker_id: 'worker-agent',
+          target_agent_name: 'Onitask',
+          resumed_original: true,
+        },
+        error: null,
+      }
+    );
+  });
+
+  return { client: { from, rpc }, calls };
+}
+
+describe('POST /api/attention/queue/action — stopped (ONIT-86)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockExtractInitData.mockResolvedValue('init-data');
+    mockAuthenticateRequest.mockResolvedValue({ authenticated: true, profileId: 'profile-1' });
+    mockIsWorkspaceMember.mockResolvedValue(true);
+    mockGetTaskWritePermission.mockResolvedValue({ canEdit: true });
+    mockGetActiveWorkerInWorkspace.mockResolvedValue({ id: 'worker-actor', workspace_id: 'ws-1' });
+  });
+
+  it('resume: вызывает RPC продолжения и возвращает выбранного агента', async () => {
+    const { client, calls } = makeStoppedClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RESUME_BODY));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      data: {
+        kind: 'stopped',
+        action: 'resume',
+        ref_id: 'exec-1',
+        task_id: 'task-1',
+        target_worker_id: 'worker-agent',
+        target_agent_name: 'Onitask',
+      },
+    });
+    expect(calls.rpc).toEqual({
+      name: 'operator_resume_stopped_task',
+      args: {
+        p_workspace_id: 'ws-1',
+        p_task_id: 'task-1',
+        p_actor_worker_id: 'worker-actor',
+      },
+    });
+  });
+
+  it('resume: нет доступных агентов → 409 no_available_agent', async () => {
+    const { client } = makeStoppedClient({
+      rpc: {
+        data: { error: { code: 'no_available_agent', message: 'no agent' } },
+        error: null,
+      },
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RESUME_BODY));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'no_available_agent' });
+  });
+
+  it('resume: задача уже не остановлена → 409 item_not_current, RPC не вызывается', async () => {
+    const { client, calls } = makeStoppedClient({
+      task: {
+        data: { ...STOPPED_TASK_ROW, metadata: { dispatch_blocked: false } },
+        error: null,
+      },
+    });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RESUME_BODY));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'item_not_current' });
+    expect(calls.rpc).toBeNull();
+  });
+
+  it('release_task: снимает dispatch_blocked и исполнителя, отменяет доставку', async () => {
+    const { client, calls } = makeStoppedClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RELEASE_STOPPED_BODY));
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      data: {
+        kind: 'stopped',
+        action: 'release_task',
+        ref_id: 'exec-1',
+        task_id: 'task-1',
+      },
+    });
+
+    const taskUpdate = calls.updates.find((entry) => entry.table === 'tasks');
+    expect(taskUpdate?.payload).toMatchObject({
+      assigned_to: null,
+      needs_human: false,
+      version: 6,
+    });
+    const metadata = taskUpdate?.payload.metadata as Record<string, unknown>;
+    expect(metadata.dispatch_blocked).toBeUndefined();
+    expect(metadata.stopped_by_name).toBe('Вадим');
+
+    const outboxUpdate = calls.updates.find((entry) => entry.table === 'dispatch_outbox');
+    expect(outboxUpdate?.payload).toMatchObject({ status: 'failed' });
+    expect(calls.rpc).toBeNull();
+  });
+
+  it('release_task: версия задачи изменилась → 409 conflict', async () => {
+    const { client } = makeStoppedClient({ updated: { data: null, error: null } });
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RELEASE_STOPPED_BODY));
+
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toEqual({ error: 'conflict' });
+  });
+
+  it('403 — нет прав на задачу, ничего не меняем', async () => {
+    mockGetTaskWritePermission.mockResolvedValue({ canEdit: false });
+    const { client, calls } = makeStoppedClient();
+    mockCreateServerClient.mockReturnValue(client);
+
+    const response = await POST(request(RELEASE_STOPPED_BODY));
+
+    expect(response.status).toBe(403);
+    expect(calls.updates).toHaveLength(0);
+    expect(calls.rpc).toBeNull();
+  });
+});
+
