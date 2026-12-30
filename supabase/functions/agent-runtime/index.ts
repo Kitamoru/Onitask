@@ -499,7 +499,26 @@ async function handleJob(
             apiKey,
             uploadedBy: agentWorkerId,
           },
-          { timeoutMs, tools: buildRuntimeTools(), checkpointPolicy },
+          {
+            timeoutMs,
+            tools: buildRuntimeTools(),
+            checkpointPolicy,
+            // ONIT-86: человек мог остановить задачу (ops_cancel) — цикл
+            // проверяет статус execution перед раундами/инструментами.
+            isCancelled: async () => {
+              try {
+                const { data } = await supabase
+                  .from('task_executions')
+                  .select('status')
+                  .eq('id', leaseJob.execution_id)
+                  .maybeSingle();
+                return (data as { status?: string } | null)?.status === 'cancelled';
+              } catch (err) {
+                console.error('[agent-runtime] isCancelled check failed:', err);
+                return false;
+              }
+            },
+          },
         );
 
   // ONIT-69: проба support_tools по первому наблюдению; unknown не меняет флаг.
@@ -664,9 +683,11 @@ async function handleJob(
             detail: terminalError?.message ?? undefined,
           })
         : null;
+      const runCancelled = rejection?.executionStatus === 'cancelled';
       const terminalDiag = {
         stage: 'terminal',
-        code,
+        code: runCancelled ? 'cancelled_by_human' : code,
+        ...(runCancelled ? { terminal_rpc_code: code } : {}),
         expected_version: task.version,
         actual_version: terminalActualVersion,
         retried: terminalConflictRetried,
@@ -677,6 +698,7 @@ async function handleJob(
               removed: rejection.removed,
               ...(rejection.storageFailed > 0 ? { storage_failed: rejection.storageFailed } : {}),
               ...(rejection.cleanupError ? { cleanup_error: rejection.cleanupError } : {}),
+              execution_status: rejection.executionStatus,
               execution_terminal_outcome: rejection.executionTerminalOutcome,
             }
           : {}),
@@ -684,9 +706,11 @@ async function handleJob(
       await supabase
         .from('agent_runs')
         .update({
-          status: 'failed',
-          error_code: code,
-          error_text: terminalError?.message ?? 'ops_terminal rejected the result',
+          status: runCancelled ? 'cancelled' : 'failed',
+          error_code: runCancelled ? 'cancelled_by_human' : code,
+          error_text: runCancelled
+            ? 'Задача остановлена человеком.'
+            : terminalError?.message ?? 'ops_terminal rejected the result',
           usage: outcome.usage,
           response_digest: { terminal: terminalDiag },
           finished_at: new Date().toISOString(),
@@ -694,7 +718,11 @@ async function handleJob(
         })
         .eq('id', runId);
       await logEvent(supabase, job, 'agent_run_failed', { run_id: runId, ...terminalDiag });
-      return { outbox_id: job.outbox_id, status: 'terminal_rejected', error: code };
+      return {
+        outbox_id: job.outbox_id,
+        status: runCancelled ? 'cancelled_by_human' : 'terminal_rejected',
+        error: runCancelled ? 'cancelled_by_human' : code,
+      };
     }
 
     // ACK — вторая фаза доставки (терминал уже зафиксирован, поэтому best-effort).
@@ -758,6 +786,36 @@ async function handleJob(
     });
 
     return { outbox_id: job.outbox_id, status: 'collected', outcome: outcome.result.outcome };
+  }
+
+  // ONIT-86: остановка человеком — не business-фейл и не повод для ops_nack
+  // (execution уже closed cancelled). Артефакты прогона сохраняем, прогон
+  // закрываем статусом cancelled (не failed — не попадает в очередь «Не справился»).
+  if (outcome.code === 'cancelled_by_human') {
+    await supabase
+      .from('agent_runs')
+      .update({
+        status: 'cancelled',
+        error_code: 'cancelled_by_human',
+        error_text: outcome.message.slice(0, 500),
+        usage: outcome.usage ?? null,
+        response_digest: {
+          error_code: 'cancelled_by_human',
+          ...(outcome.diagnostics ? { loop: outcome.diagnostics } : {}),
+          ...(outcome.diagnostics?.meter_last ? { meter_last: outcome.diagnostics.meter_last } : {}),
+        },
+        finished_at: new Date().toISOString(),
+        next_poll_at: null,
+      })
+      .eq('id', runId);
+
+    await logEvent(supabase, job, 'agent_run_failed', {
+      run_id: runId,
+      code: 'cancelled_by_human',
+      nack: null,
+    });
+
+    return { outbox_id: job.outbox_id, status: 'cancelled_by_human' };
   }
 
   // 7b. Провал. unauthorized — ошибка конфигурации (жжёт попытки впустую) →
@@ -829,10 +887,12 @@ async function handleDueRun(
   const exec = execRaw as Record<string, unknown> | null;
 
   if (exec && exec.status !== 'open') {
+    const wasCancelled = exec.status === 'cancelled';
     // 210: execution закрыт без terminal_outcome (reaper/human override/nack) —
     // результат не принят, вложения прогона осиротели. Если terminal_outcome
     // заполнен, файлы могли быть приняты терминалом — не трогаем.
-    if (exec.terminal_outcome == null) {
+    // ONIT-86: при отмене человеком частичные артефакты сохраняем.
+    if (exec.terminal_outcome == null && !wasCancelled) {
       const cleanup = await cleanupOrphanedRunAttachments(supabase, {
         workspaceId: run.workspace_id,
         taskId: run.task_id,
@@ -845,15 +905,20 @@ async function handleDueRun(
     await supabase
       .from('agent_runs')
       .update({
-        status: 'collected',
-        error_code: 'run_orphaned_execution_closed',
-        error_text: `execution ${String(exec.status)}; результат не собран`,
+        status: wasCancelled ? 'cancelled' : 'collected',
+        error_code: wasCancelled ? 'cancelled_by_human' : 'run_orphaned_execution_closed',
+        error_text: wasCancelled
+          ? 'Задача остановлена человеком.'
+          : `execution ${String(exec.status)}; результат не собран`,
         finished_at: now,
         next_poll_at: null,
       })
       .eq('id', run.run_id);
 
-    return { run_id: run.run_id, status: 'orphan_execution_closed' };
+    return {
+      run_id: run.run_id,
+      status: wasCancelled ? 'cancelled_by_human' : 'orphan_execution_closed',
+    };
   }
 
   // Нужен настоящий receipt из dispatch_receipts — синтетический RPC не примет.

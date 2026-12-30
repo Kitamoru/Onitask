@@ -791,4 +791,91 @@ describe('ONIT-63: meter и бюджет токенов', () => {
     expect(String(toolMsgs[6]?.content)).toContain('web_budget_exhausted');
     expect(String(toolMsgs[7]?.content)).toContain('web_budget_exhausted');
   });
+
+  it('ONIT-86: отмена до первого раунда не вызывает провайдера и помечается cancelled_by_human', async () => {
+    const chatRound = vi.fn(async () => submitRound());
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      isCancelled: async () => true,
+      deps: { chatRound: chatRound as never, now: () => 0 },
+    });
+
+    expect(chatRound).not.toHaveBeenCalled();
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.code).toBe('cancelled_by_human');
+    expect(outcome.diagnostics?.path).toBe('cancelled_by_human');
+  });
+
+  it('ONIT-86: отмена во время раунда инструментов останавливает цикл до следующего раунда', async () => {
+    let toolExecuted = false;
+    const execute = vi.fn(async () => {
+      toolExecuted = true;
+      return { ok: true, result: { echoed: 'ok' } };
+    });
+    const echo = {
+      name: 'echo',
+      description: 'Вернуть текст',
+      parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      governance: 'runtime' as const,
+      quotaKind: 'none' as const,
+      execute,
+    };
+    const chatRound = vi.fn(async () =>
+      roundOutcome({
+        toolCalls: [{ id: 'c-1', name: 'echo', argumentsRaw: '{"text":"hi"}' }],
+        finishReason: 'tool_calls',
+      }),
+    );
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      tools: [echo],
+      isCancelled: async () => toolExecuted,
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps, now: () => 0 },
+    });
+
+    expect(chatRound).toHaveBeenCalledTimes(1);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.code).toBe('cancelled_by_human');
+    expect(outcome.diagnostics?.path).toBe('cancelled_by_human');
+    expect(outcome.diagnostics?.rounds).toBe(2);
+  });
+
+  it('ONIT-86: отмена после ответа модели, но до инструментов, не исполняет инструменты', async () => {
+    const execute = vi.fn(async () => ({ ok: true, result: {} }));
+    const echo = {
+      name: 'echo',
+      description: 'Вернуть текст',
+      parameters: { type: 'object', properties: { text: { type: 'string' } } },
+      governance: 'runtime' as const,
+      quotaKind: 'none' as const,
+      execute,
+    };
+    const chatRound = vi.fn(async () =>
+      roundOutcome({
+        toolCalls: [{ id: 'c-1', name: 'echo', argumentsRaw: '{"text":"hi"}' }],
+        finishReason: 'tool_calls',
+      }),
+    );
+    const isCancelled = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValue(true);
+
+    const outcome = await runAgentWithTools(makeRequest(), makeContext(), {
+      timeoutMs: 120_000,
+      tools: [echo],
+      isCancelled,
+      deps: { chatRound: chatRound as never, toolExecutorDeps: baseExecutorDeps, now: () => 0 },
+    });
+
+    expect(chatRound).toHaveBeenCalledTimes(1);
+    expect(execute).not.toHaveBeenCalled();
+    expect(outcome.ok).toBe(false);
+    if (outcome.ok) return;
+    expect(outcome.code).toBe('cancelled_by_human');
+  });
 });

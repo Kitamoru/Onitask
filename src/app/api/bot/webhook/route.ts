@@ -35,6 +35,10 @@ import {
   parseInvitationCallback,
 } from '../../../../../src/lib/bot/eventInvitationHandler';
 import {
+  handleStopAgentCallback,
+  parseStopAgentCallback,
+} from '../../../../../src/lib/bot/stopAgentHandler';
+import {
   resolveWorkspace,
   getUserAvailableWorkspaces,
   resolveProfileId,
@@ -1376,6 +1380,26 @@ async function handleCallbackQuery(callbackQuery: any): Promise<void> {
     return;
   }
 
+  // ONIT-87: кнопка «Остановить» в уведомлении о старте агента.
+  //   st:stop:<task_uuid>
+  if (data.startsWith('st:')) {
+    const parsedStop = parseStopAgentCallback(data);
+    if (!parsedStop) {
+      await answer({ text: 'Неверный формат кнопки', show_alert: true });
+      return;
+    }
+    await handleStopAgentCallback({
+      callbackQueryId: callbackQuery.id,
+      taskId: parsedStop.taskId,
+      telegramUserId: userId,
+      chatId,
+      messageId,
+      messageText:
+        typeof callbackQuery.message?.text === 'string' ? callbackQuery.message.text : null,
+    });
+    return;
+  }
+
   // Event delete button: event_delete:<event_uuid>
   if (data.startsWith('event_delete:')) {
     await answer();
@@ -1454,7 +1478,6 @@ async function handleCallbackQuery(callbackQuery: any): Promise<void> {
   }
 }
 
-// ============================================================================
 // Review approval (миграция 049): кнопки ra:approve / ra:fix из DM бот-нотифая
 // ============================================================================
 

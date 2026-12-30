@@ -63,6 +63,7 @@ import {
   deleteTask,
   getLatestTaskSubmission,
   reviewTask,
+  stopTaskAgent,
   type TaskAttachment,
 } from '@/lib/api/flow';
 import ParticipantCard from './ParticipantCard';
@@ -1204,6 +1205,25 @@ export function TaskViewEdit({
   const latestSubmission = latestSubmissionData?.submission ?? null;
   const [reviewLoading, setReviewLoading] = useState(false);
   const [reviewError, setReviewError] = useState<string | null>(null);
+  const [stopLoading, setStopLoading] = useState(false);
+
+  // ONIT-86/87: остановить выполнение агента по этой задаче (ops_cancel).
+  const handleStopAgent = useCallback(async () => {
+    if (!task?.id) return;
+    setStopLoading(true);
+    setError(null);
+    try {
+      const res = await stopTaskAgent(task.id);
+      if (res.error) {
+        setError(res.error);
+        return;
+      }
+      if (res.task) onSave?.(res.task);
+      onClose();
+    } finally {
+      setStopLoading(false);
+    }
+  }, [task, onSave, onClose]);
 
   const handleApprove = useCallback(async () => {
     if (!task?.id) return;
@@ -1488,6 +1508,18 @@ export function TaskViewEdit({
 
           {tab === 'general' && isView && !isNew && taskPermission.canEdit && (
             <div className="mt-2 flex flex-col gap-2">
+              {task?.column === 'in_progress' && assigneeWorker?.type === 'agent' && (
+                <Button
+                  variant="solid"
+                  onClick={handleStopAgent}
+                  disabled={stopLoading}
+                  fill="#EF4444"
+                  textColor="#FAFAFA"
+                  className="w-full"
+                >
+                  {stopLoading ? 'Остановка...' : 'Остановить'}
+                </Button>
+              )}
               <Button
                 variant="solid"
                 onClick={() => {

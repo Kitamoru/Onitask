@@ -217,6 +217,25 @@ describe('handleTerminalRejection: отказ терминала', () => {
     expect(log.deletedIds.sort()).toEqual(['att-1', 'att-2']);
   });
 
+  it('execution cancelled (остановлен человеком): файлы прогона сохраняются', async () => {
+    const { client, state, log } = makeFakeSupabase({
+      attachments: [...attachments],
+      execution: { status: 'cancelled', terminal_outcome: null },
+    });
+    const res = await handleTerminalRejection(client, { ...baseRejection, code: 'claim_closed', retried: false });
+
+    expect(log.rpc).toHaveLength(0);
+    expect(res).toMatchObject({
+      nacked: false,
+      cleaned: false,
+      removed: 0,
+      executionStatus: 'cancelled',
+      executionTerminalOutcome: null,
+    });
+    expect(state.attachments).toHaveLength(3);
+    expect(log.deletedIds).toEqual([]);
+  });
+
   it('claim_closed без nack: принятые терминалом файлы не трогает', async () => {
     const { client, state, log } = makeFakeSupabase({
       attachments: [...attachments],

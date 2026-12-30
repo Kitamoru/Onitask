@@ -174,6 +174,44 @@ export async function patchTask(
 }
 
 /**
+ * ONIT-86: POST /api/tasks/:id/stop-agent — человек останавливает выполнение
+ * агента (ops_cancel). Возвращает обновлённую задачу (backlog, без исполнителя).
+ */
+export async function stopTaskAgent(
+  taskId: string,
+): Promise<{ task: TaskEntity | null; error: string | null; already_cancelled?: boolean }> {
+  try {
+    const initData = getCurrentInitData();
+    const res = await fetch(`/api/tasks/${encodeURIComponent(taskId)}/stop-agent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ init_data: initData }),
+    });
+    const json = (await res.json().catch(() => ({}))) as {
+      task?: unknown;
+      error?: unknown;
+      already_cancelled?: unknown;
+    };
+    if (!res.ok) {
+      return {
+        task: null,
+        error: typeof json.error === 'string' ? json.error : 'Не удалось остановить выполнение',
+      };
+    }
+    return {
+      task: json.task ? mapTaskRow(json.task) : null,
+      error: null,
+      ...(json.already_cancelled === true ? { already_cancelled: true } : {}),
+    };
+  } catch (err) {
+    return {
+      task: null,
+      error: err instanceof Error ? err.message : 'Unknown error',
+    };
+  }
+}
+
+/**
  * DELETE /api/tasks/:id — Delete a task with cascade cleanup.
  */
 export async function deleteTask(

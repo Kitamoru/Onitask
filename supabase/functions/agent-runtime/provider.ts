@@ -128,7 +128,7 @@ export interface ProviderUsage {
 
 /** Диагностика цикла инструментов — уходит в agent_runs.response_digest. */
 export interface LoopDiagnostics {
-  path: 'submit_result' | 'legacy_json' | 'legacy_fallback' | 'budget_escalated' | 'tool_loop_failed';
+  path: 'submit_result' | 'legacy_json' | 'legacy_fallback' | 'budget_escalated' | 'tool_loop_failed' | 'cancelled_by_human';
   rounds: number;
   usage_by_round: ProviderUsage[];
   tools_called: string[];

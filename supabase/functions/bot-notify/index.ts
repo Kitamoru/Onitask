@@ -474,9 +474,21 @@ async function processTaskStartedNotification(job: {
   );
   const fullId = escapeHtml((job.payload.full_id as string) || '?');
   const html = `⚙️ Задача <b>${fullId}</b> взята агентом «${escapeHtml(agentName)}» в работу`;
+  // ONIT-87: кнопка «Остановить» прямо в уведомлении о старте агента.
+  // workspace/исполнитель резолвятся из задачи в вебхуке (лимит callback_data 64 байта).
+  const taskId = typeof job.payload.task_id === 'string' && job.payload.task_id
+    ? job.payload.task_id
+    : null;
+  const replyMarkup = taskId
+    ? {
+        inline_keyboard: [[
+          { text: '⏹ Остановить', callback_data: `st:stop:${taskId}` },
+        ]],
+      }
+    : undefined;
 
   for (const telegramId of recipients) {
-    await sendTelegramMessage(telegramId, html);
+    await sendTelegramMessage(telegramId, html, replyMarkup);
   }
 }
 

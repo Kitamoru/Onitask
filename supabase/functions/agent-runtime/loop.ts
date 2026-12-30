@@ -108,6 +108,8 @@ export interface RunToolLoopOptions {
   checkpointPolicy?: unknown;
   /** Дополнительные инструменты (64–67/тесты); submit_result добавляется всегда. */
   tools?: ToolDefinition[];
+  /** ONIT-86: проверка отмены человеком (task_executions.status='cancelled'). */
+  isCancelled?: () => Promise<boolean>;
   deps?: LoopDeps;
   maxRounds?: number;
   perCallTimeoutMs?: number;
@@ -400,6 +402,26 @@ export async function runAgentWithTools(
     },
   });
 
+  const checkCancelled = async (): Promise<boolean> => {
+    if (!options.isCancelled) return false;
+    try {
+      return (await options.isCancelled()) === true;
+    } catch (err) {
+      console.error('[agent-runtime] isCancelled check failed:', err);
+      return false;
+    }
+  };
+  const cancelledFailure = (): ProviderFailure =>
+    failureWithDiagnostics(
+      {
+        ok: false,
+        code: 'cancelled_by_human',
+        message: 'Задача остановлена человеком.',
+        usage: hasUsage(usageTotal) ? usageTotal : null,
+      },
+      'cancelled_by_human',
+    );
+
   const appendMeterForRound = (roundNumber: number): string => {
     const roundsLeft = Math.max(0, maxRounds - roundNumber);
     const timeLeftSec = Math.max(0, Math.ceil((deadline - deps.now()) / 1000));
@@ -449,6 +471,7 @@ export async function runAgentWithTools(
 
   for (let round = 1; round <= maxRounds; round += 1) {
     rounds = round;
+    if (await checkCancelled()) return cancelledFailure();
     let remainingBeforeCall = deadline - deps.now();
     if (remainingBeforeCall <= 0) {
       return escalateBudget({
@@ -569,6 +592,10 @@ export async function runAgentWithTools(
     // ONIT-69: любой tool_call (включая submit_result) — доказательство
     // поддержки function calling этим провайдером.
     if (roundResult.toolCalls.length > 0) toolsProbe = 'supported';
+
+    // ONIT-86: отмена могла прийти, пока модель думала раунд — не исполняем
+    // инструменты и не принимаем submit_result, выходим сразу.
+    if (await checkCancelled()) return cancelledFailure();
 
     // Модель не вызвала инструменты: либо legacy JSON (fallback), либо
     // игнорирование tools → bad_response.
@@ -748,6 +775,7 @@ export async function runAgentWithTools(
     // Обычные инструменты: выполняем последовательно, результат — untrusted.
     messages.push(assistantMessage(roundResult));
     for (const call of roundResult.toolCalls) {
+      if (await checkCancelled()) return cancelledFailure();
       const definition = toolMap.get(call.name);
       let payload: Record<string, unknown>;
 

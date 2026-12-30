@@ -87,6 +87,8 @@ export async function recoverVersionConflict(
 export interface TerminalRejectionResult {
   /** ops_nack('other') принят (execution закрыт, задача requeue/escalate). */
   nacked: boolean;
+  /** Статус execution на момент проверки (cancelled = остановлен человеком). */
+  executionStatus: string | null;
   /** Вложения прогона удалены как непринятые. */
   cleaned: boolean;
   removed: number;
@@ -145,6 +147,7 @@ export async function handleTerminalRejection(
   }
 
   let executionTerminalOutcome: string | null = null;
+  let executionStatus: string | null = null;
   if (!notAccepted) {
     const { data: execData, error: execError } = await supabase
       .from('task_executions')
@@ -154,6 +157,7 @@ export async function handleTerminalRejection(
     if (!execError && execData) {
       const execRow = execData as { status?: string | null; terminal_outcome?: string | null };
       const execStatus = execRow.status ?? null;
+      executionStatus = execStatus;
       executionTerminalOutcome = execRow.terminal_outcome ?? null;
       // Если execution всё ещё open (например, ops_terminal отверг из-за
       // несовпадения claim pointer), закрываем его nack-ом, чтобы задача
@@ -171,7 +175,11 @@ export async function handleTerminalRejection(
           ((nackData as { error?: { code?: string } } | null)?.error?.code) ?? null;
         if (!nackError && !nackCode) nacked = true;
       }
-      if (executionTerminalOutcome === null) notAccepted = true;
+      // Отмена человеком — результат не принят терминалом, но runtime-вложения
+      // прогона СОХРАНЯЕМ (частичные артефакты остановленной задачи полезны).
+      if (executionTerminalOutcome === null && executionStatus !== 'cancelled') {
+        notAccepted = true;
+      }
     }
   }
 
@@ -195,6 +203,7 @@ export async function handleTerminalRejection(
 
   return {
     nacked,
+    executionStatus,
     cleaned,
     removed,
     storageFailed,
