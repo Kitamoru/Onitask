@@ -7,10 +7,10 @@
  * immediately visible as an event sitting on the wrong day, so this pins the
  * behaviour rather than trusting it.
  *
- * TZ is pinned at module load: on a UTC runner the bug is invisible, so
- * without this the test would pass without ever exercising the failure.
+ * TZ is pinned in vitest.config.ts (test.env + pool: 'forks') before the
+ * worker starts: on a UTC runner the bug is invisible, so without this the
+ * test would pass without ever exercising the failure.
  */
-process.env.TZ = 'Europe/Moscow';
 
 import { describe, it, expect } from 'vitest';
 import { localDateKey, isSameLocalDay, groupEventsByDate } from '@/lib/calendar';

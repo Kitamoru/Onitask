@@ -16,6 +16,12 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // Тесты календаря и дат исходят из московского локального дня; без
+    // фиксации TZ на UTC-раннере (CI) они падают, хотя проверяют верное
+    // поведение. TZ передаётся в дочерний процесс до его старта (threads
+    // наследуют уже инициализированный TZ процесса и не перечитывают env).
+    pool: 'forks',
+    env: { TZ: 'Europe/Moscow' },
     setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.ts'],
   },
