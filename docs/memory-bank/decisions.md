@@ -175,6 +175,17 @@
 колонок состояния (`column`, `assigned_to`, `title`, …) — не применён; требует
 миграции `139` и `ops_terminal_smoke.sql` перед релизом.
 
+### Обновление 2026-12-30: класс-фикс применён (миграция 210)
+
+Вместо сужения триггера по колонкам введён явный transaction-local флаг
+`onitask.skip_version_bump` и service-role RPC `apply_task_enrichment` /
+`apply_task_embedding`; `enrich-task`, `task-embed`, а также производные
+обновления `is_blocked` (`cascade_unblock`, `reblock_downstream_from_reopened_task`)
+больше не поднимают `tasks.version`. Пользовательские и ops-пути не изменены.
+Hosted-runtime при `version_conflict` делает один guarded retry, затем
+`ops_nack('other')` + очистку вложений прогона. Детали:
+`docs/tech-solutions/2026-12-30-ops-terminal-version-race.md`.
+
 ### Последствия
 
 - `cognitive_weight` и `story_points` агентских задач = `null`. **Заметное

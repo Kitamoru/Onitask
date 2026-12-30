@@ -249,7 +249,7 @@ SHUTDOWN   SIGTERM/SIGINT → kill runner (SIGINT, 5с grace, SIGKILL)
 | `ops_lease` | `task_already_claimed` (409) | Не наш attempt — sleep(active), retry |
 | `ops_heartbeat` | `lease_expired` (409) | Lease просрочен за grace → убить runner, лог, IDLE |
 | `ops_heartbeat` | `stale_claim` (409) | Runtime не владеет (не должен случиться) → стоп задачи, IDLE |
-| `ops_terminal` | `version_conflict` (409) | Перечитать `task.version` → retry terminal ×1 → иначе `ops_nack('other')` |
+| `ops_terminal` | `version_conflict` (409) | Перечитать задачу → retry terminal ×1 (только если `column='in_progress'`, `active_claim_id=execution`, `assigned_to` не менялся) → иначе `ops_nack('other')` + очистка вложений прогона |
 | `ops_terminal/ack` | `execution_not_found` (404) / `claim_closed` (409) | Lease утерян (reaper) → лог, IDLE, задача вернётся сама |
 | `ops_ack` | `terminal_required` (409) | Не должен случиться (terminal идёт перед ack) — лог fail-loud |
 | Auth / whoami | 401 (`unauthorized` из whoami / `invalid_credentials` из ops), 403 `forbidden_workspace`/`agent_not_allowed` | Fatal: конфиг неверен — exit 3 (exit-коды doc 03). `whoami` прогоняет проверку до цикла; отсутствие wake-config → warn + poll-only (не fatal) |

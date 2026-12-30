@@ -132,7 +132,7 @@ serve(async (_req: Request) => {
     // Только «грязные» задачи — не посчитанные или сброшенные триггером.
     const { data: pending, error: selectError } = await supabase
       .from('tasks')
-      .select('id, title, description')
+      .select('id, title, description, version')
       .is('embedding', null)
       // ADR-2026-09-30: подзадачи не самостоятельные задачи. `match_tasks`
       // исключает только саму задачу (`id != exclude_task_id`), поэтому
@@ -170,6 +170,7 @@ serve(async (_req: Request) => {
     }
 
     let processed = 0;
+    let skipped = 0;
     let failed = 0;
     const errors: string[] = [];
 
@@ -209,26 +210,33 @@ serve(async (_req: Request) => {
 
       for (let j = 0; j < usable.length; j++) {
         const task = usable[j];
-        const { error: updateError } = await supabase
-          .from('tasks')
-          .update({
-            embedding: embeddings[j],
-            embedding_hash: await computeContentHash(task.title, task.description),
-            embedding_updated_at: new Date().toISOString(),
-          })
-          .eq('id', task.id);
+        const contentHash = await computeContentHash(task.title, task.description);
+        // 210: version-neutral запись embedding* через service RPC с проверкой
+        // версии: если title/description изменили, пока считался вектор,
+        // applied=false — устаревший вектор не запишется, задача пересчитается
+        // на следующем sweep. Прямой UPDATE поднимал version и ломал CAS
+        // активного агентского прогона.
+        const { data: applyData, error: updateError } = await supabase.rpc('apply_task_embedding', {
+          p_task_id: task.id,
+          p_expected_version: task.version,
+          p_embedding: embeddings[j],
+          p_embedding_hash: contentHash,
+          p_embedding_updated_at: new Date().toISOString(),
+        });
 
         if (updateError) {
           failed++;
           errors.push(`task_${task.id}: ${updateError.message}`);
-        } else {
+        } else if ((applyData as { applied?: boolean } | null)?.applied === true) {
           processed++;
+        } else {
+          skipped++;
         }
       }
     }
 
     console.log(
-      `task_embed: processed=${processed} failed=${failed} elapsed=${Date.now() - startedAt}ms`,
+      `task_embed: processed=${processed} skipped=${skipped} failed=${failed} elapsed=${Date.now() - startedAt}ms`,
     );
 
     return new Response(
@@ -238,6 +246,7 @@ serve(async (_req: Request) => {
         prefix: PASSAGE_PREFIX.trim(),
         candidates: tasks.length,
         processed,
+        skipped,
         failed,
         errors: errors.slice(0, 10),
         duration_ms: Date.now() - startedAt,

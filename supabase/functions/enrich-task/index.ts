@@ -631,15 +631,21 @@ serve(async (req: Request) => {
       const queryText = `${task.title} ${task.description ?? ''}`.trim();
       embedding = await generateEmbedding(queryText, neuralDeepKey, PASSAGE_PREFIX);
 
-      // Сохраняем эмбеддинг и хэш
-      await supabase
-        .from('tasks')
-        .update({
-          embedding,
-          embedding_hash: contentHash,
-          embedding_updated_at: new Date().toISOString(),
-        })
-        .eq('id', task.id);
+      // Сохраняем эмбеддинг и хэш через version-neutral RPC (210): прямой
+      // UPDATE tasks поднимал trg_bump_task_version и ронял CAS активного
+      // агентского прогона (обнаружено E2E ONIT-128: terminal retry).
+      const embApply = await supabase.rpc('apply_task_embedding', {
+        p_task_id: task.id,
+        p_expected_version: task.version,
+        p_embedding: embedding,
+        p_embedding_hash: contentHash,
+        p_embedding_updated_at: new Date().toISOString(),
+      });
+      if (embApply.error) {
+        console.error('enrich-task: apply_task_embedding failed', embApply.error);
+      } else if ((embApply.data as { applied?: boolean } | null)?.applied !== true) {
+        console.warn('enrich-task: embedding not applied (stale)', JSON.stringify(embApply.data));
+      }
     }
     // model_used при cache-hit = 'cached' (обязательно, не опционально)
 
@@ -745,17 +751,37 @@ serve(async (req: Request) => {
     // хотя в task_enrichments ничего не попало. Пользователь и оператор видели
     // успех при полном отсутствии обогащения — ровно тот класс отказов, который
     // мы уже дважды находили в этом контуре.
-    const { error: taskUpdateError } = await supabase.from('tasks')
-      .update({ cognitive_weight: result.cognitive_weight })
-      .eq('id', taskId)
-      .eq('version', currentTask?.version ?? task.version);
+    // 210: version-neutral запись cognitive_weight через service RPC.
+    // Прямой UPDATE tasks поднимал trg_bump_task_version и ронял CAS активного
+    // агентского прогона (ONIT-124). RPC пишет только cognitive_weight, не
+    // трогает version и не перезаписывает значение при смене версии.
+    const expectedVersion = currentTask?.version ?? task.version;
+    const { data: applyData, error: taskUpdateError } = await supabase.rpc('apply_task_enrichment', {
+      p_task_id: taskId,
+      p_expected_version: expectedVersion,
+      p_cognitive_weight: result.cognitive_weight,
+    });
     if (taskUpdateError) {
-      console.error('enrich-task: tasks.cognitive_weight update failed', taskUpdateError);
+      console.error('enrich-task: apply_task_enrichment failed', taskUpdateError);
       await handleFailure(supabase, task, job.id, taskUpdateError);
       return new Response(
         JSON.stringify({ error: 'task_update_failed' }),
         { status: 500, headers: { 'Content-Type': 'application/json' } },
       );
+    }
+    const applyResult = (applyData ?? null) as { applied?: boolean; error?: string } | null;
+    if (applyResult?.error === 'invalid_cognitive_weight') {
+      console.error('enrich-task: invalid cognitive_weight from model', result.cognitive_weight);
+      await handleFailure(supabase, task, job.id, new Error('invalid_cognitive_weight'));
+      return new Response(
+        JSON.stringify({ error: 'task_update_failed' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (!applyResult?.applied) {
+      // Задачу изменили между чтением и записью (stale) — значение не
+      // перезаписано. Обогащение при этом валидно: task_enrichments сохраняем.
+      console.warn('enrich-task: cognitive_weight not applied (stale)', JSON.stringify(applyData));
     }
 
     // onConflict ОБЯЗАТЕЛЕН. Без него PostgREST считает конфликтным столбцом

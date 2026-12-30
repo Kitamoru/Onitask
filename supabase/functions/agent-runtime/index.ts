@@ -23,6 +23,11 @@ import {
   persistRunAttachments,
   resolveGeneratedAttachments,
 } from './persistAttachments.ts';
+import {
+  cleanupOrphanedRunAttachments,
+  handleTerminalRejection,
+  recoverVersionConflict,
+} from './terminalDelivery.ts';
 import { nextSupportsTools } from './toolsProbe.ts';
 import { buildRuntimeTools } from './runtimeTools.ts';
 import { buildDeliveryNote, withDeliveryNote } from './deliveryNote.ts';
@@ -183,6 +188,7 @@ interface TaskRow {
   metadata: Record<string, unknown> | null;
   task_number: number | null;
   version: number;
+  assigned_to: string | null;
 }
 
 async function logEvent(
@@ -305,7 +311,7 @@ async function handleJob(
   // 2. Снимок задачи на момент прогона.
   const { data: taskRaw } = await supabase
     .from('tasks')
-    .select('id, title, description, "column", priority, deadline, is_blocked, metadata, version, task_number')
+    .select('id, title, description, "column", priority, deadline, is_blocked, metadata, version, task_number, assigned_to')
     .eq('id', leaseJob.task_id)
     .maybeSingle();
 
@@ -580,37 +586,101 @@ async function handleJob(
         ? applyCheckpointPolicyToMetadata(outcome.result.metadata, checkpointPolicy)
         : outcome.result.metadata;
 
-    const { data: terminalData, error: terminalError } = await supabase.rpc('ops_terminal', {
-      p_execution_id: leaseJob.execution_id,
-      p_runtime_id: runtimeId,
-      p_task_id: task.id,
-      p_task_version: task.version,
-      p_outcome: outcome.result.outcome,
-      p_summary: outcome.result.summary,
-      p_metadata: {
-        ...effectiveMetadata,
-        ...(details ? { details } : {}),
-        ...(outcome.result.recommendation
-          ? { recommendation: outcome.result.recommendation }
-          : {}),
-        ...(claimed.length > 0 ? { claimed_files: claimed } : {}),
-        source: 'hosted_connector',
-        run_id: runId,
-        model: outcome.usage.model ?? job.model,
-        usage: outcome.usage,
-        ...(manifest.length > 0 ? { attachments: manifest } : {}),
-        ...(rejected.length > 0 ? { attachments_rejected: rejected } : {}),
-        ...(failed.length > 0 ? { attachments_failed: failed } : {}),
-      },
-      p_next_owner: outcome.result.nextOwner,
-    });
+    const terminalMetadata = {
+      ...effectiveMetadata,
+      ...(details ? { details } : {}),
+      ...(outcome.result.recommendation
+        ? { recommendation: outcome.result.recommendation }
+        : {}),
+      ...(claimed.length > 0 ? { claimed_files: claimed } : {}),
+      source: 'hosted_connector',
+      run_id: runId,
+      model: outcome.usage.model ?? job.model,
+      usage: outcome.usage,
+      ...(manifest.length > 0 ? { attachments: manifest } : {}),
+      ...(rejected.length > 0 ? { attachments_rejected: rejected } : {}),
+      ...(failed.length > 0 ? { attachments_failed: failed } : {}),
+    };
+    const callTerminal = (taskVersion: number) =>
+      supabase.rpc('ops_terminal', {
+        p_execution_id: leaseJob.execution_id,
+        p_runtime_id: runtimeId,
+        p_task_id: task.id,
+        p_task_version: taskVersion,
+        p_outcome: outcome.result.outcome,
+        p_summary: outcome.result.summary,
+        p_metadata: terminalMetadata,
+        p_next_owner: outcome.result.nextOwner,
+      });
+    const terminalErrorCode = (call: { data: unknown; error: unknown }): string | null => {
+      if (call.error) return null;
+      return (
+        ((call.data as Record<string, unknown> | null)?.error as { code?: string } | null)
+          ?.code ?? null
+      );
+    };
 
-    const terminalCode =
-      ((terminalData as Record<string, unknown> | null)?.error as Record<string, unknown> | null)
-        ?.code ?? null;
+    let terminalCall = await callTerminal(task.version);
+    let terminalConflictRetried = false;
+    let terminalActualVersion: number | null = null;
+
+    // 210: version_conflict → ОДИН guarded retry, только если fencing цел
+    // (задача всё ещё in_progress, claim наш, assigned_to не менялся).
+    // Иначе не перезаписываем чужое состояние — уходим в ops_nack ниже.
+    if (!terminalCall.error && terminalErrorCode(terminalCall) === 'version_conflict') {
+      const recovery = await recoverVersionConflict(supabase, {
+        taskId: task.id,
+        executionId: leaseJob.execution_id,
+        expectedVersion: task.version,
+        snapshotAssignedTo: task.assigned_to ?? null,
+      });
+      terminalActualVersion = recovery.actualVersion ?? null;
+      if (recovery.ok && typeof recovery.version === 'number') {
+        terminalCall = await callTerminal(recovery.version);
+        terminalConflictRetried = true;
+      }
+    }
+
+    const terminalError = terminalCall.error;
+    const terminalCode = terminalErrorCode(terminalCall);
 
     if (terminalError || terminalCode) {
       const code = String(terminalCode ?? 'terminal_error');
+      // Детерминированный отказ (есть код RPC): ops_nack('other') для
+      // version_conflict закрывает execution и возвращает задачу в очередь
+      // (или эскалирует по max_attempts) вместо 20-минутного простоя до reaper;
+      // вложения прогона удаляются только при доказанном непринятии результата.
+      const rejection = terminalCode
+        ? await handleTerminalRejection(supabase, {
+            workspaceId: job.workspace_id,
+            taskId: task.id,
+            executionId: leaseJob.execution_id,
+            runtimeId,
+            receipt: leaseJob.receipt,
+            code: terminalCode,
+            expectedVersion: task.version,
+            actualVersion: terminalActualVersion,
+            retried: terminalConflictRetried,
+            detail: terminalError?.message ?? undefined,
+          })
+        : null;
+      const terminalDiag = {
+        stage: 'terminal',
+        code,
+        expected_version: task.version,
+        actual_version: terminalActualVersion,
+        retried: terminalConflictRetried,
+        ...(rejection
+          ? {
+              nacked: rejection.nacked,
+              cleaned: rejection.cleaned,
+              removed: rejection.removed,
+              ...(rejection.storageFailed > 0 ? { storage_failed: rejection.storageFailed } : {}),
+              ...(rejection.cleanupError ? { cleanup_error: rejection.cleanupError } : {}),
+              execution_terminal_outcome: rejection.executionTerminalOutcome,
+            }
+          : {}),
+      };
       await supabase
         .from('agent_runs')
         .update({
@@ -618,11 +688,12 @@ async function handleJob(
           error_code: code,
           error_text: terminalError?.message ?? 'ops_terminal rejected the result',
           usage: outcome.usage,
+          response_digest: { terminal: terminalDiag },
           finished_at: new Date().toISOString(),
           next_poll_at: null,
         })
         .eq('id', runId);
-      await logEvent(supabase, job, 'agent_run_failed', { stage: 'terminal', code });
+      await logEvent(supabase, job, 'agent_run_failed', { run_id: runId, ...terminalDiag });
       return { outbox_id: job.outbox_id, status: 'terminal_rejected', error: code };
     }
 
@@ -661,6 +732,9 @@ async function handleJob(
           attachments: manifest.length,
           recommendation: outcome.result.recommendation,
           claimed_files: claimed,
+          ...(terminalConflictRetried
+            ? { terminal_retried: true, terminal_actual_version: terminalActualVersion }
+            : {}),
           ...(outcome.result.outcome === 'escalate'
             ? { checkpoint: effectiveMetadata.checkpoint === true }
             : {}),
@@ -755,6 +829,19 @@ async function handleDueRun(
   const exec = execRaw as Record<string, unknown> | null;
 
   if (exec && exec.status !== 'open') {
+    // 210: execution закрыт без terminal_outcome (reaper/human override/nack) —
+    // результат не принят, вложения прогона осиротели. Если terminal_outcome
+    // заполнен, файлы могли быть приняты терминалом — не трогаем.
+    if (exec.terminal_outcome == null) {
+      const cleanup = await cleanupOrphanedRunAttachments(supabase, {
+        workspaceId: run.workspace_id,
+        taskId: run.task_id,
+        executionId: run.execution_id,
+      });
+      if (cleanup.error || cleanup.storageFailed > 0) {
+        console.error('[agent-runtime] orphan cleanup failed:', JSON.stringify(cleanup));
+      }
+    }
     await supabase
       .from('agent_runs')
       .update({
@@ -778,15 +865,36 @@ async function handleDueRun(
 
   const receipt = (receiptRaw as Record<string, unknown> | null)?.receipt;
 
+  let orphanCleaned = false;
+  let orphanCleanupError: string | null = null;
   if (typeof receipt === 'string') {
     // nack вернёт задачу в outbox (или эскалирует на max_attempts) — fail-loud.
-    await supabase.rpc('ops_nack', {
+    const { data: nackData, error: nackError } = await supabase.rpc('ops_nack', {
       p_execution_id: run.execution_id,
       p_runtime_id: run.runtime_id,
       p_receipt: receipt,
       p_reason: 'transient_error',
       p_detail: 'agent runtime invocation ended before terminal',
     });
+    const nackCode =
+      ((nackData as { error?: { code?: string } } | null)?.error?.code) ?? null;
+    if (!nackError && !nackCode) {
+      // 210: nack принят — execution точно не принял результат, убираем
+      // runtime-вложения этого прогона, чтобы не копить сирот.
+      const cleanup = await cleanupOrphanedRunAttachments(supabase, {
+        workspaceId: run.workspace_id,
+        taskId: run.task_id,
+        executionId: run.execution_id,
+      });
+      orphanCleaned = cleanup.cleaned;
+      if (cleanup.error) orphanCleanupError = cleanup.error;
+      if (cleanup.error || cleanup.storageFailed > 0) {
+        console.error('[agent-runtime] orphan cleanup failed:', JSON.stringify(cleanup));
+      }
+    } else {
+      orphanCleanupError = nackError?.message ?? nackCode ?? 'nack_failed';
+      if (orphanCleanupError) orphanCleanupError = String(orphanCleanupError).slice(0, 200);
+    }
   }
 
   await supabase
@@ -804,7 +912,12 @@ async function handleDueRun(
     supabase,
     { workspace_id: run.workspace_id, task_id: run.task_id, agent_name: run.agent_name },
     'agent_run_failed',
-    { run_id: run.run_id, code: 'run_orphaned' },
+    {
+      run_id: run.run_id,
+      code: 'run_orphaned',
+      cleaned: orphanCleaned,
+      ...(orphanCleanupError ? { cleanup_error: orphanCleanupError } : {}),
+    },
   );
 
   return { run_id: run.run_id, status: 'orphan_nacked' };
