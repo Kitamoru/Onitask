@@ -210,6 +210,13 @@ export type Database = {
             foreignKeyName: "agent_events_task_id_fkey"
             columns: ["task_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "agent_events_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
             referencedRelation: "stuck_tasks"
             referencedColumns: ["id"]
           },
@@ -296,6 +303,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_memory_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "agent_memory_task_id_fkey"
@@ -394,6 +408,13 @@ export type Database = {
             foreignKeyName: "agent_runs_execution_id_fkey"
             columns: ["execution_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["execution_id"]
+          },
+          {
+            foreignKeyName: "agent_runs_execution_id_fkey"
+            columns: ["execution_id"]
+            isOneToOne: false
             referencedRelation: "task_executions"
             referencedColumns: ["id"]
           },
@@ -431,6 +452,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "agent_runs_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "agent_runs_task_id_fkey"
@@ -653,6 +681,13 @@ export type Database = {
             foreignKeyName: "bot_review_fix_pending_task_id_fkey"
             columns: ["task_id"]
             isOneToOne: true
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "bot_review_fix_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: true
             referencedRelation: "stuck_tasks"
             referencedColumns: ["id"]
           },
@@ -775,6 +810,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_task_messages_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "bot_task_messages_task_id_fkey"
@@ -1025,6 +1067,13 @@ export type Database = {
             referencedColumns: ["id"]
           },
           {
+            foreignKeyName: "calendar_events_recurrence_master_fk"
+            columns: ["recurrence_master_id"]
+            isOneToOne: false
+            referencedRelation: "calendar_events"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "calendar_events_source_event_id_fkey"
             columns: ["source_event_id"]
             isOneToOne: false
@@ -1143,6 +1192,13 @@ export type Database = {
             foreignKeyName: "dispatch_outbox_task_id_fkey"
             columns: ["task_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
             referencedRelation: "stuck_tasks"
             referencedColumns: ["id"]
           },
@@ -1189,6 +1245,13 @@ export type Database = {
           workspace_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "dispatch_receipts_execution_id_fkey"
+            columns: ["execution_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["execution_id"]
+          },
           {
             foreignKeyName: "dispatch_receipts_execution_id_fkey"
             columns: ["execution_id"]
@@ -1604,6 +1667,13 @@ export type Database = {
             foreignKeyName: "task_attachments_execution_id_fkey"
             columns: ["execution_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["execution_id"]
+          },
+          {
+            foreignKeyName: "task_attachments_execution_id_fkey"
+            columns: ["execution_id"]
+            isOneToOne: false
             referencedRelation: "task_executions"
             referencedColumns: ["id"]
           },
@@ -1648,6 +1718,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_attachments_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "task_attachments_task_id_fkey"
@@ -1764,6 +1841,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_column_history_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "task_column_history_task_id_fkey"
@@ -1895,6 +1979,13 @@ export type Database = {
             foreignKeyName: "task_comments_ref_task_id_fkey"
             columns: ["ref_task_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "task_comments_ref_task_id_fkey"
+            columns: ["ref_task_id"]
+            isOneToOne: false
             referencedRelation: "stuck_tasks"
             referencedColumns: ["id"]
           },
@@ -1939,6 +2030,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_comments_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "task_comments_task_id_fkey"
@@ -2029,6 +2127,13 @@ export type Database = {
             foreignKeyName: "task_deadline_notifications_task_id_fkey"
             columns: ["task_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "task_deadline_notifications_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
             referencedRelation: "stuck_tasks"
             referencedColumns: ["id"]
           },
@@ -2058,6 +2163,7 @@ export type Database = {
           enrichment_notes: string | null
           enrichment_status: string
           failed_at: string | null
+          hint_sources: NonNullable<Json>
           id: string
           last_attempt_at: string | null
           model_used: string | null
@@ -2077,6 +2183,7 @@ export type Database = {
           enrichment_notes?: string | null
           enrichment_status?: string
           failed_at?: string | null
+          hint_sources?: NonNullable<Json>
           id?: string
           last_attempt_at?: string | null
           model_used?: string | null
@@ -2095,6 +2202,7 @@ export type Database = {
           enrichment_notes?: string | null
           enrichment_status?: string
           failed_at?: string | null
+          hint_sources?: NonNullable<Json>
           id?: string
           last_attempt_at?: string | null
           model_used?: string | null
@@ -2139,6 +2247,13 @@ export type Database = {
             isOneToOne: true
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_enrichments_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: true
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "task_enrichments_task_id_fkey"
@@ -2227,6 +2342,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_events_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "task_events_task_id_fkey"
@@ -2344,6 +2466,13 @@ export type Database = {
             foreignKeyName: "task_executions_task_id_fkey"
             columns: ["task_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "task_executions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
             referencedRelation: "stuck_tasks"
             referencedColumns: ["id"]
           },
@@ -2449,6 +2578,13 @@ export type Database = {
             foreignKeyName: "task_relations_from_task_id_fkey"
             columns: ["from_task_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "task_relations_from_task_id_fkey"
+            columns: ["from_task_id"]
+            isOneToOne: false
             referencedRelation: "stuck_tasks"
             referencedColumns: ["id"]
           },
@@ -2493,6 +2629,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_relations_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "task_relations_to_task_id_fkey"
@@ -2621,6 +2764,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "task_submissions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "task_submissions_task_id_fkey"
@@ -2775,6 +2925,13 @@ export type Database = {
             foreignKeyName: "tasks_active_claim_id_fkey"
             columns: ["active_claim_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["execution_id"]
+          },
+          {
+            foreignKeyName: "tasks_active_claim_id_fkey"
+            columns: ["active_claim_id"]
+            isOneToOne: false
             referencedRelation: "task_executions"
             referencedColumns: ["id"]
           },
@@ -2854,6 +3011,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "tasks_parent_task_id_fkey"
+            columns: ["parent_task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "tasks_parent_task_id_fkey"
@@ -3059,17 +3223,194 @@ export type Database = {
           },
         ]
       }
+      workspace_doc_links: {
+        Row: {
+          created_at: string
+          from_document_id: string
+          id: string
+          relation_type: string
+          target_kind: string
+          target_ref: string
+          to_document_id: string | null
+          to_task_id: string | null
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          created_at?: string
+          from_document_id: string
+          id?: string
+          relation_type?: string
+          target_kind: string
+          target_ref: string
+          to_document_id?: string | null
+          to_task_id?: string | null
+          workspace_id: string
+        }
+        Update: {
+          created_at?: string
+          from_document_id?: string
+          id?: string
+          relation_type?: string
+          target_kind?: string
+          target_ref?: string
+          to_document_id?: string | null
+          to_task_id?: string | null
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "workspace_doc_links_from_document_id_fkey"
+            columns: ["from_document_id"]
+            isOneToOne: false
+            referencedRelation: "workspace_documents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_document_id_fkey"
+            columns: ["to_document_id"]
+            isOneToOne: false
+            referencedRelation: "workspace_documents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task1_id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task2_id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "orphan_blockers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "pending_escalations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "stale_blocked"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "stuck_tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_to_task_id_fkey"
+            columns: ["to_task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_doc_links_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      workspace_document_findings: {
+        Row: {
+          code: string
+          created_at: string
+          document_id: string
+          id: string
+          line_no: number | null
+          message: string
+          section: string | null
+          severity: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          code: string
+          created_at?: string
+          document_id: string
+          id?: string
+          line_no?: number | null
+          message: string
+          section?: string | null
+          severity: string
+          workspace_id: string
+        }
+        Update: {
+          code?: string
+          created_at?: string
+          document_id?: string
+          id?: string
+          line_no?: number | null
+          message?: string
+          section?: string | null
+          severity?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "workspace_document_findings_document_id_fkey"
+            columns: ["document_id"]
+            isOneToOne: false
+            referencedRelation: "workspace_documents"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_document_findings_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       workspace_documents: {
         Row: {
           checksum: string
           chunk_count: number
           created_at: string
+          description: string | null
+          doc_status: string | null
+          doc_type: string | null
+          error_code: string | null
           file_type: string | null
           filename: string
+          frontmatter: NonNullable<Json>
           id: string
+          lint_summary: NonNullable<Json>
           size_bytes: number
+          stale_after: string | null
           status: string
           storage_path: string | null
+          tags: string[]
+          title: string | null
+          trust: string | null
           uploaded_by: string | null
           workspace_id: string
         }
@@ -3078,12 +3419,22 @@ export type Database = {
           checksum: string
           chunk_count?: number
           created_at?: string
+          description?: string | null
+          doc_status?: string | null
+          doc_type?: string | null
+          error_code?: string | null
           file_type?: string | null
           filename: string
+          frontmatter?: NonNullable<Json>
           id?: string
+          lint_summary?: NonNullable<Json>
           size_bytes: number
+          stale_after?: string | null
           status?: string
           storage_path?: string | null
+          tags?: string[]
+          title?: string | null
+          trust?: string | null
           uploaded_by?: string | null
           workspace_id: string
         }
@@ -3091,12 +3442,22 @@ export type Database = {
           checksum?: string
           chunk_count?: number
           created_at?: string
+          description?: string | null
+          doc_status?: string | null
+          doc_type?: string | null
+          error_code?: string | null
           file_type?: string | null
           filename?: string
+          frontmatter?: NonNullable<Json>
           id?: string
+          lint_summary?: NonNullable<Json>
           size_bytes?: number
+          stale_after?: string | null
           status?: string
           storage_path?: string | null
+          tags?: string[]
+          title?: string | null
+          trust?: string | null
           uploaded_by?: string | null
           workspace_id?: string
         }
@@ -3433,6 +3794,13 @@ export type Database = {
             foreignKeyName: "agent_events_task_id_fkey"
             columns: ["task_id"]
             isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "agent_events_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
             referencedRelation: "stuck_tasks"
             referencedColumns: ["id"]
           },
@@ -3610,6 +3978,32 @@ export type Database = {
           },
         ]
       }
+      stopped_tasks: {
+        Row: {
+          agent_name: string | null
+          execution_id: string | null
+          moved_to_column_at: string | null
+          resume_agent_name: string | null
+          resume_available: boolean | null
+          stop_reason: string | null
+          stopped_at: string | null
+          stopped_by_name: string | null
+          task_id: string | null
+          task_number: number | null
+          title: string | null
+          workspace_id: string | null
+        }
+        ComputedFields: never
+        Relationships: [
+          {
+            foreignKeyName: "tasks_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       stuck_tasks: {
         Row: {
           assigned_to: string | null
@@ -3710,6 +4104,13 @@ export type Database = {
             isOneToOne: false
             referencedRelation: "stale_blocked"
             referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "dispatch_outbox_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
           },
           {
             foreignKeyName: "dispatch_outbox_task_id_fkey"
@@ -3819,6 +4220,24 @@ export type Database = {
       }
       agent_runs_due: { Args: { p_limit?: number }; Returns: Json }
       agent_runtime_pending: { Args: { p_limit?: number }; Returns: Json }
+      apply_task_embedding: {
+        Args: {
+          p_embedding: number[]
+          p_embedding_hash: string
+          p_embedding_updated_at: string
+          p_expected_version: number
+          p_task_id: string
+        }
+        Returns: Json
+      }
+      apply_task_enrichment: {
+        Args: {
+          p_cognitive_weight: number
+          p_expected_version: number
+          p_task_id: string
+        }
+        Returns: Json
+      }
       assert_vector_index_health: {
         Args: Record<PropertyKey, never>
         Returns: undefined
@@ -3830,6 +4249,10 @@ export type Database = {
           p_kind?: string
           p_workspace_id: string
         }
+        Returns: Json
+      }
+      complete_sprint: {
+        Args: { p_new_sprint?: Json; p_resolutions?: Json; p_sprint_id: string }
         Returns: Json
       }
       consume_bot_task_draft: {
@@ -3851,6 +4274,17 @@ export type Database = {
           title: string
           user_id: string
         }[]
+      }
+      create_board_history_document: {
+        Args: {
+          p_checksum: string
+          p_filename: string
+          p_size_bytes: number
+          p_storage_path: string
+          p_uploaded_by: string
+          p_workspace_id: string
+        }
+        Returns: string
       }
       create_bot_task_draft: {
         Args: {
@@ -4066,10 +4500,28 @@ export type Database = {
         }[]
       }
       next_task_number: { Args: { p_workspace_id: string }; Returns: number }
+      operator_checkpoint_decision: {
+        Args: {
+          p_action: string
+          p_actor_worker_id: string
+          p_comment?: string
+          p_task_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       operator_handoff_to_human: {
         Args: {
           p_actor_worker_id: string
           p_target_worker_id: string
+          p_task_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      operator_resume_stopped_task: {
+        Args: {
+          p_actor_worker_id: string
           p_task_id: string
           p_workspace_id: string
         }
@@ -4084,11 +4536,27 @@ export type Database = {
         }
         Returns: Json
       }
+      operator_unblock_task: {
+        Args: {
+          p_actor_worker_id: string
+          p_task_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
       ops_ack: {
         Args: {
           p_execution_id: string
           p_receipt: string
           p_runtime_id: string
+        }
+        Returns: Json
+      }
+      ops_cancel: {
+        Args: {
+          p_actor_worker_id: string
+          p_execution_id: string
+          p_reason?: string
         }
         Returns: Json
       }
@@ -4170,8 +4638,34 @@ export type Database = {
         }
         Returns: Json
       }
+      search_doc_chunks: {
+        Args: {
+          p_document_id?: string
+          p_match_count?: number
+          p_min_similarity?: number
+          p_query: string
+          p_query_embedding?: string
+          p_workspace_id: string
+        }
+        Returns: {
+          channels: string[]
+          chunk_id: string
+          content: string
+          doc_title: string
+          document_id: string
+          filename: string
+          score: number
+          section: string
+          similarity: number
+        }[]
+      }
       search_tasks_lexical: {
-        Args: { p_limit?: number; p_query: string; p_workspace_ids: string[] }
+        Args: {
+          p_filters?: Json
+          p_limit?: number
+          p_query: string
+          p_workspace_ids: string[]
+        }
         Returns: {
           channel: string
           column_name: string
@@ -4229,6 +4723,19 @@ export type Database = {
       task_full_id: { Args: { p_task_id: string }; Returns: string }
       transfer_workspace_ownership: {
         Args: { p_to_worker_id: string; p_workspace_id: string }
+        Returns: undefined
+      }
+      upsert_task_comment_notify_job: {
+        Args: {
+          p_author_name: string
+          p_comment_id: string
+          p_excerpt: string
+          p_is_mention: boolean
+          p_scheduled_at: string
+          p_task_id: string
+          p_worker_id: string
+          p_workspace_id: string
+        }
         Returns: undefined
       }
       vector_index_health: {

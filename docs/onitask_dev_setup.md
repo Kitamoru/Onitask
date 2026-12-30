@@ -273,38 +273,34 @@ types/
 ### Генерация вручную
 
 ```bash
-npx supabase gen types typescript \
-  --project-id <your-project-id> \
-  > types/database.ts
+SUPABASE_PROJECT_ID=<project-ref> SUPABASE_ACCESS_TOKEN=<pat> npm run gen:types
 ```
 
-### GitHub Actions (добавить в основной workflow)
+Скрипт `scripts/generate-supabase-types.mjs` (версия Supabase CLI закреплена в нём) обновляет `types/supabase.ts` — единственный источник типов БД. Устаревший ручной `types/database.ts` удалён.
 
-```yaml
-- name: Generate Supabase types
-  run: npx supabase gen types typescript --project-id ${{ secrets.SUPABASE_PROJECT_ID }} > types/database.ts
+### GitHub Actions
 
-- name: Check for type drift
-  run: git diff --exit-code types/database.ts
-```
+`.github/workflows/ci.yml`:
+- job `quality` — `npm ci`, `npm run type-check`, `npm test`, `npm run build`;
+- job `types-drift` — `npm run gen:types` и проверка `git diff` по `types/supabase.ts`.
 
-Второй шаг падает если разработчик забыл закоммитить обновлённые типы после миграции.
+Для `types-drift` в GitHub repository secrets должны быть заданы `SUPABASE_PROJECT_ID` (ref проекта) и `SUPABASE_ACCESS_TOKEN` (Supabase PAT). Если после миграции забыли закоммитить обновлённые типы, job падает.
 
 ### Использование в коде
 
 ```typescript
-import { Database } from '@/types/database'
+import type { Database } from '../../types/supabase';
 
-const supabase = createClient<Database>(url, key)
+const supabase = createClient<Database>(url, key);
 // supabase.from('tasks') — полностью типизировано
 ```
 
 ### Ограничение: pgvector RPC
 
-`match_tasks()` использует `vector(1024)` — нестандартный тип pgvector. Автогенерация для этой функции некорректна. Типизировать вручную в `types/database.ts`:
+`match_tasks()` использует `vector(1024)` — нестандартный тип pgvector. Автогенерация для этой функции некорректна, а `types/supabase.ts` — генерируемый файл, его не редактируют вручную. Для таких RPC заводите отдельный ручной тип:
 
 ```typescript
-// Добавить вручную после gen types:
+// Отдельный ручной тип (не в types/supabase.ts):
 export type MatchTasksArgs = {
   query_embedding: number[]
   match_count: number

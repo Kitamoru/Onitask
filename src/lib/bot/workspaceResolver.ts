@@ -10,10 +10,7 @@
 // если у пользователя несколько досок.
 
 import { createClient } from '@supabase/supabase-js';
-import type { Database } from '../../../types/database';
-
-type Workspace = Database['public']['Tables']['workspaces']['Row'];
-type Worker = Database['public']['Tables']['workers']['Row'];
+import type { Database } from '../../../types/supabase';
 
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,

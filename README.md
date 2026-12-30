@@ -132,7 +132,7 @@ npx supabase start
 # `supabase db push` is not the production deployment path for this project.
 
 # Generate TypeScript types from schema
-npx supabase gen types typescript --local > types/database.ts
+npx supabase gen types typescript --local --schema public > types/supabase.ts
 
 # Run development server
 npm run dev

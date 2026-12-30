@@ -19,8 +19,7 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 // Тот же Database, что и у вызывающего кода (src/lib/ai/parseAndPrepare.ts):
-// types/supabase.ts — сгенерированный. types/database.ts — устаревший,
-// его типы не совпадают (profiles.updated_at), поэтому здесь не подходит.
+// сгенерированный types/supabase.ts — единственный источник типов БД.
 import type { Database } from '../../../types/supabase';
 
 type AppSupabase = SupabaseClient<Database>;
