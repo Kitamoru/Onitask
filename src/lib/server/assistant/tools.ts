@@ -6,14 +6,15 @@ import { lookup } from 'node:dns/promises';
 import { searchDocs } from '../../../../lib/domain/agent/searchDocs';
 import { getDoc } from '../../../../lib/domain/agent/getDoc';
 import { findTasks } from '../../../../lib/domain/agent/findTasks';
-import { getTasksByColumn } from '../../../../lib/domain/agent/getTasksByColumn';
 import { getTaskContext } from '../../../../lib/domain/agent/getTaskContext';
+import { createServerClient } from '../../../../lib/supabase';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import {
   createWebFetchTool,
   createWebSearchTool,
 } from '../../../../supabase/functions/agent-runtime/webTools';
 import {
+  ASSISTANT_DEFAULTS,
   getAssistantToolAllowlist,
   truncateAssistantText,
   type AssistantPolicy,
@@ -21,6 +22,7 @@ import {
   type AssistantToolName,
 } from './policy';
 import type { ProviderToolDef } from './providerTypes';
+import { resolveAssistantTaskPeriod } from './period';
 import {
   ASSISTANT_FILE_TOOL_DEFINITIONS,
   generateAssistantFile,
@@ -71,6 +73,20 @@ function errorJson(error: string, message: string, extra?: Record<string, unknow
   return JSON.stringify({ ok: false, error, message, ...(extra ?? {}) });
 }
 
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']';
+  const record = value as Record<string, unknown>;
+  return (
+    '{' +
+    Object.keys(record)
+      .sort()
+      .map((key) => JSON.stringify(key) + ':' + stableStringify(record[key]))
+      .join(',') +
+    '}'
+  );
+}
+
 const VALID_COLUMNS = ['backlog', 'in_progress', 'review', 'done'] as const;
 const TASK_LIST_FIELDS = ['description', 'priority', 'deadline', 'tags', 'needs_human'];
 
@@ -88,6 +104,73 @@ function slimTask(task: any): Record<string, unknown> {
     assigned_to: task.assigned_to ?? null,
     description: typeof task.description === 'string' ? truncateAssistantText(task.description, 2500) : null,
   };
+}
+
+interface AssistantBoardTaskRow {
+  id: string;
+  task_number: number | null;
+  title: string;
+  priority: string | null;
+  deadline: string | null;
+  tags: string[] | null;
+  needs_human: boolean | null;
+  is_blocked: boolean | null;
+  moved_to_column_at: string | null;
+  updated_at: string | null;
+}
+
+async function listAssistantTasks(params: {
+  workspaceId: string;
+  column: string;
+  limit: number;
+  since: string | null;
+  until: string | null;
+}): Promise<{
+  tasks: Array<Record<string, unknown>>;
+  total: number;
+  truncated: boolean;
+}> {
+  const supabase = createServerClient() as any;
+  const { data: workspace, error: wsError } = await supabase
+    .from('workspaces')
+    .select('task_prefix')
+    .eq('id', params.workspaceId)
+    .maybeSingle();
+  if (wsError) throw new Error('Не удалось определить префикс доски.');
+  const prefix = typeof workspace?.task_prefix === 'string' ? workspace.task_prefix : '';
+
+  const dateField = params.column === 'done' ? 'moved_to_column_at' : 'updated_at';
+  let query = supabase
+    .from('tasks')
+    .select(
+      'id, task_number, title, priority, deadline, tags, needs_human, is_blocked, moved_to_column_at, updated_at',
+      { count: 'exact' },
+    )
+    .eq('workspace_id', params.workspaceId)
+    .is('parent_task_id', null)
+    .eq('column', params.column);
+  if (params.since) query = query.gte(dateField, params.since);
+  if (params.until) query = query.lte(dateField, params.until);
+  query = query.order(dateField, { ascending: false, nullsFirst: false }).limit(params.limit);
+
+  const { data, error, count } = await query;
+  if (error) throw new Error('Не удалось получить список задач.');
+  const rows = (data ?? []) as AssistantBoardTaskRow[];
+  const total = typeof count === 'number' ? count : rows.length;
+  const tasks = rows.map((row) => ({
+    id: row.id,
+    full_id: row.task_number != null && prefix ? prefix + '-' + row.task_number : null,
+    title: row.title,
+    column: params.column,
+    priority: row.priority ?? null,
+    deadline: row.deadline ?? null,
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    needs_human: row.needs_human === true,
+    is_blocked: row.is_blocked === true,
+    completed_at: params.column === 'done' ? row.moved_to_column_at ?? null : undefined,
+    updated_at: row.updated_at ?? null,
+  }));
+  return { tasks, total, truncated: rows.length < total };
 }
 
 function docToolDefinitions(): Record<'search_docs' | 'get_doc', ProviderToolDef> {
@@ -148,14 +231,21 @@ function boardToolDefinitions(): Record<
     get_tasks_by_column: {
       name: 'get_tasks_by_column',
       description:
-        'Показать задачи в колонке доски (backlog/in_progress/review/done). Для сводок «что в работе/на ревью». Возвращает задачи с описанием и метаданными.',
+        'Список задач в колонке доски (backlog/in_progress/review/done) с full_id, названием, приоритетом, дедлайном, тегами и временем перемещения в колонку. Для вопросов «сделано за эту неделю/сегодня» вызывай ОДИН раз: column="done", period="this_week" (или since/until ISO) — фильтр по времени попадания в done (moved_to_column_at). Для остальных колонок период фильтруется по updated_at. Возвращает total и truncated.',
       parameters: {
         type: 'object',
         additionalProperties: false,
         required: ['column'],
         properties: {
           column: { type: 'string', enum: [...VALID_COLUMNS] },
-          limit: { type: 'integer', minimum: 1, maximum: 20, description: 'Максимум задач (по умолчанию 8)' },
+          period: {
+            type: 'string',
+            enum: ['today', 'this_week', 'last_7_days'],
+            description: 'Готовый период (МСК): today — с 00:00 сегодня; this_week — с понедельника 00:00; last_7_days — последние 7 суток',
+          },
+          since: { type: 'string', description: 'ISO-дата/время начала периода (включительно), если period не задан' },
+          until: { type: 'string', description: 'ISO-дата/время конца периода (включительно), если period не задан' },
+          limit: { type: 'integer', minimum: 1, maximum: 100, description: 'Максимум задач (по умолчанию 50, до 100)' },
         },
       },
     },
@@ -220,6 +310,9 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
   const allowed = new Set<string>(allowlist);
   const definitions: ProviderToolDef[] = [];
   const generatedFiles: GeneratedAssistantFile[] = [];
+  const resultCache = new Map<string, string>();
+  let webSearchCalls = 0;
+  let webFetchCalls = 0;
 
   const docDefs = docToolDefinitions();
   const boardDefs = boardToolDefinitions();
@@ -324,20 +417,32 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
       if (!(VALID_COLUMNS as readonly string[]).includes(column)) {
         return { ok: false, error: 'invalid_arguments', message: 'column обязателен: backlog|in_progress|review|done.' };
       }
-      const limit = clampInt(args.limit, 8, 1, 20);
-      const res: any = await getTasksByColumn({
-        key,
-        agentName,
-        column: column as any,
+      const limit = clampInt(args.limit, 50, 1, 100);
+      const periodResult = resolveAssistantTaskPeriod({
+        period: args.period,
+        since: args.since,
+        until: args.until,
+      });
+      if (!periodResult.ok) {
+        return { ok: false, error: 'invalid_arguments', message: periodResult.message };
+      }
+      const bounds = periodResult.bounds;
+      const listed = await listAssistantTasks({
+        workspaceId: ctx.workspaceId,
+        column,
         limit,
-        fields: TASK_LIST_FIELDS,
+        since: bounds.since,
+        until: bounds.until,
       });
       return {
         ok: true,
-        total: res.total ?? res.tasks?.length ?? 0,
-        truncated: res.truncated === true,
-        next_cursor: res.next_cursor ?? null,
-        tasks: (res.tasks ?? []).map(slimTask),
+        column,
+        period: bounds.period,
+        since: bounds.since,
+        until: bounds.until,
+        total: listed.total,
+        truncated: listed.truncated,
+        tasks: listed.tasks,
       };
     }
 
@@ -382,10 +487,36 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
     if (!allowed.has(name)) {
       return errorJson('tool_not_allowed', 'Инструмент запрещён для ассистента.');
     }
+
+    // Дедуп: повторный вызов с теми же аргументами не тратит внешний запрос/токены.
+    const cacheKey = name + ':' + stableStringify(args);
+    const cached = resultCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+
+    if (name === 'web_search' && webSearchCalls >= ASSISTANT_DEFAULTS.maxWebSearchCalls) {
+      return errorJson(
+        'web_limit',
+        'Лимит web_search на один вопрос исчерпан (' +
+          ASSISTANT_DEFAULTS.maxWebSearchCalls +
+          '). Используй уже полученные результаты.',
+      );
+    }
+    if (name === 'web_fetch' && webFetchCalls >= ASSISTANT_DEFAULTS.maxWebFetchCalls) {
+      return errorJson(
+        'web_limit',
+        'Лимит web_fetch на один вопрос исчерпан (' +
+          ASSISTANT_DEFAULTS.maxWebFetchCalls +
+          '). Используй уже полученные результаты.',
+      );
+    }
+
     try {
+      let output: string;
       if (name === 'web_search' || name === 'web_fetch') {
         const tool = webTools[name];
         if (!tool.execute) return errorJson('tool_failed', 'Инструмент недоступен.');
+        if (name === 'web_search') webSearchCalls += 1;
+        else webFetchCalls += 1;
         const toolCtx = {
           supabase: null,
           workspaceId: ctx.workspaceId,
@@ -398,24 +529,32 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
           deadlineAt: ctx.deadlineAt,
         };
         const result = await tool.execute(toolCtx as never, args);
-        return JSON.stringify(safeWebResult(result));
-      }
-      if (isAssistantFileTool(name)) {
-        if (generatedFiles.length >= 2) {
-          return errorJson('file_limit', 'Можно создать не больше 2 файлов за один вопрос.');
+        output = JSON.stringify(safeWebResult(result));
+      } else if (isAssistantFileTool(name)) {
+        if (generatedFiles.length >= ASSISTANT_DEFAULTS.maxFiles) {
+          return errorJson(
+            'file_limit',
+            'Можно создать не больше ' + ASSISTANT_DEFAULTS.maxFiles + ' файлов за один вопрос.',
+          );
         }
         const result = await generateAssistantFile(name, args);
-        if (!result.ok) return errorJson(result.error, result.message);
-        generatedFiles.push(result.file);
-        return JSON.stringify({
-          ok: true,
-          filename: result.file.filename,
-          mime_type: result.file.mimeType,
-          note: 'Файл создан и будет отправлен в чат вместе с ответом. Не вызывай create_* повторно для того же файла.',
-        });
+        if (!result.ok) {
+          output = errorJson(result.error, result.message);
+        } else {
+          generatedFiles.push(result.file);
+          output = JSON.stringify({
+            ok: true,
+            filename: result.file.filename,
+            mime_type: result.file.mimeType,
+            note: 'Файл создан и будет отправлен в чат вместе с ответом. Не вызывай create_* повторно для того же файла.',
+          });
+        }
+      } else {
+        const result = await executeDataTool(name as AssistantToolName, args);
+        output = JSON.stringify(result);
       }
-      const result = await executeDataTool(name as AssistantToolName, args);
-      return JSON.stringify(result);
+      resultCache.set(cacheKey, output);
+      return output;
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Ошибка инструмента.';
       return errorJson('tool_failed', message.slice(0, 250));

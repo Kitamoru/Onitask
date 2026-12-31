@@ -157,6 +157,28 @@ describe('assistant tool loop', () => {
     expect(preTimedOut.code).toBe('timeout');
   });
 
+  it('retries once on empty_response without tools and returns the answer', async () => {
+    const calls: Array<{ tools: unknown[]; messages: Array<Record<string, unknown>> }> = [];
+    const res = await runAssistantToolLoop({
+      messages: [{ role: 'user', content: 'q' }],
+      tools: [toolDef],
+      deadlineAt: Date.now() + 10_000,
+      callProvider: async (input) => {
+        calls.push({ tools: input.tools, messages: structuredClone(input.messages) });
+        if (calls.length === 1) {
+          return { ok: false, code: 'empty_response', message: 'empty' };
+        }
+        return { ok: true, content: 'Ответ после повтора', toolCalls: [], usage: null, model: 'm' };
+      },
+      executeTool: async () => '',
+    });
+    expect(res.ok).toBe(true);
+    expect(res.answer).toBe('Ответ после повтора');
+    expect(calls).toHaveLength(2);
+    expect(calls[1].tools).toEqual([]);
+    expect(calls[1].messages.some((m) => m.role === 'system' && String(m.content).includes('без вызова инструментов'))).toBe(true);
+  });
+
   it('parses tool arguments safely', () => {
     expect(parseToolArguments('{"a":1}')).toEqual({ a: 1 });
     expect(parseToolArguments('[1]')).toBeNull();

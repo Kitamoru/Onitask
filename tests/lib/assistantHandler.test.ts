@@ -39,6 +39,7 @@ const CONNECTOR = {
   is_active: true,
   is_paused: false,
   revoked_at: null,
+  limits: { reasoning_effort: 'low' },
 };
 const SETTINGS = {
   workspace_id: 'ws-1',

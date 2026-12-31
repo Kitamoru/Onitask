@@ -64,6 +64,27 @@ function parseUsage(payload: Record<string, unknown>): ProviderUsage | null {
   return usage;
 }
 
+const MINIMAX_REASONING_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+
+/**
+ * MiniMax-M4 / M3.1-Flash по умолчанию думают на reasoning_effort=max — для
+ * короткого Q&A это съедает бюджет и даёт пустой/обрезанный ответ. Как и в
+ * agent-runtime, по умолчанию low; можно переопределить через
+ * agent_connectors.limits.reasoning_effort.
+ */
+export function resolveAssistantReasoningEffort(params: {
+  model?: string | null;
+  reasoningEffort?: unknown;
+}): string | null {
+  const model = typeof params.model === 'string' ? params.model.trim() : '';
+  if (!/^MiniMax-M(?:4|3\.1-Flash)/i.test(model)) return null;
+  const raw =
+    typeof params.reasoningEffort === 'string'
+      ? params.reasoningEffort.trim().toLowerCase()
+      : '';
+  return MINIMAX_REASONING_EFFORTS.has(raw) ? raw : 'low';
+}
+
 export async function fetchAssistantCompletion(params: {
   baseUrl: string;
   apiKey: string;
@@ -72,6 +93,7 @@ export async function fetchAssistantCompletion(params: {
   tools: ProviderToolDef[];
   timeoutMs: number;
   maxTokens?: number;
+  reasoningEffort?: string | null;
   fetchImpl?: typeof fetch;
 }): Promise<AssistantProviderResult> {
   const fetchImpl = params.fetchImpl ?? fetch;
@@ -80,7 +102,8 @@ export async function fetchAssistantCompletion(params: {
   const body: Record<string, unknown> = {
     model: params.model,
     messages: params.messages,
-    max_tokens: params.maxTokens ?? 1200,
+    max_tokens: params.maxTokens ?? 4000,
+    ...(params.reasoningEffort ? { reasoning_effort: params.reasoningEffort } : {}),
   };
   if (params.tools.length > 0) {
     body.tools = params.tools.map((tool) => ({
@@ -145,6 +168,15 @@ export async function fetchAssistantCompletion(params: {
     if (!isRecord(payload)) {
       return { ok: false, code: 'bad_response', message: 'Ответ провайдера не JSON.' };
     }
+    const baseResp = isRecord(payload.base_resp) ? payload.base_resp : null;
+    const baseStatus = baseResp && typeof baseResp.status_code === 'number' ? baseResp.status_code : 0;
+    if (baseStatus !== 0) {
+      return {
+        ok: false,
+        code: 'provider_error',
+        message: 'Провайдер вернул ошибку (' + baseStatus + ').',
+      };
+    }
     const choices = Array.isArray(payload.choices) ? payload.choices : [];
     const first = isRecord(choices[0]) ? choices[0] : null;
     const message = first && isRecord(first.message) ? first.message : null;
@@ -175,8 +207,23 @@ export async function fetchAssistantCompletion(params: {
       toolCalls.push({ id, name, argumentsRaw: args || '{}' });
     });
 
+    const finishReason = first && typeof first.finish_reason === 'string' ? first.finish_reason : null;
+    const hasReasoning = typeof message.reasoning_content === 'string' && message.reasoning_content.length > 0;
     if (!content.trim() && toolCalls.length === 0) {
-      return { ok: false, code: 'empty_response', message: 'Провайдер вернул пустой ответ.' };
+      if (finishReason === 'length') {
+        return {
+          ok: false,
+          code: 'length_limit',
+          message: 'Провайдер обрезал ответ по лимиту токенов.',
+        };
+      }
+      return {
+        ok: false,
+        code: 'empty_response',
+        message: hasReasoning
+          ? 'Провайдер вернул только размышление без ответа.'
+          : 'Провайдер вернул пустой ответ.',
+      };
     }
 
     return {

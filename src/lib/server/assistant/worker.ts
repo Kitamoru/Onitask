@@ -22,7 +22,7 @@ import {
   type AssistantQuestionRow,
 } from './store';
 import { buildAssistantSystemPrompt } from './prompt';
-import { fetchAssistantCompletion } from './provider';
+import { fetchAssistantCompletion, resolveAssistantReasoningEffort } from './provider';
 import { runAssistantToolLoop } from './loop';
 import { createAssistantToolRegistry } from './tools';
 import { sendAssistantTelegramDocument, sendAssistantTelegramText } from './telegram';
@@ -151,6 +151,10 @@ export async function processAssistantQuestion(
     ];
 
     const deadlineAt = startedAt + ASSISTANT_DEFAULTS.timeoutMs;
+    const reasoningEffort = resolveAssistantReasoningEffort({
+      model,
+      reasoningEffort: connector!.limits?.reasoning_effort,
+    });
     const registry = createAssistantToolRegistry({
       workspaceId: question.workspace_id,
       agentName: connector!.agent_name,
@@ -174,6 +178,7 @@ export async function processAssistantQuestion(
           tools,
           timeoutMs,
           maxTokens: ASSISTANT_DEFAULTS.maxCompletionTokens,
+          reasoningEffort,
         }),
       executeTool: (name, args) => registry.execute(name, args),
     });

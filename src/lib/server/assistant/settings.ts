@@ -33,6 +33,7 @@ export interface AssistantConnectorInfo {
   is_active: boolean;
   is_paused: boolean;
   revoked_at: string | null;
+  limits: Record<string, unknown> | null;
 }
 
 export interface AssistantChatInfo {
@@ -69,7 +70,7 @@ export async function getAssistantSettings(workspaceId: string): Promise<Assista
 export async function getAssistantConnector(connectorId: string): Promise<AssistantConnectorInfo | null> {
   const { data, error } = await db()
     .from('agent_connectors')
-    .select('id, workspace_id, agent_name, kind, base_url, model, is_active, is_paused, revoked_at')
+    .select('id, workspace_id, agent_name, kind, base_url, model, is_active, is_paused, revoked_at, limits')
     .eq('id', connectorId)
     .maybeSingle();
   if (error) {

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   extractProviderText,
   fetchAssistantCompletion,
+  resolveAssistantReasoningEffort,
 } from '../../src/lib/server/assistant/provider';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -135,6 +136,31 @@ describe('assistant provider', () => {
     });
     expect(r2.ok).toBe(false);
     if (!r2.ok) expect(r2.code).toBe('timeout');
+  });
+
+  it('resolves MiniMax reasoning effort (default low) and sends it', async () => {
+    expect(resolveAssistantReasoningEffort({ model: 'MiniMax-M3.1-Flash' })).toBe('low');
+    expect(resolveAssistantReasoningEffort({ model: 'MiniMax-M4', reasoningEffort: 'high' })).toBe('high');
+    expect(resolveAssistantReasoningEffort({ model: 'MiniMax-M3.1-Flash', reasoningEffort: 'bogus' })).toBe('low');
+    expect(resolveAssistantReasoningEffort({ model: 'gpt-4o-mini' })).toBeNull();
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.reasoning_effort).toBe('low');
+      expect(body.max_tokens).toBe(4000);
+      return jsonResponse({ choices: [{ message: { content: 'ok' } }] });
+    });
+    const res = await fetchAssistantCompletion({
+      baseUrl: 'https://agent.example',
+      apiKey: 'k',
+      model: 'MiniMax-M3.1-Flash',
+      messages: [{ role: 'user', content: 'q' }],
+      tools: [],
+      timeoutMs: 5000,
+      maxTokens: 4000,
+      reasoningEffort: 'low',
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(res.ok).toBe(true);
   });
 
   it('extracts text from content parts', () => {

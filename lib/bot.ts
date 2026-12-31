@@ -201,7 +201,7 @@ export async function setMessageReaction(
   await botApiRequest<void>(token, 'setMessageReaction', {
     chat_id: chatId,
     message_id: messageId,
-    reaction: emoji,
+    reaction: [{ type: 'emoji', emoji }],
   });
 }
 // ============================================================================

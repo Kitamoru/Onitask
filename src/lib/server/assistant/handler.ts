@@ -167,7 +167,15 @@ export async function handleAssistantWebhook(params: AssistantWebhookParams): Pr
 
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (token) {
-    await setMessageReaction(token, chatId, messageId, '👀').catch(() => {});
+    try {
+      await setMessageReaction(token, chatId, messageId, '👀');
+    } catch (err) {
+      console.warn(
+        '[Assistant] reaction failed:',
+        err instanceof Error ? err.message.slice(0, 160) : 'unknown',
+      );
+      await replyShort(params, '⏳ Смотрю…');
+    }
   }
 
   const run = async () => {

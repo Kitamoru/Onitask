@@ -10,7 +10,9 @@ export const ASSISTANT_DEFAULTS = {
   maxQuestionChars: 2000,
   minIntervalMs: 10_000,
   maxPerHour: 20,
-  maxToolCalls: 4,
+  maxToolCalls: 6,
+  maxWebSearchCalls: 1,
+  maxWebFetchCalls: 1,
   timeoutMs: 30_000,
   historyLimit: 10,
   maxHistoryChars: 6000,
@@ -18,7 +20,7 @@ export const ASSISTANT_DEFAULTS = {
   maxToolResultChars: 8000,
   maxFiles: 2,
   maxFileBytes: 10 * 1024 * 1024,
-  maxCompletionTokens: 1200,
+  maxCompletionTokens: 4000,
 } as const;
 
 export const ASSISTANT_POLICIES: AssistantPolicy[] = ['kb_only', 'kb_and_board'];

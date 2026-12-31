@@ -62,7 +62,10 @@ export async function runAssistantToolLoop(params: {
   let usage: ProviderUsage | null = null;
   let toolCallsUsed = 0;
   let rounds = 0;
-  const maxRounds = maxToolCalls + 2;
+  let finalNudgeSent = false;
+  let forceNoTools = false;
+  let emptyRetries = 0;
+  const maxRounds = maxToolCalls + 4;
 
   while (rounds < maxRounds) {
     const timeLeft = params.deadlineAt - now();
@@ -79,13 +82,30 @@ export async function runAssistantToolLoop(params: {
       };
     }
     rounds += 1;
-    const allowTools = toolCallsUsed < maxToolCalls && params.tools.length > 0;
+    const allowTools = !forceNoTools && toolCallsUsed < maxToolCalls && params.tools.length > 0;
+    if (!allowTools && !finalNudgeSent) {
+      messages.push({
+        role: 'system',
+        content:
+          'Лимит вызовов инструментов исчерпан. Не вызывай инструменты — ответь пользователю обычным текстом по уже собранным данным.',
+      });
+      finalNudgeSent = true;
+    }
     const result = await params.callProvider({
       messages,
       tools: allowTools ? params.tools : [],
       timeoutMs: Math.max(1000, timeLeft),
     });
     if (!result.ok) {
+      if (result.code === 'empty_response' && emptyRetries < 1) {
+        emptyRetries += 1;
+        forceNoTools = true;
+        messages.push({
+          role: 'system',
+          content: 'Ответь пользователю обычным текстом без вызова инструментов, опираясь на уже полученные данные.',
+        });
+        continue;
+      }
       return {
         ok: false,
         answer: '',
