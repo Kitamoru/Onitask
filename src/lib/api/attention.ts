@@ -62,8 +62,10 @@ export interface AttentionActionParams {
   workspaceId: string;
   kind: AttentionKind;
   refId: string;
-  action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze' | 'release_task' | 'resume';
+  action: 'return_to_work' | 'reassign' | 'snooze' | 'unsnooze' | 'release_task' | 'resume' | 'answer';
   targetWorkerId?: string;
+  /** Ответ на вопрос агента (kind='question', action='answer'). */
+  answer?: string;
 }
 
 export interface AttentionActionResult {
@@ -93,6 +95,7 @@ export async function runAttentionAction(
       ref_id: params.refId,
       action: params.action,
       ...(params.targetWorkerId ? { target_worker_id: params.targetWorkerId } : {}),
+      ...(params.answer !== undefined ? { answer: params.answer } : {}),
     }),
   });
   const payload = await response.json().catch(() => ({}));

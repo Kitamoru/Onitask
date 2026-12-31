@@ -69,7 +69,13 @@ export type NotifyContext =
   /** DUP-01: возможный дубликат задачи (process_duplicate_check, §5.3). */
   | 'duplicate'
   /** ONIT-92: задача назначена на pull-агента, который её ещё не забрал. */
-  | 'waiting_agent';
+  | 'waiting_agent'
+  /** ONIT-108: вопрос агента (escalation_reason=insufficient_context). */
+  | 'question'
+  /** 214: агент не справился (failed-прогон без эскалации/ретрая). */
+  | 'failed'
+  /** 214: задача остановлена человеком (dispatch_blocked). */
+  | 'stopped';
 
 export const STATUS_LABELS: Record<string, string> = {
   backlog: 'В очереди',
@@ -258,6 +264,12 @@ export function buildHeader(
       return `👯 Похоже на дубликат · <b>${id}</b>`;
     case 'waiting_agent':
       return `⏳ ${noun} <b>${id}</b> ждёт агента`;
+    case 'question':
+      return `💬 Вопрос агента · <b>${id}</b>`;
+    case 'failed':
+      return `⚠️ Агент не справился · <b>${id}</b>`;
+    case 'stopped':
+      return `⏹ Остановлено · <b>${id}</b>`;
     default:
       return `📋 ${noun} <b>${id}</b>`;
   }
@@ -321,6 +333,14 @@ export function buildTaskNotifyCard(
     similarity?: number;
     /** ONIT-92: имя агента, который задачу ещё не забрал. */
     agentName?: string;
+    /** 214: id failed-прогона (кнопка «Снять с агента»). */
+    runId?: string;
+    /** 214: ref остановленного пункта — execution_id или task_id. */
+    executionId?: string;
+    stoppedByName?: string;
+    stopReason?: string;
+    errorText?: string;
+    errorCode?: string;
   }
 ): {
   text: string;
@@ -381,7 +401,34 @@ export function buildTaskNotifyCard(
     if (cp?.nextAction) {
       extraLines.push(`Следующее действие: ${escapeHtml(truncateForTelegram(cp.nextAction, 300))}`);
     }
-    extraLines.push('Продолжить, принять или вернуть с комментарием — в приложении.');
+    extraLines.push('Выберите действие под карточкой или откройте задачу в приложении.');
+  }
+  if (context === 'question') {
+    extraLines.push('');
+    extraLines.push('Агент ждёт ответа, чтобы продолжить.');
+    if (extras?.suggestedAction) {
+      extraLines.push(`Вопрос: ${escapeHtml(truncateForTelegram(extras.suggestedAction, 500))}`);
+    } else {
+      extraLines.push('Причина: не хватает информации, чтобы продолжить.');
+    }
+  }
+  if (context === 'failed') {
+    extraLines.push('');
+    const errText = extras?.errorText || extras?.errorCode;
+    if (errText) {
+      extraLines.push(`Ошибка: ${escapeHtml(truncateForTelegram(errText, 500))}`);
+    }
+    extraLines.push('Задачу можно попробовать снова или снять с агента.');
+  }
+  if (context === 'stopped') {
+    extraLines.push('');
+    if (extras?.stoppedByName) {
+      extraLines.push(`Остановил: ${escapeHtml(extras.stoppedByName)}`);
+    }
+    if (extras?.stopReason) {
+      extraLines.push(`Причина: ${escapeHtml(truncateForTelegram(extras.stopReason, 300))}`);
+    }
+    extraLines.push('Задачу можно продолжить или снять с агента.');
   }
   if (context === 'escalation_resolved') {
     extraLines.push('');
@@ -426,20 +473,59 @@ export function buildTaskNotifyCard(
     Array<{ text: string; url?: string; callback_data?: string }>
   >;
 
-  if (context === 'review' && extras?.taskId) {
+  const taskId = extras?.taskId;
+  if (context === 'review' && taskId) {
     rows = [
       [
         {
           text: '✅ Согласовать',
-          callback_data: `ra:approve:${extras.taskId}`,
+          callback_data: `ra:approve:${taskId}`,
         },
       ],
       [
         {
           text: '🔧 Вернуть на доработку',
-          callback_data: `ra:fix:${extras.taskId}`,
+          callback_data: `ra:fix:${taskId}`,
         },
       ],
+      [openBtn],
+    ];
+  } else if (context === 'escalation' && taskId) {
+    rows = [
+      [{ text: '✍️ Ответить', callback_data: `es:answer:${taskId}` }],
+      [{ text: '👤 Передать человеку', callback_data: `es:handoff:${taskId}` }],
+      [openBtn],
+    ];
+  } else if (context === 'question' && taskId) {
+    rows = [
+      [{ text: '✍️ Ответить', callback_data: `q:a:${taskId}` }],
+      [openBtn],
+    ];
+  } else if (context === 'checkpoint' && taskId) {
+    rows = [
+      [
+        { text: '▶️ Продолжить', callback_data: `cp:continue:${taskId}` },
+        { text: '✅ Принять', callback_data: `cp:accept:${taskId}` },
+      ],
+      [
+        { text: '↩️ Вернуть', callback_data: `cp:return:${taskId}` },
+        { text: '⏹ Остановить', callback_data: `cp:stop:${taskId}` },
+      ],
+      [openBtn],
+    ];
+  } else if (context === 'failed' && taskId) {
+    rows = [
+      [{ text: '🔄 Повторить', callback_data: `atn:retry:${taskId}` }],
+      ...(extras?.runId
+        ? [[{ text: '🗑 Снять с агента', callback_data: `atn:relf:${extras.runId}` }]]
+        : []),
+      [openBtn],
+    ];
+  } else if (context === 'stopped' && (extras?.executionId || taskId)) {
+    const ref = extras?.executionId || taskId;
+    rows = [
+      [{ text: '▶️ Продолжить', callback_data: `atn:resume:${ref}` }],
+      [{ text: '🗑 Снять задачу с агента', callback_data: `atn:rels:${ref}` }],
       [openBtn],
     ];
   } else {

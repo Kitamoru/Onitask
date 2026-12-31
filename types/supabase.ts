@@ -609,6 +609,234 @@ export type Database = {
           },
         ]
       }
+      bot_choice_pending: {
+        Row: {
+          card_message_id: number | null
+          chat_id: number
+          created_at: string
+          expires_at: string
+          id: string
+          kind: string
+          message_id: number | null
+          source_worker_id: string | null
+          target_worker_ids: string[]
+          task_id: string | null
+          telegram_user_id: number
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          card_message_id?: number | null
+          chat_id: number
+          created_at?: string
+          expires_at?: string
+          id?: string
+          kind: string
+          message_id?: number | null
+          source_worker_id?: string | null
+          target_worker_ids: string[]
+          task_id?: string | null
+          telegram_user_id: number
+          workspace_id: string
+        }
+        Update: {
+          card_message_id?: number | null
+          chat_id?: number
+          created_at?: string
+          expires_at?: string
+          id?: string
+          kind?: string
+          message_id?: number | null
+          source_worker_id?: string | null
+          target_worker_ids?: string[]
+          task_id?: string | null
+          telegram_user_id?: number
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bot_choice_pending_source_worker_id_fkey"
+            columns: ["source_worker_id"]
+            isOneToOne: false
+            referencedRelation: "overloaded_workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_source_worker_id_fkey"
+            columns: ["source_worker_id"]
+            isOneToOne: false
+            referencedRelation: "workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task1_id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task2_id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "orphan_blockers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "pending_escalations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stale_blocked"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stuck_tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_choice_pending_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      bot_input_pending: {
+        Row: {
+          card_message_id: number | null
+          chat_id: number
+          created_at: string
+          expires_at: string
+          id: string
+          kind: string
+          prompt_message_id: number
+          task_id: string
+          telegram_user_id: number
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          card_message_id?: number | null
+          chat_id: number
+          created_at?: string
+          expires_at?: string
+          id?: string
+          kind: string
+          prompt_message_id: number
+          task_id: string
+          telegram_user_id: number
+          workspace_id: string
+        }
+        Update: {
+          card_message_id?: number | null
+          chat_id?: number
+          created_at?: string
+          expires_at?: string
+          id?: string
+          kind?: string
+          prompt_message_id?: number
+          task_id?: string
+          telegram_user_id?: number
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "bot_input_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task1_id"]
+          },
+          {
+            foreignKeyName: "bot_input_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task2_id"]
+          },
+          {
+            foreignKeyName: "bot_input_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "orphan_blockers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_input_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "pending_escalations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_input_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stale_blocked"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_input_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "bot_input_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stuck_tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_input_pending_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "bot_input_pending_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       bot_review_fix_pending: {
         Row: {
           card_message_id: number
@@ -4531,6 +4759,14 @@ export type Database = {
         Args: {
           p_actor_worker_id: string
           p_answer?: string
+          p_task_id: string
+          p_workspace_id: string
+        }
+        Returns: Json
+      }
+      operator_retry_failed_task: {
+        Args: {
+          p_actor_worker_id: string
           p_task_id: string
           p_workspace_id: string
         }

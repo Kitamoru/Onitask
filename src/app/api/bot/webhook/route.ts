@@ -64,6 +64,12 @@ import {
   consumeBotAttachPending,
 } from '../../../../../src/lib/bot/attachments';
 import { resolveTaskIdByReply, rememberBotTaskMessage } from '../../../../../lib/shared/attachments';
+import { handleAttentionCallback, isAttentionCallbackData } from '../../../../../src/lib/bot/attentionActionHandler';
+import {
+  clearAllTextPending,
+  clearTextPending,
+  consumeTextPending,
+} from '../../../../../src/lib/bot/textPending';
 import { createClient } from '@supabase/supabase-js';
 
 export const runtime = 'nodejs';
@@ -115,6 +121,7 @@ const HELP_TEXT =
   '/call TASK-123 — показать задачу\n' +
   '/backlog — задачи без исполнителя\n' +
   '/chat — привязать чат к доске (в группе, для администратора)\n' +
+  '/cancel — отменить ожидание ответа (в личном чате)\n' +
   '/help — справка';
 
 let cachedBotUsername: string | null = null;
@@ -310,6 +317,7 @@ async function dispatchUpdate(update: any): Promise<void> {
     console.log('[Bot Webhook] Ignoring non-message update');
     return;
   }
+  const isEditedMessage = !update.message && !!update.edited_message;
 
   if (!BOT_TOKEN) {
     console.error('[Bot Webhook] BOT_TOKEN is not configured');
@@ -365,6 +373,34 @@ async function dispatchUpdate(update: any): Promise<void> {
     // описания события оставил бы маркер висеть, и следующее сообщение
     // ушло бы в календарь вместо задачи.
     await clearPendingMode(chatId);
+  }
+
+  // ── /cancel — отменить текстовое ожидание в личном чате ──
+  if (parsedCommand && chatType === 'private' && parsedCommand[0] === 'cancel') {
+    await clearAllTextPending(chatId, userId);
+    await sendMessage(BOT_TOKEN, {
+      chat_id: chatId,
+      text: 'Ожидание ответа отменено.',
+    });
+    return;
+  }
+  // Любая другая команда не должна стать ответом на pending.
+  if (parsedCommand && chatType === 'private') {
+    await clearTextPending(chatId, userId);
+  }
+
+  // ── Текстовый pending (ответ/вопрос/возврат checkpoint): реплай на промпт
+  // или следующее обычное сообщение пользователя в ЛС (до review-fix). ──
+  if (!parsedCommand && chatType === 'private' && text) {
+    const consumedPending = await consumeTextPending({
+      token: BOT_TOKEN,
+      chatId,
+      telegramUserId: userId,
+      text,
+      replyToMessageId: message.reply_to_message?.message_id ?? null,
+      isEdited: isEditedMessage,
+    });
+    if (consumedPending) return;
   }
 
   // ── Миграция 051: текст в DM при незавершённом запросе причины = причина ──
@@ -1431,6 +1467,19 @@ async function handleCallbackQuery(callbackQuery: any): Promise<void> {
     return;
   }
 
+  // ONIT-108/действия «Требует внимания»: es:/q:/cp:/atn:
+  if (isAttentionCallbackData(data)) {
+    await handleAttentionCallback({
+      token,
+      callbackQueryId: callbackQuery.id,
+      data,
+      telegramUserId: userId,
+      chatId,
+      messageId,
+    });
+    return;
+  }
+
   const parsed = parseWorkspaceCallbackData(data);
   if (!parsed.workspaceId) {
     await answer({ text: 'Неверный формат кнопки', show_alert: true });
@@ -1567,6 +1616,13 @@ async function handleReviewAction(
         .delete()
         .eq('id', (existing as { id: string }).id);
     }
+    // Одно текстовое ожидание на пользователя: новый ra:fix вытесняет pending
+    // ответа/вопроса/возврата checkpoint (и наоборот — createTextPending чистит review-fix).
+    await supabase
+      .from('bot_input_pending')
+      .delete()
+      .eq('chat_id', chatId)
+      .eq('telegram_user_id', telegramUserId);
     await supabase.from('bot_review_fix_pending').insert({
       workspace_id: task.workspace_id,
       task_id: taskId,

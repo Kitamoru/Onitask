@@ -63,6 +63,13 @@ export interface BotAPIError {
   };
 }
 
+/** ForceReply markup (бот ждёт текстовый ответ реплаем) */
+export interface ForceReplyMarkup {
+  force_reply: true;
+  input_field_placeholder?: string;
+  selective?: boolean;
+}
+
 /** Inline keyboard markup */
 export interface InlineKeyboardMarkup {
   inline_keyboard?: Array<Array<InlineKeyboardButton>>;
@@ -502,7 +509,7 @@ export interface SendMessageParams {
   chat_id: number | string;
   text: string;
   parse_mode?: 'HTML' | 'Markdown' | 'MarkdownV2';
-  reply_markup?: InlineKeyboardMarkup | ReplyKeyboardMarkup;
+  reply_markup?: InlineKeyboardMarkup | ReplyKeyboardMarkup | ForceReplyMarkup;
   disable_notification?: boolean;
   protect_content?: boolean;
   message_thread_id?: number; // for threads

@@ -19,6 +19,7 @@ import {
   type TaskCardData,
   type SubtaskRef,
 } from './card.ts';
+import { routeForAlert } from './recipients.ts';
 
 
 const TELEGRAM_BOT_TOKEN = Deno.env.get('TELEGRAM_BOT_TOKEN');
@@ -139,33 +140,70 @@ async function processJob(job: {
       alertType === 'member_added'
     ) {
       await processPersonalNotification(job, alertType);
+    } else if (routeForAlert(alertType) === 'dm_attention') {
+      await processAttentionDmNotification(job);
+    } else if (routeForAlert(alertType) === 'group') {
+      await processGroupBroadcastJob(job);
     } else {
-      // Broadcast to workspace chats
-      const chats = await getActiveChats(job.workspace_id);
-      if (!chats.length) {
-        if (
-          alertType === 'escalation_alert' ||
-          alertType === 'escalation_resolved'
-        ) {
-          await sendEscalationFallbackDMs(job);
-        }
-        await updateJobStatus(job.id, 'done');
-        return;
-      }
-      const cardMsg = await buildBroadcastCard(job);
-      for (const chat of chats) {
-        await sendTelegramMessage(
-          chat.chat_id,
-          cardMsg.text,
-          cardMsg.replyMarkup
-        );
-      }
+      console.error(`[bot-notify] Job ${job.id}: unknown alert_type=${alertType}`);
     }
 
     await updateJobStatus(job.id, 'done');
   } catch (err) {
     console.error(`[bot-notify] Job ${job.id} error:`, err);
     await updateJobStatus(job.id, 'failed');
+  }
+}
+
+// ============================================================================
+// 213/214: «Требует внимания» в личный чат (escalation_alert, escalation_resolved,
+// failed, stopped). Получатель — первый доступный по цепочке creator → reviewer →
+// owner/admin (адресно, одно сообщение на событие).
+// ============================================================================
+
+async function processAttentionDmNotification(job: {
+  id: string;
+  workspace_id: string;
+  payload: Record<string, unknown>;
+}): Promise<void> {
+  const recipients = await resolveAttentionRecipients(job);
+  if (!recipients.length) {
+    console.error(
+      `[bot-notify] Job ${job.id}: no recipient telegram_id for ${job.payload.alert_type ?? 'attention'}`
+    );
+    return;
+  }
+  const cardMsg = await buildBroadcastCard(job);
+  const taskId = typeof job.payload.task_id === 'string' && job.payload.task_id
+    ? job.payload.task_id
+    : undefined;
+  for (const telegramId of recipients) {
+    const messageId = await sendTelegramMessage(
+      telegramId,
+      cardMsg.text,
+      cardMsg.replyMarkup
+    );
+    if (messageId && taskId) {
+      await rememberBotTaskMessage({
+        taskId,
+        workspaceId: job.workspace_id,
+        chatId: telegramId,
+        messageId,
+      });
+    }
+  }
+}
+
+async function processGroupBroadcastJob(job: {
+  id: string;
+  workspace_id: string;
+  payload: Record<string, unknown>;
+}): Promise<void> {
+  const chats = await getActiveChats(job.workspace_id);
+  if (!chats.length) return;
+  const cardMsg = await buildBroadcastCard(job);
+  for (const chat of chats) {
+    await sendTelegramMessage(chat.chat_id, cardMsg.text, cardMsg.replyMarkup);
   }
 }
 
@@ -266,11 +304,19 @@ async function processPersonalNotification(
       assigneeNameFallback: worker.display_name || null,
     });
     const taskCard = buildTaskNotifyCard(card, 'assigned');
-    await sendTelegramMessage(
+    const messageId = await sendTelegramMessage(
       profile.telegram_id,
       taskCard.text,
       taskCard.replyMarkup
     );
+    if (messageId && typeof job.payload.task_id === 'string' && job.payload.task_id) {
+      await rememberBotTaskMessage({
+        taskId: job.payload.task_id,
+        workspaceId: job.workspace_id,
+        chatId: profile.telegram_id as number,
+        messageId,
+      });
+    }
   } else {
     const { data: workspace } = await supabase
       .from('workspaces')
@@ -488,7 +534,15 @@ async function processTaskStartedNotification(job: {
     : undefined;
 
   for (const telegramId of recipients) {
-    await sendTelegramMessage(telegramId, html, replyMarkup);
+    const messageId = await sendTelegramMessage(telegramId, html, replyMarkup);
+    if (messageId && taskId) {
+      await rememberBotTaskMessage({
+        taskId,
+        workspaceId: job.workspace_id,
+        chatId: telegramId,
+        messageId,
+      });
+    }
   }
 }
 
@@ -589,29 +643,61 @@ async function buildBroadcastCard(job: {
   // прокидывает metadata.nack_reason/nack_detail в payload).
   const nackReason = job.payload.nack_reason as string | undefined;
   const nackDetail = job.payload.nack_detail as string | undefined;
-  const card = await buildTaskCardData(job, {});
+  // cascade_unblock приходит без task_id (есть completed_task_id) — берём
+  // выполненную задачу как контекст карточки, иначе будет «?» и пустой заголовок.
+  const cardJob =
+    alertType === 'cascade_unblock' &&
+    !job.payload.task_id &&
+    typeof job.payload.completed_task_id === 'string' && job.payload.completed_task_id
+      ? { ...job, payload: { ...job.payload, task_id: job.payload.completed_task_id } }
+      : job;
+  const card = await buildTaskCardData(cardJob, {});
+  const taskId =
+    typeof job.payload.task_id === 'string' && job.payload.task_id
+      ? job.payload.task_id
+      : alertType === 'cascade_unblock' && typeof job.payload.completed_task_id === 'string'
+        ? job.payload.completed_task_id
+        : undefined;
 
   switch (alertType) {
     case 'escalation_alert':
+      if (reason === 'insufficient_context') {
+        return buildTaskNotifyCard(card, 'question', { taskId, suggestedAction });
+      }
       if (reason === 'checkpoint') {
-        return buildTaskNotifyCard(card, 'checkpoint');
+        return buildTaskNotifyCard(card, 'checkpoint', { taskId });
       }
       return buildTaskNotifyCard(card, 'escalation', {
         reason,
         suggestedAction,
         nackReason,
         nackDetail,
+        taskId,
       });
     case 'escalation_resolved':
-      return buildTaskNotifyCard(card, 'escalation_resolved');
-    case 'deadline_approaching':
-      return buildTaskNotifyCard(card, 'deadline', {
-        hoursLeft: job.payload.hours_left as number | undefined,
+      return buildTaskNotifyCard(card, 'escalation_resolved', { taskId });
+    case 'failed':
+      return buildTaskNotifyCard(card, 'failed', {
+        taskId,
+        runId: job.payload.run_id as string | undefined,
+        errorText: job.payload.error_text as string | undefined,
+        errorCode: job.payload.error_code as string | undefined,
+      });
+    case 'stopped':
+      return buildTaskNotifyCard(card, 'stopped', {
+        taskId,
+        executionId:
+          typeof job.payload.execution_id === 'string' && job.payload.execution_id
+            ? job.payload.execution_id
+            : undefined,
+        stoppedByName: job.payload.stopped_by_name as string | undefined,
+        stopReason: job.payload.stop_reason as string | undefined,
       });
     case 'resolution_notify':
       return buildTaskNotifyCard(card, 'unblocked');
     case 'cascade_unblock':
-          return buildTaskNotifyCard(card, 'cascade');
+      return buildTaskNotifyCard(card, 'cascade');
+    case 'handoff_chain':
     case 'handoff_chain_alert':
       return buildTaskNotifyCard(card, 'handoff');
     case 'duplicate':
@@ -622,31 +708,16 @@ async function buildBroadcastCard(job: {
         duplicateOfFullId: job.payload.duplicate_of_full_id as string | undefined,
         similarity: job.payload.similarity as number | undefined,
       });
+    case 'enrichment_degraded':
+      return {
+        text: escapeHtml(
+          String(job.payload.text || '⚠️ Деградация обогащения задач: NeuralDeep Hub может быть недоступен.')
+        ),
+      };
     default:
       return {
         text: `<b>📢 Уведомление</b>\n\nНеизвестный тип: ${escapeHtml(alertType)}`,
       };
-  }
-}
-
-async function sendEscalationFallbackDMs(job: {
-  id: string;
-  workspace_id: string;
-  payload: Record<string, unknown>;
-}): Promise<void> {
-  const recipients = await resolveTaskRecipients(job, {
-    preferReviewer: false,
-    preferCreator: true,
-  });
-  if (!recipients.length) return;
-
-  const cardMsg = await buildBroadcastCard(job);
-  for (const telegramId of recipients) {
-    await sendTelegramMessage(
-      telegramId,
-      cardMsg.text,
-      cardMsg.replyMarkup
-    );
   }
 }
 
@@ -837,8 +908,57 @@ async function fetchLastMoveReason(
   );
 }
 
+async function getProfileTelegram(profileId: string | null | undefined): Promise<number | null> {
+  if (!profileId) return null;
+  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('telegram_id')
+    .eq('id', profileId)
+    .maybeSingle();
+  if (profile?.telegram_id == null) return null;
+  const tg = Number(profile.telegram_id);
+  return Number.isFinite(tg) ? tg : null;
+}
+
+/** Telegram получателя, только если воркер — активный человек с привязанным TG. */
+async function getHumanWorkerTelegram(workerId: string | undefined | null): Promise<number | null> {
+  if (!workerId) return null;
+  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  const { data: worker } = await supabase
+    .from('workers')
+    .select('source_id, type, is_active')
+    .eq('id', workerId)
+    .maybeSingle();
+  if (!worker || worker.type !== 'human' || worker.is_active === false || !worker.source_id) {
+    return null;
+  }
+  return getProfileTelegram(worker.source_id as string);
+}
+
+async function getAdminTelegramIds(workspaceId: string): Promise<number[]> {
+  const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  const { data: admins } = await supabase
+    .from('workers')
+    .select('source_id')
+    .eq('workspace_id', workspaceId)
+    .eq('type', 'human')
+    .eq('is_active', true)
+    .in('role', ['owner', 'admin']);
+  const ids: number[] = [];
+  for (const admin of admins ?? []) {
+    const tg = await getProfileTelegram(admin.source_id as string);
+    if (tg && !ids.includes(tg)) ids.push(tg);
+  }
+  return ids;
+}
+
 /**
  * Recipient chain: reviewer (opt) → creator → owners/admins.
+ *
+ * Не-человек (агент) не считается найденным получателем и не блокирует
+ * fallback: раньше агентский worker_id попадал в profileIds и админы не
+ * проверялись — уведомления по агентским задачам терялись (фикс v1.4).
  */
 async function resolveTaskRecipients(
   job: { workspace_id: string; payload: Record<string, unknown> },
@@ -850,27 +970,17 @@ async function resolveTaskRecipients(
   }
 ): Promise<number[]> {
   const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
-  const profileIds: string[] = [];
-
-  const pushWorkerProfile = async (workerId: string | undefined) => {
-    if (!workerId) return;
-    const { data: worker } = await supabase
-      .from('workers')
-      .select('source_id, type')
-      .eq('id', workerId)
-      .maybeSingle();
-    if (worker?.type === 'human' && worker.source_id) {
-      profileIds.push(worker.source_id as string);
-    } else if (workerId) {
-      profileIds.push(workerId);
-    }
+  const telegramIds: number[] = [];
+  const push = async (workerId: string | undefined) => {
+    const tg = await getHumanWorkerTelegram(workerId);
+    if (tg && !telegramIds.includes(tg)) telegramIds.push(tg);
   };
 
   if (opts.preferReviewer) {
-    await pushWorkerProfile(job.payload.reviewer_id as string | undefined);
+    await push(job.payload.reviewer_id as string | undefined);
   }
 
-  if (profileIds.length === 0 && opts.preferCreator) {
+  if (telegramIds.length === 0 && opts.preferCreator) {
     let createdBy = job.payload.created_by as string | undefined;
     if (!createdBy && job.payload.task_id) {
       const { data: task } = await supabase
@@ -880,39 +990,48 @@ async function resolveTaskRecipients(
         .maybeSingle();
       createdBy = task?.created_by as string | undefined;
     }
-    await pushWorkerProfile(createdBy);
+    await push(createdBy);
   }
 
   // 086: исполнитель — дополнительный получатель (не вместо, а вместе с creator).
   if (opts.alsoAssignee) {
-    await pushWorkerProfile(opts.alsoAssignee);
+    await push(opts.alsoAssignee);
   }
 
-  if (profileIds.length === 0) {
-    const { data: admins } = await supabase
-      .from('workers')
-      .select('source_id')
-      .eq('workspace_id', job.workspace_id)
-      .eq('type', 'human')
-      .eq('is_active', true)
-      .in('role', ['owner', 'admin']);
-    for (const admin of admins ?? []) {
-      if (admin.source_id) profileIds.push(admin.source_id as string);
+  if (telegramIds.length === 0) {
+    for (const tg of await getAdminTelegramIds(job.workspace_id)) {
+      if (!telegramIds.includes(tg)) telegramIds.push(tg);
     }
   }
+  return telegramIds;
+}
 
-  const telegramIds: number[] = [];
-  for (const profileId of [...new Set(profileIds)]) {
-    const { data: profile } = await supabase
-      .from('profiles')
-      .select('telegram_id')
-      .eq('id', profileId)
+/**
+ * «Требует внимания» в ЛС: первый доступный по цепочке
+ * creator → reviewer → owner/admin (одно сообщение на событие).
+ */
+async function resolveAttentionRecipients(job: {
+  workspace_id: string;
+  payload: Record<string, unknown>;
+}): Promise<number[]> {
+  let createdBy = job.payload.created_by as string | undefined;
+  let reviewerId = job.payload.reviewer_id as string | undefined;
+  if ((!createdBy || !reviewerId) && job.payload.task_id) {
+    const supabase = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+    const { data: task } = await supabase
+      .from('tasks')
+      .select('created_by, reviewer_id')
+      .eq('id', job.payload.task_id as string)
       .maybeSingle();
-    if (profile?.telegram_id) {
-      telegramIds.push(profile.telegram_id as number);
-    }
+    if (!createdBy) createdBy = (task?.created_by as string | undefined) ?? undefined;
+    if (!reviewerId) reviewerId = (task?.reviewer_id as string | undefined) ?? undefined;
   }
-  return [...new Set(telegramIds)];
+  for (const workerId of [createdBy, reviewerId]) {
+    if (!workerId) continue;
+    const tg = await getHumanWorkerTelegram(workerId);
+    if (tg) return [tg];
+  }
+  return getAdminTelegramIds(job.workspace_id);
 }
 
 // ============================================================================

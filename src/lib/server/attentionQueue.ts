@@ -12,7 +12,7 @@
  *   overload  ← overloaded_workers
  *   waiting_agent ← waiting_agent_tasks (ONIT-92), не моложе 15 минут
  *   stopped   ← stopped_tasks (ONIT-86), dispatch_blocked=true
- *   question — источника пока нет (ONIT-108), вид остаётся в справочнике.
+ *   question  ← pending_escalations с escalation_reason='insufficient_context' (ONIT-108).
  */
 
 export const ATTENTION_KINDS = [
@@ -288,12 +288,18 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
   }
 
   for (const row of input.escalationRows) {
-    // ONIT-71: контрольная точка — тот же pending_escalations, но по токену
-    // escalation_reason='checkpoint' получает свою карточку и действия.
-    const isCheckpoint = row.escalation_reason === 'checkpoint';
+    // ONIT-71/108: pending_escalations размечен по причине:
+    // checkpoint — контрольная точка, insufficient_context — вопрос агента,
+    // остальные — обычное решение.
+    const escalationKind: AttentionKind =
+      row.escalation_reason === 'checkpoint'
+        ? 'checkpoint'
+        : row.escalation_reason === 'insufficient_context'
+          ? 'question'
+          : 'decision';
     push({
-      id: `${isCheckpoint ? 'checkpoint' : 'decision'}:${row.id}`,
-      kind: isCheckpoint ? 'checkpoint' : 'decision',
+      id: `${escalationKind}:${row.id}`,
+      kind: escalationKind,
       ref_id: row.id,
       task_id: row.id,
       workspace_id: row.workspace_id,
@@ -305,7 +311,7 @@ function assembleAttentionItems(input: BuildAttentionQueueInput): AttentionItem[
       assignee_name: null,
       waiting_for: 'human',
       age_hours: hoursSince(row.moved_to_column_at, now),
-      actions: isCheckpoint ? ACTIONS_BY_KIND.checkpoint : ACTIONS_BY_KIND.decision,
+      actions: ACTIONS_BY_KIND[escalationKind],
     });
   }
 

@@ -5,32 +5,9 @@ import { createServerClient } from '../../../../../../../lib/supabase';
 import {
   authenticateRequest,
   extractInitData,
-  getActiveWorkerInWorkspace,
   isWorkspaceMember,
 } from '../../../../../../../lib/api-auth';
-
-const ERROR_STATUS: Record<string, number> = {
-  invalid_request: 400,
-  forbidden: 403,
-  task_not_found: 404,
-  task_done: 409,
-  task_already_claimed: 409,
-  agent_not_assigned: 409,
-  checkpoint_not_found: 409,
-};
-
-const ERROR_MESSAGES: Record<string, string> = {
-  invalid_request: 'Проверьте параметры действия',
-  forbidden: 'Нет доступа к рабочей области',
-  task_not_found: 'Задача не найдена',
-  task_done: 'Завершённую задачу нельзя изменить',
-  task_already_claimed: 'Задача уже выполняется',
-  agent_not_assigned: 'Задача не назначена активному AI-агенту',
-  checkpoint_not_found: 'Контрольная точка не найдена или уже закрыта',
-};
-
-const ACTIONS = new Set(['continue', 'accept', 'return', 'stop']);
-const MAX_COMMENT_LENGTH = 2000;
+import { applyCheckpointDecision } from '@/lib/server/escalationActions';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -116,98 +93,20 @@ export async function POST(
     const { id: taskId } = await params;
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const action = typeof body.action === 'string' ? body.action.trim() : '';
-    if (!ACTIONS.has(action)) {
-      return NextResponse.json({ error: 'Неизвестное действие контрольной точки' }, { status: 400 });
-    }
-    const commentRaw = typeof body.comment === 'string' ? body.comment.trim() : '';
-    if (commentRaw.length > MAX_COMMENT_LENGTH) {
-      return NextResponse.json({ error: 'Комментарий не должен превышать 2000 символов' }, { status: 400 });
-    }
-    if (action === 'return' && commentRaw.length === 0) {
-      return NextResponse.json({ error: 'Для возврата нужен комментарий' }, { status: 400 });
-    }
+    const comment = typeof body.comment === 'string' ? body.comment : null;
 
-    const supabase = createServerClient();
-    const { data: task, error: taskError } = await supabase
-      .from('tasks')
-      .select('workspace_id')
-      .eq('id', taskId)
-      .maybeSingle();
-    if (taskError) {
-      return NextResponse.json({ error: taskError.message }, { status: 500 });
-    }
-    if (!task || !(await isWorkspaceMember(auth.profileId!, task.workspace_id))) {
-      return NextResponse.json({ error: 'Задача не найдена' }, { status: 404 });
-    }
-    const actor = await getActiveWorkerInWorkspace(auth.profileId!, task.workspace_id);
-    if (!actor) {
-      return NextResponse.json({ error: 'Нет доступа к рабочей области' }, { status: 403 });
-    }
-
-    const { data, error } = await (supabase as any).rpc('operator_checkpoint_decision', {
-      p_workspace_id: task.workspace_id,
-      p_task_id: taskId,
-      p_actor_worker_id: actor.id,
-      p_action: action,
-      p_comment: commentRaw || null,
+    const supabase = createServerClient() as any;
+    const res = await applyCheckpointDecision({
+      supabase,
+      profileId: auth.profileId!,
+      taskId,
+      action,
+      comment,
     });
-    const result = data as Record<string, unknown> | null;
-    const code =
-      result?.error && typeof result.error === 'object'
-        ? (result.error as { code?: string }).code
-        : undefined;
-    if (error || code) {
-      const message = code
-        ? ERROR_MESSAGES[code] ?? 'Не удалось выполнить действие контрольной точки'
-        : 'Не удалось выполнить действие контрольной точки';
-      return NextResponse.json(
-        { error: message },
-        { status: code ? ERROR_STATUS[code] ?? 409 : 500 },
-      );
+    if (!res.ok) {
+      return NextResponse.json({ error: res.message }, { status: res.status });
     }
-    if (!result?.success) {
-      return NextResponse.json({ error: 'Не удалось выполнить действие контрольной точки' }, { status: 500 });
-    }
-
-    // Успешное решение контрольной точки снимает escalation-карточку; старые
-    // failed-прогоны этой задачи не должны всплывать в «Требует внимания» снова
-    // (та же логика, что в escalations/retry).
-    try {
-      const nowIso = new Date().toISOString();
-      const { data: failedRunRows } = await supabase
-        .from('agent_runs')
-        .select('id')
-        .eq('workspace_id', task.workspace_id)
-        .eq('task_id', taskId)
-        .eq('status', 'failed');
-      const failedRunIds = ((failedRunRows ?? []) as Array<{ id: string }>).map((run) => run.id);
-      if (failedRunIds.length > 0) {
-        const { error: stateError } = await (supabase as any).from('attention_item_state').upsert(
-          failedRunIds.map((runId) => ({
-            workspace_id: task.workspace_id,
-            item_kind: 'failed',
-            item_ref: runId,
-            processed_at: nowIso,
-            processed_by: actor.id,
-            updated_at: nowIso,
-          })),
-          { onConflict: 'workspace_id,item_kind,item_ref' },
-        );
-        if (stateError) console.error('escalations/checkpoint: failed attention state upsert error', stateError);
-      }
-    } catch (cleanupError) {
-      console.error('escalations/checkpoint: failed attention state cleanup error', cleanupError);
-    }
-
-    try {
-      await supabase.channel('flowboard-metrics').httpSend('task_changed', {
-        workspace_id: task.workspace_id,
-        task_id: taskId,
-        checkpoint_action: action,
-      });
-    } catch { /* best effort */ }
-
-    return NextResponse.json(result);
+    return NextResponse.json(res.data);
   } catch (err) {
     console.error('escalations/checkpoint POST: unexpected error', err);
     return NextResponse.json(

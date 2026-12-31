@@ -437,7 +437,7 @@ describe('ONIT-71: промпт', () => {
     const user = messages[1].content;
     expect(user).toContain('=== ПРЕДЫДУЩАЯ КОНТРОЛЬНАЯ ТОЧКА ===');
     expect(user).toContain('Решение человека: Вернуть с комментарием');
-    expect(user).toContain('Любой outcome=escalate будет показан человеку как контрольная точка');
+    expect(user).toContain('Любой outcome=escalate (кроме insufficient_context — это вопрос человеку) будет показан как контрольная точка');
 
     const never = buildToolLoopMessages(
       makeRequest({ checkpointPolicy: normalizeCheckpointPolicy(['never']) }) as never,

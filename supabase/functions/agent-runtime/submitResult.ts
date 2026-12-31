@@ -33,6 +33,7 @@ export const SUBMIT_RESULT_DESCRIPTION =
   'handoff — передать другому агенту (нужен next_owner). ' +
   'summary — краткий итог 1–3 предложения; details — развёрнутый человеческий текст; ' +
   'metadata — служебные поля; контрольная точка: при outcome=escalate передай metadata {checkpoint:true, remaining_steps:string[], next_action:string}, и человек решит, продолжать ли; ' +
+  'если не хватает информации — outcome=escalate, metadata: {escalation_reason:"insufficient_context", suggested_action:"<короткий вопрос человеку>"} — это вопрос агенту, не контрольная точка; ' +
   'attachments — файлы {filename, source_path|content_text|content_base64, caption?}; ' +
   'attachment_ids — id файлов, созданных инструментами; recommendation — необязательная рекомендация.';
 

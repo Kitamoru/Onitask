@@ -113,6 +113,15 @@ export function applyCheckpointPolicyToMetadata(
   const synthesized = next.checkpoint_synthesized === true;
   delete next.checkpoint_synthesized;
 
+  // Вопрос агенту (insufficient_context) — не контрольная точка, даже при
+  // политике always: человек должен ответить, а не подтверждать продолжение.
+  if (next.escalation_reason === 'insufficient_context') {
+    delete next.checkpoint;
+    delete next.remaining_steps;
+    delete next.next_action;
+    return next;
+  }
+
   if (policy.never) {
     delete next.checkpoint;
     delete next.remaining_steps;

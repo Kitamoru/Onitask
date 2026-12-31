@@ -400,7 +400,7 @@ describe('ONIT-71: карточка контрольной точки', () => {
     expect(res.text).toContain('⏸ Промежуточный итог · <b>ONI-42</b>');
     expect(res.text).toContain('Отчёт: Подробный отчёт агента');
     expect(res.text).toContain('Следующее действие: Жду подтверждения структуры');
-    expect(res.text).toContain('Продолжить, принять или вернуть с комментарием — в приложении.');
+    expect(res.text).toContain('Выберите действие под карточкой или откройте задачу в приложении.');
     const buttons = res.replyMarkup.inline_keyboard.flat();
     expect(buttons.some((b) => b.url?.includes('task_ONI-42'))).toBe(true);
   });

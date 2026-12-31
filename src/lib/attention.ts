@@ -100,6 +100,10 @@ export function attentionItemActions(item: AttentionItem): AttentionUiAction[] {
       // Эскалация висит на задаче: ответ и передача идут через её id.
       if (item.task_id) actions.push('answer', 'handoff');
       break;
+    case 'question':
+      // Вопрос агента (insufficient_context): ответ текстом.
+      if (item.task_id) actions.push('answer');
+      break;
     case 'checkpoint':
       // ONIT-71: карточка оператора с четырьмя действиями контрольной точки.
       if (item.task_id) actions.push('checkpoint');
@@ -241,8 +245,18 @@ export function attentionRowText(item: AttentionItem): AttentionRowText {
         l2: 'Задачу можно продолжить или снять',
         hint: item.meta ?? undefined,
       };
+    case 'question':
+      return {
+        l1: item.agent_name
+          ? `◆ Агент «${item.agent_name}» задаёт вопрос`
+          : '◆ Агент задаёт вопрос',
+        l2: 'Ответьте агенту, чтобы он продолжил',
+        hint: item.meta
+          ? `Причина: ${escalationReasonLabel(item.meta).toLocaleLowerCase('ru-RU')}`
+          : undefined,
+      };
     default:
-      // decision / question
+      // decision
       return {
         l1: item.agent_name
           ? `◆ Агент «${item.agent_name}» ждёт вашего решения`

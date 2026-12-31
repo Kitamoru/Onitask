@@ -144,6 +144,22 @@ export async function editMessageText(
     reply_markup: params.reply_markup,
   });
 }
+
+/** Edit only reply keyboard (remove inline buttons / replace keyboard). */
+export async function editMessageReplyMarkup(
+  token: string,
+  params: {
+    chat_id: number | string;
+    message_id: number;
+    reply_markup?: InlineKeyboardMarkup;
+  }
+): Promise<Message | boolean> {
+  return botApiRequest<Message | boolean>(token, 'editMessageReplyMarkup', {
+    chat_id: params.chat_id,
+    message_id: params.message_id,
+    reply_markup: params.reply_markup ?? { inline_keyboard: [] },
+  });
+}
 /**
  * Delete a message.
  */
