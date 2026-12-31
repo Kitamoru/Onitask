@@ -522,6 +522,235 @@ export type Database = {
           },
         ]
       }
+      assistant_messages: {
+        Row: {
+          chat_id: number
+          content: string
+          created_at: string
+          id: string
+          metadata: NonNullable<Json>
+          role: string
+          telegram_message_id: number | null
+          telegram_user_id: number | null
+          thread_id: string
+          worker_id: string | null
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          chat_id: number
+          content: string
+          created_at?: string
+          id?: string
+          metadata?: NonNullable<Json>
+          role: string
+          telegram_message_id?: number | null
+          telegram_user_id?: number | null
+          thread_id: string
+          worker_id?: string | null
+          workspace_id: string
+        }
+        Update: {
+          chat_id?: number
+          content?: string
+          created_at?: string
+          id?: string
+          metadata?: NonNullable<Json>
+          role?: string
+          telegram_message_id?: number | null
+          telegram_user_id?: number | null
+          thread_id?: string
+          worker_id?: string | null
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "assistant_messages_thread_id_fkey"
+            columns: ["thread_id"]
+            isOneToOne: false
+            referencedRelation: "assistant_threads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_messages_worker_id_fkey"
+            columns: ["worker_id"]
+            isOneToOne: false
+            referencedRelation: "overloaded_workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_messages_worker_id_fkey"
+            columns: ["worker_id"]
+            isOneToOne: false
+            referencedRelation: "workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_messages_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      assistant_questions: {
+        Row: {
+          answer_message_id: number | null
+          attempts: number
+          audience: string
+          chat_id: number
+          connector_id: string
+          created_at: string
+          error: string | null
+          files_enabled: boolean
+          finished_at: string | null
+          id: string
+          message_thread_id: number | null
+          metadata: NonNullable<Json>
+          policy: string
+          question: string
+          reply_to_message_id: number | null
+          role: string
+          started_at: string | null
+          status: string
+          telegram_update_id: number | null
+          telegram_user_id: number
+          thread_id: string | null
+          web_enabled: boolean
+          worker_id: string | null
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          answer_message_id?: number | null
+          attempts?: number
+          audience: string
+          chat_id: number
+          connector_id: string
+          created_at?: string
+          error?: string | null
+          files_enabled?: boolean
+          finished_at?: string | null
+          id?: string
+          message_thread_id?: number | null
+          metadata?: NonNullable<Json>
+          policy: string
+          question: string
+          reply_to_message_id?: number | null
+          role: string
+          started_at?: string | null
+          status?: string
+          telegram_update_id?: number | null
+          telegram_user_id: number
+          thread_id?: string | null
+          web_enabled?: boolean
+          worker_id?: string | null
+          workspace_id: string
+        }
+        Update: {
+          answer_message_id?: number | null
+          attempts?: number
+          audience?: string
+          chat_id?: number
+          connector_id?: string
+          created_at?: string
+          error?: string | null
+          files_enabled?: boolean
+          finished_at?: string | null
+          id?: string
+          message_thread_id?: number | null
+          metadata?: NonNullable<Json>
+          policy?: string
+          question?: string
+          reply_to_message_id?: number | null
+          role?: string
+          started_at?: string | null
+          status?: string
+          telegram_update_id?: number | null
+          telegram_user_id?: number
+          thread_id?: string | null
+          web_enabled?: boolean
+          worker_id?: string | null
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "assistant_questions_connector_id_fkey"
+            columns: ["connector_id"]
+            isOneToOne: false
+            referencedRelation: "agent_connectors"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_questions_thread_id_fkey"
+            columns: ["thread_id"]
+            isOneToOne: false
+            referencedRelation: "assistant_threads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_questions_worker_id_fkey"
+            columns: ["worker_id"]
+            isOneToOne: false
+            referencedRelation: "overloaded_workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_questions_worker_id_fkey"
+            columns: ["worker_id"]
+            isOneToOne: false
+            referencedRelation: "workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_questions_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      assistant_threads: {
+        Row: {
+          chat_id: number
+          created_at: string
+          id: string
+          root_message_id: number | null
+          telegram_thread_id: number | null
+          updated_at: string
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          chat_id: number
+          created_at?: string
+          id?: string
+          root_message_id?: number | null
+          telegram_thread_id?: number | null
+          updated_at?: string
+          workspace_id: string
+        }
+        Update: {
+          chat_id?: number
+          created_at?: string
+          id?: string
+          root_message_id?: number | null
+          telegram_thread_id?: number | null
+          updated_at?: string
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "assistant_threads_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       attention_item_state: {
         Row: {
           created_at: string
@@ -3402,6 +3631,68 @@ export type Database = {
           },
         ]
       }
+      workspace_assistant_settings: {
+        Row: {
+          audience: string
+          connector_id: string
+          created_at: string
+          created_by: string | null
+          files_enabled: boolean
+          history_limit: number
+          policy: string
+          updated_at: string
+          web_enabled: boolean
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          audience?: string
+          connector_id: string
+          created_at?: string
+          created_by?: string | null
+          files_enabled?: boolean
+          history_limit?: number
+          policy?: string
+          updated_at?: string
+          web_enabled?: boolean
+          workspace_id: string
+        }
+        Update: {
+          audience?: string
+          connector_id?: string
+          created_at?: string
+          created_by?: string | null
+          files_enabled?: boolean
+          history_limit?: number
+          policy?: string
+          updated_at?: string
+          web_enabled?: boolean
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "workspace_assistant_settings_connector_id_fkey"
+            columns: ["connector_id"]
+            isOneToOne: false
+            referencedRelation: "agent_connectors"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_assistant_settings_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "profiles"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "workspace_assistant_settings_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: true
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       workspace_doc_chunks: {
         Row: {
           chunk_index: number
@@ -3858,6 +4149,7 @@ export type Database = {
       }
       workspace_telegram_chats: {
         Row: {
+          assistant_enabled: boolean
           chat_id: number
           id: string
           is_active: boolean
@@ -3869,6 +4161,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          assistant_enabled?: boolean
           chat_id: number
           id?: string
           is_active?: boolean
@@ -3879,6 +4172,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          assistant_enabled?: boolean
           chat_id?: number
           id?: string
           is_active?: boolean
@@ -4479,6 +4773,41 @@ export type Database = {
         }
         Returns: Json
       }
+      claim_assistant_question: {
+        Args: { p_question_id?: string }
+        Returns: {
+          answer_message_id: number | null
+          attempts: number
+          audience: string
+          chat_id: number
+          connector_id: string
+          created_at: string
+          error: string | null
+          files_enabled: boolean
+          finished_at: string | null
+          id: string
+          message_thread_id: number | null
+          metadata: NonNullable<Json>
+          policy: string
+          question: string
+          reply_to_message_id: number | null
+          role: string
+          started_at: string | null
+          status: string
+          telegram_update_id: number | null
+          telegram_user_id: number
+          thread_id: string | null
+          web_enabled: boolean
+          worker_id: string | null
+          workspace_id: string
+        }[]
+        SetofOptions: {
+          from: "*"
+          to: "assistant_questions"
+          isOneToOne: false
+          isSetofReturn: true
+        }
+      }
       complete_sprint: {
         Args: { p_new_sprint?: Json; p_resolutions?: Json; p_sprint_id: string }
         Returns: Json
@@ -4950,6 +5279,10 @@ export type Database = {
           p_target_column: string
           p_task_id: string
         }
+        Returns: Json
+      }
+      sweep_assistant_questions: {
+        Args: Record<PropertyKey, never>
         Returns: Json
       }
       sync_task_blocked_state: {

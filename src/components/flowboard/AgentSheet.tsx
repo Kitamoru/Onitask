@@ -5,9 +5,11 @@ import { createPortal } from 'react-dom';
 import { BottomSheet } from '@/components/ui/BottomSheet';
 import { Button, Segments, TextInput } from '@/components/ui/desk-ui';
 import { listAgents, revokeAgent, updateAgent, type AgentConnector } from '@/lib/api/agents';
+import { getAssistantSettings, type AssistantSettingsData } from '@/lib/api/assistant';
+import { AgentAssistantTab } from './AgentAssistantTab';
 import type { AgentCardData, TaskEntity } from '@/types/flowboard';
 
-export type AgentSheetTab = 'status' | 'connection';
+export type AgentSheetTab = 'status' | 'connection' | 'assistant';
 
 export interface AgentSheetProps {
   open: boolean;
@@ -46,6 +48,7 @@ export function AgentSheet({
 }: AgentSheetProps) {
   const [tab, setTab] = useState<AgentSheetTab>('status');
   const [connector, setConnector] = useState<AgentConnector | null>(null);
+  const [assistantData, setAssistantData] = useState<AssistantSettingsData | null>(null);
   const [loading, setLoading] = useState(false);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -79,12 +82,40 @@ export function AgentSheet({
   }, [agent, open, workspaceId]);
 
   useEffect(() => {
+    if (!open || !agent || !workspaceId || !canManage) {
+      setAssistantData(null);
+      return;
+    }
+    let cancelled = false;
+    setAssistantData(null);
+    void getAssistantSettings(workspaceId).then((result) => {
+      if (cancelled) return;
+      setAssistantData(result.error ? null : result.data);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [agent, open, workspaceId, canManage]);
+
+  useEffect(() => {
     if (connector) {
       setName(connector.agent_name);
       setBaseUrl(connector.base_url);
       setModel(connector.model ?? '');
     }
   }, [connector]);
+
+  const showAssistantTab =
+    canManage &&
+    Boolean(connector) &&
+    Boolean(assistantData && assistantData.chats.length > 0);
+  const sheetTabs = showAssistantTab
+    ? [...TABS, { value: 'assistant' as const, label: 'Ассистент' }]
+    : TABS;
+
+  useEffect(() => {
+    if (tab === 'assistant' && !showAssistantTab) setTab('status');
+  }, [tab, showAssistantTab]);
 
   const activeTasks = agent
     ? tasks.filter((task) => task.assigned_to === agent.id && task.column !== 'done')
@@ -192,7 +223,7 @@ export function AgentSheet({
             </div>
           </div>
 
-          <Segments options={TABS} value={tab} onChange={setTab} aria-label="Вкладки агента" />
+          <Segments options={sheetTabs} value={tab} onChange={setTab} aria-label="Вкладки агента" />
 
           {tab === 'status' ? (
             <div className="flex flex-col gap-4">
@@ -241,7 +272,7 @@ export function AgentSheet({
                 )}
               </section>
             </div>
-          ) : (
+          ) : tab === 'connection' ? (
             <div className="flex flex-col gap-4">
               {!canManage ? (
                 <p className="text-sm text-text-muted">Настройки подключения доступны владельцу или администратору доски.</p>
@@ -290,7 +321,15 @@ export function AgentSheet({
                 </>
               )}
             </div>
-          )}
+          ) : assistantData && connector && workspaceId ? (
+            <AgentAssistantTab
+              workspaceId={workspaceId}
+              connector={connector}
+              data={assistantData}
+              onDataChange={setAssistantData}
+              onSaved={onSaved}
+            />
+          ) : null}
         </div>
       )}
       </BottomSheet>

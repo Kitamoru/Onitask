@@ -9,7 +9,7 @@
 // /start — onboarding
 // Aliases: /create, /create-task → /task; /run-task, /run → /call
 
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import {
   verifyTelegramWebhookSecret,
   sendMessage,
@@ -71,6 +71,7 @@ import {
   consumeTextPending,
 } from '../../../../../src/lib/bot/textPending';
 import { createClient } from '@supabase/supabase-js';
+import { handleAssistantWebhook } from '../../../../../src/lib/server/assistant/handler';
 import { isBotAddressed } from '../../../../../src/lib/bot/mention';
 
 export const runtime = 'nodejs';
@@ -512,6 +513,41 @@ async function dispatchUpdate(update: any): Promise<void> {
     workspaceResult = await resolveWorkspace(effectiveUserId, chatId, chatType);
   } catch (err: any) {
     console.error('[Bot Webhook] resolveWorkspace error:', err?.message || err);
+  }
+
+  // Ассистент доски: групповой чат с включённым ассистентом, не команда,
+  // не edited, не бот. Ветка сама решает, обрабатывать ли сообщение.
+  if (
+    workspaceResult &&
+    !parsedCommand &&
+    chatType !== 'private' &&
+    !isEditedMessage &&
+    !message.from?.is_bot &&
+    typeof text === 'string' &&
+    text.trim().length > 0
+  ) {
+    try {
+      const updateId = typeof update.update_id === 'number' ? update.update_id : 0;
+      const handled = await handleAssistantWebhook({
+        updateId,
+        message,
+        chatId,
+        chatType,
+        workspaceId: workspaceResult.workspace_id,
+        userId: effectiveUserId,
+        isEdited: isEditedMessage,
+        botUsername: await getBotUsername(),
+        schedule: (task) => {
+          after(task);
+        },
+      });
+      if (handled) return;
+    } catch (err) {
+      console.error(
+        '[Bot Webhook] assistant branch error:',
+        err instanceof Error ? err.message : err
+      );
+    }
   }
 
   if (workspaceResult && parsedCommand) {

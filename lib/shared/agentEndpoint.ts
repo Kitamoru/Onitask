@@ -149,6 +149,20 @@ export function normalizeAgentBaseUrl(
   return { ok: true, baseUrl: `${parsed.origin}${path}` };
 }
 
+/**
+ * Нормализация + SSRF-проверка сохранённого endpoint'а перед вызовом
+ * (agent assistant): только https, публичный DNS-ответ, без query/hash.
+ */
+export async function validateAgentBaseUrl(
+  raw: string,
+): Promise<{ ok: true; baseUrl: string } | AgentProbeFailure> {
+  const normalized = normalizeAgentBaseUrl(raw);
+  if (!normalized.ok) return normalized;
+  const hostCheck = await assertPublicHost(new URL(normalized.baseUrl).hostname);
+  if (hostCheck) return hostCheck;
+  return normalized;
+}
+
 // ─── Probe ───────────────────────────────────────────────────────────────────
 
 function asRecord(value: unknown): Record<string, unknown> | null {
