@@ -126,22 +126,16 @@ const HELP_TEXT =
   '/cancel — отменить ожидание ответа (в личном чате)\n' +
   '/help — справка';
 
-let cachedBotUsername: string | null = null;
+const CONFIGURED_BOT_USERNAME = (process.env.TELEGRAM_BOT_USERNAME || 'onitaskbot')
+  .trim()
+  .replace(/^@/, '');
+let cachedBotUsername: string | null = CONFIGURED_BOT_USERNAME || null;
 
 async function getBotUsername(): Promise<string | null> {
-  if (cachedBotUsername) return cachedBotUsername;
-  if (!BOT_TOKEN) return null;
-  try {
-    const resp = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getMe`);
-    if (resp.ok) {
-      const data = await resp.json();
-      cachedBotUsername = data.result?.username ?? null;
-      return cachedBotUsername;
-    }
-  } catch (err) {
-    console.warn('[Bot Webhook] getMe failed:', err);
-  }
-  return null;
+  // Не зависим от сетевого getMe: при ECONNRESET/ETIMEDOUT холодный старт
+  // возвращал null и молча отбрасывал сообщения с упоминанием (включая вопросы
+  // ассистенту и /chat в группах). Берём username из env/дефолта — как в lib/bot.ts.
+  return cachedBotUsername;
 }
 
 function parseCommand(text: string): [string, string] | null {
