@@ -11,6 +11,7 @@ import { Button, ToggleSwitch } from '@/components/ui/desk-ui';
 import type { AgentConnector } from '@/lib/api/agents';
 import {
   saveAssistantSettings,
+  type AssistantAccessMode,
   type AssistantAudience,
   type AssistantPolicy,
   type AssistantSettingsData,
@@ -33,6 +34,14 @@ const ERROR_MESSAGES: Record<string, string> = {
   admin_required: 'Нужны права владельца или администратора доски.',
   unauthorized: 'Откройте приложение из Telegram.',
   database_error: 'Не удалось сохранить (ошибка БД). Попробуйте позже.',
+  invalid_access_mode: 'Недопустимый режим доступа.',
+};
+
+const ACCESS_MODE_HINTS: Record<AssistantAccessMode, string> = {
+  read_only: 'Только поиск и просмотр данных.',
+  edit: 'Чтение, создание задач, исправление полей и комментарии — в пределах прав спросившего.',
+  edit_delete:
+    'То же + удаление задач, если у спросившего есть право удаления (с подтверждением в чате).',
 };
 
 export function AgentAssistantTab({
@@ -55,6 +64,9 @@ export function AgentAssistantTab({
 
   const [enabled, setEnabled] = useState(initiallyActive);
   const [policy, setPolicy] = useState<AssistantPolicy>(settings?.policy ?? 'kb_only');
+  const [accessMode, setAccessMode] = useState<AssistantAccessMode>(
+    settings?.access_mode ?? 'read_only',
+  );
   const [audience, setAudience] = useState<AssistantAudience>(settings?.audience ?? 'members');
   const [webEnabled, setWebEnabled] = useState(settings?.web_enabled ?? false);
   const [filesEnabled, setFilesEnabled] = useState(settings?.files_enabled ?? false);
@@ -74,6 +86,7 @@ export function AgentAssistantTab({
   useEffect(() => {
     setEnabled(data.settings?.connector_id === connector.id);
     setPolicy(data.settings?.policy ?? 'kb_only');
+    setAccessMode(data.settings?.access_mode ?? 'read_only');
     setAudience(data.settings?.audience ?? 'members');
     setWebEnabled(data.settings?.web_enabled ?? false);
     setFilesEnabled(data.settings?.files_enabled ?? false);
@@ -135,6 +148,7 @@ export function AgentAssistantTab({
       enabled: nextEnabled,
       policy,
       audience,
+      accessMode,
       webEnabled,
       filesEnabled,
       chatIds: nextEnabled ? [...chatIds] : [],
@@ -225,9 +239,42 @@ export function AgentAssistantTab({
           className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-text"
         >
           <option value="kb_only">Только база знаний</option>
-          <option value="kb_and_board">База знаний + доска (read-only)</option>
+          <option value="kb_and_board">База знаний + доска</option>
         </select>
       </label>
+
+      <label className="flex flex-col gap-2">
+        <span className="text-xs uppercase tracking-wide text-text-muted">Режим доступа</span>
+        <select
+          value={accessMode}
+          disabled={saving}
+          onChange={(event) => {
+            setSavedNotice(false);
+            setAccessMode(event.target.value as AssistantAccessMode);
+          }}
+          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-text"
+        >
+          <option value="read_only">Только чтение</option>
+          <option value="edit">Чтение и исправления</option>
+          <option value="edit_delete">Чтение, исправления и удаление</option>
+        </select>
+        <span className="text-body-sm text-text-muted">{ACCESS_MODE_HINTS[accessMode]}</span>
+        {accessMode !== 'read_only' && policy !== 'kb_and_board' && (
+          <span className="text-body-sm text-text-muted">
+            Изменения начнут работать при политике «База знаний + доска».
+          </span>
+        )}
+      </label>
+
+      {accessMode !== 'read_only' && policy === 'kb_and_board' && (
+        <div className="rounded-lg border border-line bg-surface p-3 text-body-sm text-text-muted">
+          Ассистент сможет вносить изменения в доску от имени спросившего. Действия ограничены
+          его правами и записываются в аудит
+          {accessMode === 'edit_delete'
+            ? '; удаление — только после подтверждения в чате.'
+            : '.'}
+        </div>
+      )}
 
       <label className="flex flex-col gap-2">
         <span className="text-xs uppercase tracking-wide text-text-muted">Кто может спрашивать</span>
@@ -313,7 +360,7 @@ export function AgentAssistantTab({
         )}
         <p className="text-body-sm text-text-muted">
           Ответы ассистента видны всем участникам выбранных чатов, даже если они не входят в
-          доску. Ассистент работает только на чтение.
+          доску. Действия ассистента ограничены выбранным режимом доступа и правами спросившего.
         </p>
       </div>
 

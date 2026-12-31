@@ -6,6 +6,7 @@ import {
   ASSISTANT_DEFAULTS,
   isAssistantRoleAllowed,
   normalizeAssistantRole,
+  type AssistantAccessMode,
   type AssistantAudience,
   type AssistantPolicy,
 } from './policy';
@@ -15,6 +16,7 @@ export interface AssistantSettingsRow {
   connector_id: string;
   policy: AssistantPolicy;
   audience: AssistantAudience;
+  access_mode: AssistantAccessMode;
   web_enabled: boolean;
   files_enabled: boolean;
   history_limit: number;
@@ -214,6 +216,7 @@ export async function saveAssistantSettings(params: {
   connectorId: string;
   policy: AssistantPolicy;
   audience: AssistantAudience;
+  accessMode: AssistantAccessMode;
   webEnabled: boolean;
   filesEnabled: boolean;
   historyLimit?: number;
@@ -230,6 +233,7 @@ export async function saveAssistantSettings(params: {
       connector_id: params.connectorId,
       policy: params.policy,
       audience: params.audience,
+      access_mode: params.accessMode,
       web_enabled: params.webEnabled,
       files_enabled: params.filesEnabled,
       history_limit: historyLimit,

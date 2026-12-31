@@ -5,12 +5,14 @@
 export type AssistantPolicy = 'kb_only' | 'kb_and_board';
 export type AssistantAudience = 'members' | 'admins';
 export type AssistantRole = 'owner' | 'admin' | 'member';
+export type AssistantAccessMode = 'read_only' | 'edit' | 'edit_delete';
 
 export const ASSISTANT_DEFAULTS = {
   maxQuestionChars: 2000,
   minIntervalMs: 10_000,
   maxPerHour: 20,
   maxToolCalls: 6,
+  maxWriteCalls: 3,
   maxWebSearchCalls: 1,
   maxWebFetchCalls: 1,
   timeoutMs: 30_000,
@@ -25,6 +27,19 @@ export const ASSISTANT_DEFAULTS = {
 
 export const ASSISTANT_POLICIES: AssistantPolicy[] = ['kb_only', 'kb_and_board'];
 export const ASSISTANT_AUDIENCES: AssistantAudience[] = ['members', 'admins'];
+export const ASSISTANT_ACCESS_MODES: AssistantAccessMode[] = [
+  'read_only',
+  'edit',
+  'edit_delete',
+];
+
+export function isAssistantAccessMode(value: unknown): value is AssistantAccessMode {
+  return (
+    value === 'read_only' ||
+    value === 'edit' ||
+    value === 'edit_delete'
+  );
+}
 
 export function isAssistantRoleAllowed(
   role: string | null | undefined,
@@ -45,6 +60,10 @@ export const ASSISTANT_TOOL_NAMES = [
   'find_tasks',
   'get_tasks_by_column',
   'get_task_context',
+  'create_task',
+  'update_task',
+  'add_comment',
+  'delete_task',
   'web_search',
   'web_fetch',
   'create_xlsx',
@@ -59,10 +78,18 @@ export function getAssistantToolAllowlist(params: {
   policy: AssistantPolicy;
   webEnabled: boolean;
   filesEnabled: boolean;
+  accessMode?: AssistantAccessMode;
 }): AssistantToolName[] {
   const names: AssistantToolName[] = ['search_docs', 'get_doc'];
+  const accessMode = params.accessMode ?? 'read_only';
   if (params.policy === 'kb_and_board') {
     names.push('find_tasks', 'get_tasks_by_column', 'get_task_context');
+    if (accessMode === 'edit' || accessMode === 'edit_delete') {
+      names.push('create_task', 'update_task', 'add_comment');
+    }
+    if (accessMode === 'edit_delete') {
+      names.push('delete_task');
+    }
   }
   if (params.webEnabled) {
     names.push('web_search', 'web_fetch');

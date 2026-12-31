@@ -1,7 +1,7 @@
 // src/app/api/assistant/settings/route.ts
 // GET/POST /api/assistant/settings — настройки ассистента доски (owner/admin).
 // GET  ?workspace_id=... → { settings, active_connector, chats }
-// POST { workspace_id, connector_id, enabled, policy, audience, web_enabled, files_enabled, chat_ids }
+// POST { workspace_id, connector_id, enabled, policy, audience, access_mode, web_enabled, files_enabled, chat_ids }
 
 import { NextRequest, NextResponse } from 'next/server';
 import {
@@ -12,6 +12,8 @@ import {
 import {
   ASSISTANT_AUDIENCES,
   ASSISTANT_POLICIES,
+  isAssistantAccessMode,
+  type AssistantAccessMode,
   type AssistantAudience,
   type AssistantPolicy,
 } from '@/lib/server/assistant/policy';
@@ -63,6 +65,7 @@ async function loadPayload(workspaceId: string) {
           connector_id: settings.connector_id,
           policy: settings.policy,
           audience: settings.audience,
+          access_mode: settings.access_mode ?? 'read_only',
           web_enabled: settings.web_enabled,
           files_enabled: settings.files_enabled,
           history_limit: settings.history_limit,
@@ -126,6 +129,12 @@ export async function POST(req: NextRequest) {
     const audience = ASSISTANT_AUDIENCES.includes(body.audience as AssistantAudience)
       ? (body.audience as AssistantAudience)
       : 'members';
+    if (body.access_mode !== undefined && !isAssistantAccessMode(body.access_mode)) {
+      return NextResponse.json({ success: false, error: 'invalid_access_mode' }, { status: 400 });
+    }
+    const accessMode: AssistantAccessMode = isAssistantAccessMode(body.access_mode)
+      ? body.access_mode
+      : 'read_only';
     const webEnabled = body.web_enabled === true;
     const filesEnabled = body.files_enabled === true;
 
@@ -170,6 +179,7 @@ export async function POST(req: NextRequest) {
         connectorId,
         policy,
         audience,
+        accessMode,
         webEnabled,
         filesEnabled,
         profileId: access.profileId,

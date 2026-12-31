@@ -22,12 +22,16 @@ vi.mock('../../src/lib/server/assistant/telegram', () => ({
 vi.mock('../../src/lib/server/assistant/worker', () => ({
   processAssistantQuestion: vi.fn(),
 }));
+vi.mock('../../src/lib/server/assistant/deleteConfirmation', () => ({
+  handleAssistantDeletionConfirmation: vi.fn(),
+}));
 
 import { handleAssistantWebhook, type AssistantWebhookParams } from '../../src/lib/server/assistant/handler';
 import * as settings from '../../src/lib/server/assistant/settings';
 import * as store from '../../src/lib/server/assistant/store';
 import * as telegram from '../../src/lib/server/assistant/telegram';
 import * as worker from '../../src/lib/server/assistant/worker';
+import * as deleteConfirmation from '../../src/lib/server/assistant/deleteConfirmation';
 
 const CONNECTOR = {
   id: 'conn-1',
@@ -46,6 +50,7 @@ const SETTINGS = {
   connector_id: 'conn-1',
   policy: 'kb_and_board' as const,
   audience: 'members' as const,
+  access_mode: 'read_only' as const,
   web_enabled: true,
   files_enabled: false,
   history_limit: 10,
@@ -97,6 +102,7 @@ describe('handleAssistantWebhook', () => {
     vi.mocked(store.insertAssistantQuestion).mockResolvedValue({ ok: true, id: 'q-1' });
     vi.mocked(telegram.sendAssistantTelegramText).mockResolvedValue({ messageId: 1 });
     vi.mocked(worker.processAssistantQuestion).mockResolvedValue('done');
+    vi.mocked(deleteConfirmation.handleAssistantDeletionConfirmation).mockResolvedValue(false);
   });
 
   it('ignores non-group, edited, bot, commandless-empty and disabled-chat messages', async () => {
@@ -161,6 +167,7 @@ describe('handleAssistantWebhook', () => {
         messageThreadId: 777,
         policy: 'kb_and_board',
         audience: 'members',
+        accessMode: 'read_only',
         webEnabled: true,
         filesEnabled: false,
       }),
@@ -168,6 +175,58 @@ describe('handleAssistantWebhook', () => {
     expect(scheduled).toHaveLength(1);
     await scheduled[0]();
     expect(worker.processAssistantQuestion).toHaveBeenCalledWith('q-1');
+  });
+
+  it('snapshots edit_delete access mode and delegates deletion confirmation', async () => {
+    vi.mocked(settings.getAssistantSettings).mockResolvedValue({
+      ...SETTINGS,
+      access_mode: 'edit_delete',
+    });
+    await handleAssistantWebhook(params());
+    expect(store.insertAssistantQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({ accessMode: 'edit_delete' }),
+    );
+
+    vi.clearAllMocks();
+    vi.mocked(settings.getLinkedAssistantChat).mockResolvedValue({
+      chat_id: -100500, title: 'Команда', is_active: true, linked_at: '', assistant_enabled: true,
+    });
+    vi.mocked(settings.getAssistantSettings).mockResolvedValue({
+      ...SETTINGS,
+      access_mode: 'edit_delete',
+    });
+    vi.mocked(settings.getAssistantConnector).mockResolvedValue(CONNECTOR);
+    vi.mocked(settings.isAssistantConnectorUsable).mockReturnValue(true);
+    vi.mocked(settings.resolveAssistantWorker).mockResolvedValue(WORKER);
+    vi.mocked(settings.checkAssistantWorkerAllowed).mockReturnValue(true);
+    vi.mocked(settings.hasAssistantQuestionForUpdate).mockResolvedValue(false);
+    vi.mocked(settings.checkAssistantRateLimit).mockResolvedValue({ allowed: true });
+    vi.mocked(store.resolveAssistantThread).mockResolvedValue({ threadId: 'thread-1' });
+    vi.mocked(store.insertAssistantUserMessage).mockResolvedValue({ ok: true, id: 'm1' });
+    vi.mocked(deleteConfirmation.handleAssistantDeletionConfirmation).mockResolvedValue(true);
+
+    const handled = await handleAssistantWebhook(
+      params({
+        message: {
+          message_id: 701,
+          text: '@onitask_bot подтверждаю ONIT-109',
+          from: { id: 425693173, is_bot: false },
+          chat: { id: -100500, type: 'supergroup' },
+        },
+      }),
+    );
+    expect(handled).toBe(true);
+    expect(deleteConfirmation.handleAssistantDeletionConfirmation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: 'ws-1',
+        chatId: -100500,
+        telegramUserId: 425693173,
+        baseQuestion: 'подтверждаю ONIT-109',
+        accessMode: 'edit_delete',
+        agentName: 'Onitask',
+      }),
+    );
+    expect(store.insertAssistantQuestion).not.toHaveBeenCalled();
   });
 
   it('includes replied-to message text in the assistant question', async () => {

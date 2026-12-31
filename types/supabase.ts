@@ -594,8 +594,162 @@ export type Database = {
           },
         ]
       }
+      assistant_pending_deletions: {
+        Row: {
+          chat_id: number
+          created_at: string
+          error: string | null
+          expires_at: string
+          id: string
+          message_thread_id: number | null
+          question_id: string | null
+          requester_telegram_user_id: number
+          requester_worker_id: string
+          resolved_at: string | null
+          status: string
+          task_full_id: string | null
+          task_id: string | null
+          task_title: string | null
+          task_version: number
+          thread_id: string | null
+          workspace_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          chat_id: number
+          created_at?: string
+          error?: string | null
+          expires_at?: string
+          id?: string
+          message_thread_id?: number | null
+          question_id?: string | null
+          requester_telegram_user_id: number
+          requester_worker_id: string
+          resolved_at?: string | null
+          status?: string
+          task_full_id?: string | null
+          task_id?: string | null
+          task_title?: string | null
+          task_version: number
+          thread_id?: string | null
+          workspace_id: string
+        }
+        Update: {
+          chat_id?: number
+          created_at?: string
+          error?: string | null
+          expires_at?: string
+          id?: string
+          message_thread_id?: number | null
+          question_id?: string | null
+          requester_telegram_user_id?: number
+          requester_worker_id?: string
+          resolved_at?: string | null
+          status?: string
+          task_full_id?: string | null
+          task_id?: string | null
+          task_title?: string | null
+          task_version?: number
+          thread_id?: string | null
+          workspace_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "assistant_pending_deletions_question_id_fkey"
+            columns: ["question_id"]
+            isOneToOne: false
+            referencedRelation: "assistant_questions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_requester_worker_id_fkey"
+            columns: ["requester_worker_id"]
+            isOneToOne: false
+            referencedRelation: "overloaded_workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_requester_worker_id_fkey"
+            columns: ["requester_worker_id"]
+            isOneToOne: false
+            referencedRelation: "workers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task1_id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "duplicate_tasks"
+            referencedColumns: ["task2_id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "orphan_blockers"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "pending_escalations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stale_blocked"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stopped_tasks"
+            referencedColumns: ["task_id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "stuck_tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_task_id_fkey"
+            columns: ["task_id"]
+            isOneToOne: false
+            referencedRelation: "tasks"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_thread_id_fkey"
+            columns: ["thread_id"]
+            isOneToOne: false
+            referencedRelation: "assistant_threads"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "assistant_pending_deletions_workspace_id_fkey"
+            columns: ["workspace_id"]
+            isOneToOne: false
+            referencedRelation: "workspaces"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       assistant_questions: {
         Row: {
+          access_mode: string
           answer_message_id: number | null
           attempts: number
           audience: string
@@ -623,6 +777,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          access_mode?: string
           answer_message_id?: number | null
           attempts?: number
           audience: string
@@ -649,6 +804,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          access_mode?: string
           answer_message_id?: number | null
           attempts?: number
           audience?: string
@@ -3633,6 +3789,7 @@ export type Database = {
       }
       workspace_assistant_settings: {
         Row: {
+          access_mode: string
           audience: string
           connector_id: string
           created_at: string
@@ -3646,6 +3803,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          access_mode?: string
           audience?: string
           connector_id: string
           created_at?: string
@@ -3658,6 +3816,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          access_mode?: string
           audience?: string
           connector_id?: string
           created_at?: string
@@ -4776,6 +4935,7 @@ export type Database = {
       claim_assistant_question: {
         Args: { p_question_id?: string }
         Returns: {
+          access_mode: string
           answer_message_id: number | null
           attempts: number
           audience: string

@@ -43,6 +43,45 @@ describe('assistant policy', () => {
     expect(full.some((name) => ['create_task', 'move_task', 'send_message_to_chat', 'update_task'].includes(name))).toBe(false);
   });
 
+  it('builds write allowlist by access mode and never exposes writes in kb_only', () => {
+    expect(ASSISTANT_DEFAULTS.maxWriteCalls).toBe(3);
+    const readOnly = getAssistantToolAllowlist({
+      policy: 'kb_and_board',
+      webEnabled: false,
+      filesEnabled: false,
+      accessMode: 'read_only',
+    });
+    expect(readOnly).not.toContain('create_task');
+    expect(readOnly).not.toContain('update_task');
+    expect(readOnly).not.toContain('add_comment');
+    expect(readOnly).not.toContain('delete_task');
+
+    const edit = getAssistantToolAllowlist({
+      policy: 'kb_and_board',
+      webEnabled: false,
+      filesEnabled: false,
+      accessMode: 'edit',
+    });
+    expect(edit).toEqual(expect.arrayContaining(['create_task', 'update_task', 'add_comment']));
+    expect(edit).not.toContain('delete_task');
+
+    const editDelete = getAssistantToolAllowlist({
+      policy: 'kb_and_board',
+      webEnabled: false,
+      filesEnabled: false,
+      accessMode: 'edit_delete',
+    });
+    expect(editDelete).toEqual(expect.arrayContaining(['create_task', 'update_task', 'add_comment', 'delete_task']));
+
+    const kbOnly = getAssistantToolAllowlist({
+      policy: 'kb_only',
+      webEnabled: false,
+      filesEnabled: false,
+      accessMode: 'edit_delete',
+    });
+    expect(kbOnly).toEqual(['search_docs', 'get_doc']);
+  });
+
   it('detects group chat types', () => {
     expect(isAssistantChatType('group')).toBe(true);
     expect(isAssistantChatType('supergroup')).toBe(true);

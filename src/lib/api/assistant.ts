@@ -6,12 +6,14 @@ import { getCurrentInitData } from '@/lib/telegramInitData';
 
 export type AssistantPolicy = 'kb_only' | 'kb_and_board';
 export type AssistantAudience = 'members' | 'admins';
+export type AssistantAccessMode = 'read_only' | 'edit' | 'edit_delete';
 
 export interface AssistantSettings {
   workspace_id: string;
   connector_id: string;
   policy: AssistantPolicy;
   audience: AssistantAudience;
+  access_mode: AssistantAccessMode;
   web_enabled: boolean;
   files_enabled: boolean;
   history_limit: number;
@@ -97,6 +99,7 @@ export async function saveAssistantSettings(params: {
   enabled: boolean;
   policy: AssistantPolicy;
   audience: AssistantAudience;
+  accessMode: AssistantAccessMode;
   webEnabled: boolean;
   filesEnabled: boolean;
   chatIds: number[];
@@ -109,6 +112,7 @@ export async function saveAssistantSettings(params: {
       enabled: params.enabled,
       policy: params.policy,
       audience: params.audience,
+      access_mode: params.accessMode,
       web_enabled: params.webEnabled,
       files_enabled: params.filesEnabled,
       chat_ids: params.chatIds,

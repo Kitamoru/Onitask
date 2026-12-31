@@ -85,6 +85,25 @@ describe('assistant tool registry limits', () => {
     expect(mocks.webFetchExecute).toHaveBeenCalledTimes(1);
   });
 
+  it('exposes write tools only for edit/edit_delete and rejects them in read_only', async () => {
+    const readOnly = makeRegistry({ policy: 'kb_and_board', webEnabled: false });
+    expect(readOnly.definitions.map((tool) => tool.name)).not.toContain('create_task');
+    const denied = JSON.parse(await readOnly.execute('create_task', { title: 'x' }));
+    expect(denied.error).toBe('tool_not_allowed');
+
+    const edit = makeRegistry({ policy: 'kb_and_board', accessMode: 'edit', webEnabled: false });
+    const editNames = edit.definitions.map((tool) => tool.name);
+    expect(editNames).toEqual(expect.arrayContaining(['create_task', 'update_task', 'add_comment']));
+    expect(editNames).not.toContain('delete_task');
+
+    const editDelete = makeRegistry({
+      policy: 'kb_and_board',
+      accessMode: 'edit_delete',
+      webEnabled: false,
+    });
+    expect(editDelete.definitions.map((tool) => tool.name)).toContain('delete_task');
+  });
+
   it('still rejects tools outside the allowlist', async () => {
     const registry = makeRegistry();
     const res = JSON.parse(await registry.execute('create_task', { title: 'x' }));

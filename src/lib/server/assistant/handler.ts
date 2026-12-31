@@ -24,6 +24,7 @@ import {
 } from './store';
 import { sendAssistantTelegramText } from './telegram';
 import { processAssistantQuestion } from './worker';
+import { handleAssistantDeletionConfirmation } from './deleteConfirmation';
 
 export interface AssistantWebhookParams {
   updateId: number;
@@ -118,6 +119,17 @@ export async function handleAssistantWebhook(params: AssistantWebhookParams): Pr
     return true;
   }
 
+  const handledDeletion = await handleAssistantDeletionConfirmation({
+    workspaceId,
+    chatId,
+    telegramUserId: userId,
+    baseQuestion,
+    accessMode: settings.access_mode ?? 'read_only',
+    agentName: connector!.agent_name,
+    reply: (text) => replyShort(params, text),
+  });
+  if (handledDeletion) return true;
+
   const replyContext = extractReplyContext(message, params.botUsername);
   const question = replyContext
     ? replyContext + '\n\nВопрос: ' + baseQuestion
@@ -188,6 +200,7 @@ export async function handleAssistantWebhook(params: AssistantWebhookParams): Pr
     messageThreadId: telegramThreadId,
     policy: settings.policy,
     audience: settings.audience,
+    accessMode: settings.access_mode ?? 'read_only',
     webEnabled: settings.web_enabled,
     filesEnabled: settings.files_enabled,
     metadata: {

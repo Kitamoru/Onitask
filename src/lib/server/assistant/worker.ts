@@ -8,6 +8,7 @@ import {
   ASSISTANT_DEFAULTS,
   normalizeAssistantRole,
   trimAssistantHistory,
+  truncateAssistantText,
 } from './policy';
 import {
   getAssistantConnector,
@@ -136,12 +137,14 @@ export async function processAssistantQuestion(
     const role = normalizeAssistantRole(question.role);
     if (!role) throw new AssistantWorkerError('invalid_role');
 
+    const accessMode = question.access_mode ?? 'read_only';
     const messages: Array<Record<string, unknown>> = [
       {
         role: 'system',
         content: buildAssistantSystemPrompt({
           policy: question.policy,
           role,
+          accessMode,
           webEnabled: question.web_enabled,
           filesEnabled: question.files_enabled,
         }),
@@ -160,9 +163,16 @@ export async function processAssistantQuestion(
       agentName: connector!.agent_name,
       role,
       policy: question.policy,
+      accessMode,
       webEnabled: question.web_enabled,
       filesEnabled: question.files_enabled,
       deadlineAt,
+      workerId: question.worker_id,
+      questionId: question.id,
+      chatId: question.chat_id,
+      threadId: question.thread_id,
+      messageThreadId: question.message_thread_id,
+      telegramUserId: question.telegram_user_id,
     });
 
     const loopResult = await runAssistantToolLoop({
@@ -183,11 +193,22 @@ export async function processAssistantQuestion(
       executeTool: (name, args) => registry.execute(name, args),
     });
 
+    const pendingDeletion = registry.pendingDeletion;
     const metaWithTools: Record<string, unknown> = {
       ...baseMeta,
       tool_names: loopResult.toolNames,
       usage: loopResult.usage,
       rounds: loopResult.rounds,
+      ...(pendingDeletion
+        ? {
+            pending_deletion: {
+              id: pendingDeletion.id,
+              task_id: pendingDeletion.taskId,
+              full_id: pendingDeletion.fullId,
+              title: pendingDeletion.title,
+            },
+          }
+        : {}),
     };
     if (!loopResult.ok) {
       const durationMs = Date.now() - startedAt;
@@ -197,12 +218,26 @@ export async function processAssistantQuestion(
     }
 
     // 5. Отправка ответа и файлов в исходный чат реплаем.
+    let finalAnswer = loopResult.answer;
+    if (pendingDeletion) {
+      const suffix =
+        '\n\nУдаление пока НЕ выполнено. Подтвердите удаление ' +
+        (pendingDeletion.fullId ?? 'задачи') +
+        ' «' +
+        pendingDeletion.title +
+        '»: ответьте на это сообщение «подтверждаю» или «отмена».';
+      const base = truncateAssistantText(
+        finalAnswer,
+        Math.max(0, ASSISTANT_DEFAULTS.maxAnswerChars - suffix.length),
+      );
+      finalAnswer = (base + suffix).slice(0, ASSISTANT_DEFAULTS.maxAnswerChars);
+    }
     const sentIds: number[] = [];
     let sentTextMessageId: number | null = null;
-    if (loopResult.answer) {
+    if (finalAnswer) {
       const sent = await sendAssistantTelegramText({
         chatId: question.chat_id,
-        text: loopResult.answer,
+        text: finalAnswer,
         replyToMessageId: question.reply_to_message_id,
         messageThreadId: question.message_thread_id,
         maxChars: ASSISTANT_DEFAULTS.maxAnswerChars,
@@ -228,7 +263,7 @@ export async function processAssistantQuestion(
 
     const durationMs = Date.now() - startedAt;
     const answerContent =
-      loopResult.answer ||
+      finalAnswer ||
       'Файлы: ' + registry.generatedFiles.map((file) => file.filename).join(', ');
     const answerMessageId = sentTextMessageId ?? sentIds[0];
     const answerMeta: Record<string, unknown> = {

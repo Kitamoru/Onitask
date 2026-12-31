@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerClient } from '../../../../../lib/supabase';
 import { findNextPendingAssistantQuestionId } from '@/lib/server/assistant/store';
 import { processAssistantQuestion } from '@/lib/server/assistant/worker';
+import { expirePendingDeletions } from '@/lib/server/assistant/deletions';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -39,6 +40,7 @@ export async function POST(req: NextRequest) {
     if (sweepError) {
       console.error('[Assistant] sweep rpc failed:', sweepError.code ?? sweepError.message ?? 'db_error');
     }
+    await expirePendingDeletions();
     const nextId = await findNextPendingAssistantQuestionId();
     let processed: { id: string; result: string } | null = null;
     if (nextId) {

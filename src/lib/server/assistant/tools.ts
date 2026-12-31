@@ -1,5 +1,5 @@
 // src/lib/server/assistant/tools.ts
-// Read-only инструменты ассистента: KB, доска, веб и сборка файлов.
+// Инструменты ассистента: KB, доска (read + write по режиму доступа), веб и файлы.
 // Allowlist строится на сервере из политики/флагов; модель не может расширить набор.
 
 import { lookup } from 'node:dns/promises';
@@ -17,10 +17,17 @@ import {
   ASSISTANT_DEFAULTS,
   getAssistantToolAllowlist,
   truncateAssistantText,
+  type AssistantAccessMode,
   type AssistantPolicy,
   type AssistantRole,
   type AssistantToolName,
 } from './policy';
+import {
+  commentAssistantTask,
+  createAssistantTask,
+  requestAssistantTaskDeletion,
+  updateAssistantTask,
+} from './actions';
 import type { ProviderToolDef } from './providerTypes';
 import { resolveAssistantTaskPeriod } from './period';
 import {
@@ -35,14 +42,29 @@ export interface AssistantToolContext {
   agentName: string;
   role: AssistantRole;
   policy: AssistantPolicy;
+  accessMode?: AssistantAccessMode;
   webEnabled: boolean;
   filesEnabled: boolean;
   deadlineAt: number;
+  workerId?: string | null;
+  questionId?: string | null;
+  chatId?: number | null;
+  threadId?: string | null;
+  messageThreadId?: number | null;
+  telegramUserId?: number | null;
+}
+
+export interface AssistantPendingDeletionInfo {
+  id: string;
+  taskId: string;
+  fullId: string | null;
+  title: string;
 }
 
 export interface AssistantToolRegistry {
   definitions: ProviderToolDef[];
   generatedFiles: GeneratedAssistantFile[];
+  pendingDeletion: AssistantPendingDeletionInfo | null;
   execute(name: string, args: Record<string, unknown>): Promise<string>;
 }
 
@@ -102,6 +124,7 @@ function slimTask(task: any): Record<string, unknown> {
     needs_human: task.needs_human ?? undefined,
     is_blocked: task.is_blocked,
     assigned_to: task.assigned_to ?? null,
+    version: task.version ?? null,
     description: typeof task.description === 'string' ? truncateAssistantText(task.description, 2500) : null,
   };
 }
@@ -117,6 +140,7 @@ interface AssistantBoardTaskRow {
   is_blocked: boolean | null;
   moved_to_column_at: string | null;
   updated_at: string | null;
+  version: number | null;
 }
 
 async function listAssistantTasks(params: {
@@ -143,7 +167,7 @@ async function listAssistantTasks(params: {
   let query = supabase
     .from('tasks')
     .select(
-      'id, task_number, title, priority, deadline, tags, needs_human, is_blocked, moved_to_column_at, updated_at',
+      'id, task_number, title, priority, deadline, tags, needs_human, is_blocked, moved_to_column_at, updated_at, version',
       { count: 'exact' },
     )
     .eq('workspace_id', params.workspaceId)
@@ -169,6 +193,7 @@ async function listAssistantTasks(params: {
     is_blocked: row.is_blocked === true,
     completed_at: params.column === 'done' ? row.moved_to_column_at ?? null : undefined,
     updated_at: row.updated_at ?? null,
+    version: row.version ?? null,
   }));
   return { tasks, total, truncated: rows.length < total };
 }
@@ -265,6 +290,84 @@ function boardToolDefinitions(): Record<
   };
 }
 
+function writeToolDefinitions(): Record<
+  'create_task' | 'update_task' | 'add_comment' | 'delete_task',
+  ProviderToolDef
+> {
+  const nullableDate = {
+    anyOf: [{ type: 'string' }, { type: 'null' }],
+  };
+  return {
+    create_task: {
+      name: 'create_task',
+      description:
+        'Создать новую задачу в доске от имени спросившего (в пределах его прав). Возвращает id, full_id и version. Используй только по явной просьбе пользователя; после успеха сообщи full_id.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['title'],
+        properties: {
+          title: { type: 'string', minLength: 1, maxLength: 500 },
+          description: { type: 'string', maxLength: 20000 },
+          column: { type: 'string', enum: ['backlog', 'in_progress', 'review'], description: 'Колонка (по умолчанию backlog)' },
+          priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+          deadline: { ...nullableDate, description: 'ISO-дата или null' },
+          tags: { type: 'array', maxItems: 50, items: { type: 'string' } },
+          complexity: { type: 'integer', enum: [1, 2, 3] },
+        },
+      },
+    },
+    update_task: {
+      name: 'update_task',
+      description:
+        'Изменить поля существующей задачи (title, description, priority, deadline, tags, complexity) от имени спросившего, в пределах его прав. Обязательно передай version из get_task_context или списка задач; при version_conflict перечитай задачу. Нельзя менять колонку, metadata, needs_human и эскалации.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['task_id', 'version'],
+        properties: {
+          task_id: { type: 'string', minLength: 1 },
+          version: { type: 'integer', minimum: 0 },
+          title: { type: 'string', minLength: 1, maxLength: 500 },
+          description: { type: 'string', maxLength: 20000 },
+          priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+          deadline: { ...nullableDate, description: 'ISO-дата или null' },
+          tags: { type: 'array', maxItems: 50, items: { type: 'string' } },
+          complexity: { type: 'integer', enum: [1, 2, 3] },
+        },
+      },
+    },
+    add_comment: {
+      name: 'add_comment',
+      description:
+        'Добавить комментарий к задаче от имени спросившего (в пределах его прав). Возвращает comment_id и task_full_id.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['task_id', 'body'],
+        properties: {
+          task_id: { type: 'string', minLength: 1 },
+          body: { type: 'string', minLength: 1, maxLength: 2000 },
+        },
+      },
+    },
+    delete_task: {
+      name: 'delete_task',
+      description:
+        'Запросить удаление задачи. НЕ удаляет сразу: создаёт запрос на подтверждение, пользователь должен ответить «подтверждаю» (или «отмена»). Требует актуальную version и право удаления у спросившего. После вызова попроси пользователя подтвердить удаление.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['task_id', 'version'],
+        properties: {
+          task_id: { type: 'string', minLength: 1 },
+          version: { type: 'integer', minimum: 0 },
+        },
+      },
+    },
+  };
+}
+
 async function resolveNodeHosts(hostname: string): Promise<string[]> {
   const hosts = await lookup(hostname, { all: true });
   return hosts.map((entry) => entry.address);
@@ -306,16 +409,21 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
     policy: ctx.policy,
     webEnabled: ctx.webEnabled,
     filesEnabled: ctx.filesEnabled,
+    accessMode: ctx.accessMode ?? 'read_only',
   });
   const allowed = new Set<string>(allowlist);
   const definitions: ProviderToolDef[] = [];
   const generatedFiles: GeneratedAssistantFile[] = [];
   const resultCache = new Map<string, string>();
+  let pendingDeletion: AssistantPendingDeletionInfo | null = null;
   let webSearchCalls = 0;
   let webFetchCalls = 0;
+  let writeCallsUsed = 0;
 
   const docDefs = docToolDefinitions();
   const boardDefs = boardToolDefinitions();
+  const writeDefs = writeToolDefinitions();
+  const WRITE_TOOL_NAMES = new Set(['create_task', 'update_task', 'add_comment', 'delete_task']);
   const webOptions = {
     tavilyApiKey: process.env.TAVILY_API_KEY,
     resolveHosts: resolveNodeHosts,
@@ -330,6 +438,8 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
       definitions.push(docDefs[name]);
     } else if (name === 'find_tasks' || name === 'get_tasks_by_column' || name === 'get_task_context') {
       definitions.push(boardDefs[name]);
+    } else if (name === 'create_task' || name === 'update_task' || name === 'add_comment' || name === 'delete_task') {
+      definitions.push(writeDefs[name]);
     } else if (name === 'web_search' || name === 'web_fetch') {
       const tool = webTools[name];
       definitions.push({ name: tool.name, description: tool.description, parameters: tool.parameters });
@@ -474,6 +584,7 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
           needs_human: task.needs_human,
           escalation_reason: task.escalation_reason ?? null,
           moved_to_column_at: task.moved_to_column_at ?? null,
+          version: typeof task.version === 'number' ? task.version : null,
         },
         column_history: Array.isArray(res.column_history) ? res.column_history.slice(-10) : [],
         subgraph: res.subgraph ?? null,
@@ -508,6 +619,20 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
           ASSISTANT_DEFAULTS.maxWebFetchCalls +
           '). Используй уже полученные результаты.',
       );
+    }
+    if (WRITE_TOOL_NAMES.has(name)) {
+      if (!ctx.workerId) {
+        return errorJson('forbidden', 'Не удалось определить участника доски для изменения.');
+      }
+      if (writeCallsUsed >= ASSISTANT_DEFAULTS.maxWriteCalls) {
+        return errorJson(
+          'write_limit',
+          'Лимит изменяющих действий на один вопрос исчерпан (' +
+            ASSISTANT_DEFAULTS.maxWriteCalls +
+            ').',
+        );
+      }
+      writeCallsUsed += 1;
     }
 
     try {
@@ -549,6 +674,91 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
             note: 'Файл создан и будет отправлен в чат вместе с ответом. Не вызывай create_* повторно для того же файла.',
           });
         }
+      } else if (name === 'create_task') {
+        const result = await createAssistantTask({
+          workspaceId: ctx.workspaceId,
+          workerId: ctx.workerId ?? null,
+          questionId: ctx.questionId ?? null,
+          agentName: ctx.agentName,
+          input: args,
+        });
+        output = JSON.stringify(result);
+      } else if (name === 'update_task') {
+        const taskId = asString(args.task_id);
+        const version = typeof args.version === 'number' ? args.version : NaN;
+        if (!taskId || !Number.isInteger(version)) {
+          output = errorJson('invalid_arguments', 'task_id и version обязательны.');
+        } else {
+          const fields: Record<string, unknown> = { ...args };
+          delete fields.task_id;
+          delete fields.version;
+          const result = await updateAssistantTask({
+            workspaceId: ctx.workspaceId,
+            workerId: ctx.workerId ?? null,
+            questionId: ctx.questionId ?? null,
+            agentName: ctx.agentName,
+            taskId,
+            version,
+            fields,
+          });
+          output = JSON.stringify(result);
+        }
+      } else if (name === 'add_comment') {
+        const taskId = asString(args.task_id);
+        const body = typeof args.body === 'string' ? args.body : '';
+        if (!taskId) {
+          output = errorJson('invalid_arguments', 'task_id обязателен.');
+        } else {
+          const result = await commentAssistantTask({
+            workspaceId: ctx.workspaceId,
+            workerId: ctx.workerId ?? null,
+            questionId: ctx.questionId ?? null,
+            agentName: ctx.agentName,
+            taskId,
+            body,
+          });
+          output = JSON.stringify(result);
+        }
+      } else if (name === 'delete_task') {
+        const taskId = asString(args.task_id);
+        const version = typeof args.version === 'number' ? args.version : NaN;
+        if (
+          !taskId ||
+          !Number.isInteger(version) ||
+          typeof ctx.chatId !== 'number' ||
+          typeof ctx.telegramUserId !== 'number'
+        ) {
+          output = errorJson('invalid_arguments', 'task_id, version и контекст чата обязательны.');
+        } else {
+          const result = await requestAssistantTaskDeletion({
+            workspaceId: ctx.workspaceId,
+            questionId: ctx.questionId ?? null,
+            threadId: ctx.threadId ?? null,
+            chatId: ctx.chatId,
+            messageThreadId: ctx.messageThreadId ?? null,
+            telegramUserId: ctx.telegramUserId,
+            workerId: ctx.workerId ?? null,
+            agentName: ctx.agentName,
+            taskId,
+            version,
+          });
+          if (result.ok) {
+            pendingDeletion = {
+              id: result.pending_id,
+              taskId: result.task_id,
+              fullId: result.task_full_id,
+              title: result.task_title,
+            };
+            output = JSON.stringify({
+              ...result,
+              requires_confirmation: true,
+              message:
+                'Удаление НЕ выполнено: пользователь должен подтвердить его в чате ответом «подтверждаю» (или «отмена»).',
+            });
+          } else {
+            output = JSON.stringify(result);
+          }
+        }
       } else {
         const result = await executeDataTool(name as AssistantToolName, args);
         output = JSON.stringify(result);
@@ -561,5 +771,12 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
     }
   }
 
-  return { definitions, generatedFiles, execute };
+  return {
+    definitions,
+    generatedFiles,
+    get pendingDeletion() {
+      return pendingDeletion;
+    },
+    execute,
+  };
 }

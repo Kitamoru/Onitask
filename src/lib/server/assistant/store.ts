@@ -2,7 +2,7 @@
 // Треды, сообщения и очередь вопросов ассистента (service-only таблицы).
 
 import { createServerClient } from '../../../../lib/supabase';
-import type { AssistantAudience, AssistantPolicy } from './policy';
+import type { AssistantAccessMode, AssistantAudience, AssistantPolicy } from './policy';
 
 function db(): any {
   return createServerClient() as any;
@@ -23,6 +23,7 @@ export interface AssistantQuestionRow {
   message_thread_id: number | null;
   policy: AssistantPolicy;
   audience: AssistantAudience;
+  access_mode: AssistantAccessMode;
   web_enabled: boolean;
   files_enabled: boolean;
   status: 'pending' | 'processing' | 'done' | 'failed' | 'skipped';
@@ -154,6 +155,7 @@ export async function insertAssistantQuestion(params: {
   messageThreadId: number | null;
   policy: AssistantPolicy;
   audience: AssistantAudience;
+  accessMode: AssistantAccessMode;
   webEnabled: boolean;
   filesEnabled: boolean;
   metadata?: Record<string, unknown>;
@@ -174,6 +176,7 @@ export async function insertAssistantQuestion(params: {
       message_thread_id: params.messageThreadId,
       policy: params.policy,
       audience: params.audience,
+      access_mode: params.accessMode,
       web_enabled: params.webEnabled,
       files_enabled: params.filesEnabled,
       status: 'pending',
