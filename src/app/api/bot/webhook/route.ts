@@ -71,6 +71,7 @@ import {
   consumeTextPending,
 } from '../../../../../src/lib/bot/textPending';
 import { createClient } from '@supabase/supabase-js';
+import { isBotAddressed } from '../../../../../src/lib/bot/mention';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -120,7 +121,7 @@ const HELP_TEXT =
   '/summary — сводка на сегодня: события и задачи с дедлайном\n' +
   '/call TASK-123 — показать задачу\n' +
   '/backlog — задачи без исполнителя\n' +
-  '/chat — привязать чат к доске (в группе, для администратора)\n' +
+  '/chat — привязать чат к доске (в группе, для администратора; если бот не отвечает — /chat@имя_бота)\n' +
   '/cancel — отменить ожидание ответа (в личном чате)\n' +
   '/help — справка';
 
@@ -185,32 +186,11 @@ async function checkBotMention(message: any): Promise<boolean> {
   const botUsername = await getBotUsername();
   if (!botUsername) return false;
 
-  const entities = message.entities || message.reply_to_message?.entities;
-  if (!entities || !Array.isArray(entities)) return false;
-
-  const text = message.text || message.caption || '';
-
-  for (const entity of entities) {
-    if (entity.type === 'mention') {
-      const username = text
-        .substring(entity.offset + 1, entity.offset + entity.length)
-        .toLowerCase();
-      if (username === botUsername.toLowerCase()) return true;
-    } else if (entity.type === 'bot_command') {
-      const cmdText = text
-        .substring(entity.offset, entity.offset + entity.length)
-        .toLowerCase();
-      if (
-        cmdText === botUsername.toLowerCase() ||
-        cmdText.endsWith('@' + botUsername.toLowerCase())
-      ) {
-        return true;
-      }
-    } else if (entity.type === 'text_mention') {
-      return true;
-    }
-  }
-  return false;
+  return isBotAddressed({
+    text: message.text || message.caption || '',
+    entities: message.entities || message.reply_to_message?.entities,
+    botUsername,
+  });
 }
 
 async function downloadTelegramFile(fileId: string): Promise<Blob | null> {
