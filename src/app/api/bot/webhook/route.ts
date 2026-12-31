@@ -185,6 +185,8 @@ async function checkBotMention(message: any): Promise<boolean> {
     text: message.text || message.caption || '',
     entities: message.entities || message.reply_to_message?.entities,
     botUsername,
+    replyToFromUsername: message.reply_to_message?.from?.username ?? null,
+    replyToFromIsBot: message.reply_to_message?.from?.is_bot === true,
   });
 }
 

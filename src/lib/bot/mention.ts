@@ -12,9 +12,16 @@ export function isBotAddressed(params: {
   text: string;
   entities?: unknown;
   botUsername: string | null | undefined;
+  replyToFromUsername?: string | null;
+  replyToFromIsBot?: boolean;
 }): boolean {
   const bot = String(params.botUsername ?? '').trim().replace(/^@/, '').toLowerCase();
   if (!bot) return false;
+
+  // Reply на сообщение самого бота — тоже обращение к нему (даже без @упоминания).
+  const replyAuthor = String(params.replyToFromUsername ?? '').trim().replace(/^@/, '').toLowerCase();
+  if (params.replyToFromIsBot === true && replyAuthor === bot) return true;
+
   const entities = Array.isArray(params.entities) ? (params.entities as BotMentionEntity[]) : [];
   if (entities.length === 0) return false;
   const text = typeof params.text === 'string' ? params.text : '';

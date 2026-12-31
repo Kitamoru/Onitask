@@ -38,6 +38,36 @@ describe('isBotAddressed', () => {
     ).toBe(false);
   });
 
+  it('treats reply to the bot message as addressed without @mention', () => {
+    expect(
+      isBotAddressed({
+        text: 'сделай это',
+        entities: [],
+        botUsername: 'onitask_bot',
+        replyToFromUsername: 'Onitask_Bot',
+        replyToFromIsBot: true,
+      }),
+    ).toBe(true);
+    expect(
+      isBotAddressed({
+        text: 'сделай это',
+        entities: [],
+        botUsername: 'onitask_bot',
+        replyToFromUsername: 'other_bot',
+        replyToFromIsBot: true,
+      }),
+    ).toBe(false);
+    expect(
+      isBotAddressed({
+        text: 'сделай это',
+        entities: [],
+        botUsername: 'onitask_bot',
+        replyToFromUsername: 'onitask_bot',
+        replyToFromIsBot: false,
+      }),
+    ).toBe(false);
+  });
+
   it('returns false without entities or username', () => {
     expect(isBotAddressed({ text: '/chat', entities: [], botUsername: 'onitask_bot' })).toBe(false);
     expect(isBotAddressed({ text: '/chat', entities: undefined, botUsername: 'onitask_bot' })).toBe(false);

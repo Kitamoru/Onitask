@@ -170,6 +170,38 @@ describe('handleAssistantWebhook', () => {
     expect(worker.processAssistantQuestion).toHaveBeenCalledWith('q-1');
   });
 
+  it('includes replied-to message text in the assistant question', async () => {
+    const handled = await handleAssistantWebhook(
+      params({
+        message: {
+          message_id: 600,
+          text: '@onitask_bot сделай это',
+          from: { id: 425693173, is_bot: false },
+          chat: { id: -100500, type: 'supergroup' },
+          reply_to_message: {
+            message_id: 599,
+            text: 'Вызови задачу 109 @onitask_bot',
+            from: {
+              id: 425693173,
+              is_bot: false,
+              username: 'kitamoru',
+              first_name: 'Вадим',
+            },
+          },
+        },
+      }),
+    );
+    expect(handled).toBe(true);
+    const questionCall = vi.mocked(store.insertAssistantQuestion).mock.calls[0][0];
+    expect(questionCall.question).toContain('Ответ на сообщение от @kitamoru');
+    expect(questionCall.question).toContain('Вызови задачу 109');
+    expect(questionCall.question).toContain('Вопрос: сделай это');
+    expect(questionCall.metadata).toEqual(expect.objectContaining({ reply_context_included: true }));
+    expect(vi.mocked(store.insertAssistantUserMessage).mock.calls[0][0].content).toBe(
+      questionCall.question,
+    );
+  });
+
   it('refuses viewer or audience-mismatched worker without enqueue', async () => {
     vi.mocked(settings.resolveAssistantWorker).mockResolvedValue({
       worker: { id: 'w-2', role: 'viewer', display_name: 'Наблюдатель' },

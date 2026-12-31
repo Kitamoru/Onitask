@@ -39,6 +39,35 @@ export interface AssistantWebhookParams {
 
 const REFUSAL_TEXT = 'Ассистент доступен участникам доски.';
 const RATE_TEXT = '⏳ Слишком много вопросов — попробуйте чуть позже.';
+const MAX_REPLY_CONTEXT_CHARS = 1500;
+
+/** Контекст сообщения, на которое отвечает пользователь (reply/quote). */
+function extractReplyContext(message: any, botUsername: string | null): string | null {
+  const reply = message?.reply_to_message;
+  if (!reply) return null;
+  const quoteText = typeof message?.quote?.text === 'string' ? message.quote.text.trim() : '';
+  const replyText = typeof reply.text === 'string' ? reply.text.trim() : '';
+  const replyCaption = typeof reply.caption === 'string' ? reply.caption.trim() : '';
+  const raw = quoteText || replyText || replyCaption;
+  if (!raw) return null;
+
+  const cleaned = stripAssistantMention(raw, botUsername);
+  if (!cleaned) return null;
+
+  const author = reply.from;
+  const username =
+    typeof author?.username === 'string' && author.username ? '@' + author.username : '';
+  const fullName = [author?.first_name, author?.last_name]
+    .filter((part) => typeof part === 'string' && part.trim())
+    .join(' ');
+  const authorLabel = username || fullName || 'неизвестный автор';
+  const who = author?.is_bot ? authorLabel + ' (бот)' : authorLabel;
+  const clipped =
+    cleaned.length > MAX_REPLY_CONTEXT_CHARS
+      ? cleaned.slice(0, MAX_REPLY_CONTEXT_CHARS) + '…'
+      : cleaned;
+  return 'Ответ на сообщение от ' + who + ':\n«' + clipped + '»';
+}
 
 async function replyShort(
   params: AssistantWebhookParams,
@@ -78,16 +107,21 @@ export async function handleAssistantWebhook(params: AssistantWebhookParams): Pr
     return true;
   }
 
-  const question = stripAssistantMention(message.text, params.botUsername);
-  if (!question) return false;
+  const baseQuestion = stripAssistantMention(message.text, params.botUsername);
+  if (!baseQuestion) return false;
 
-  if (question.length > ASSISTANT_DEFAULTS.maxQuestionChars) {
+  if (baseQuestion.length > ASSISTANT_DEFAULTS.maxQuestionChars) {
     await replyShort(
       params,
       'Вопрос слишком длинный — сократите до ' + ASSISTANT_DEFAULTS.maxQuestionChars + ' символов.',
     );
     return true;
   }
+
+  const replyContext = extractReplyContext(message, params.botUsername);
+  const question = replyContext
+    ? replyContext + '\n\nВопрос: ' + baseQuestion
+    : baseQuestion;
 
   const resolved = await resolveAssistantWorker(workspaceId, userId);
   if (!resolved || !checkAssistantWorkerAllowed(resolved.worker, settings.audience)) {
@@ -156,7 +190,11 @@ export async function handleAssistantWebhook(params: AssistantWebhookParams): Pr
     audience: settings.audience,
     webEnabled: settings.web_enabled,
     filesEnabled: settings.files_enabled,
-    metadata: { reply_to_tg_message_id: replyToTgMessageId, user_message_id: userMessage.id },
+    metadata: {
+      reply_to_tg_message_id: replyToTgMessageId,
+      reply_context_included: Boolean(replyContext),
+      user_message_id: userMessage.id,
+    },
   });
   if (!inserted.ok) {
     if (!inserted.duplicate) {
