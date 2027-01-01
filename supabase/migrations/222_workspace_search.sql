@@ -36,7 +36,7 @@ RETURNS TABLE (
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = public, extensions
 AS $$
   WITH params AS (
     SELECT
@@ -68,7 +68,7 @@ AS $$
     c.author_name,
     c.created_at,
     GREATEST(
-      similarity(c.body, e.q),
+      extensions.similarity(c.body, e.q),
       CASE WHEN c.body ILIKE '%' || e.pattern || '%' THEN 1.0 ELSE 0.0 END
     ) AS score
   FROM task_comments c
@@ -77,7 +77,7 @@ AS $$
   JOIN escaped e ON TRUE
   WHERE c.workspace_id = p_workspace_id
     AND c.deleted_at IS NULL
-    AND (c.body ILIKE '%' || e.pattern || '%' OR similarity(c.body, e.q) > 0.15)
+    AND (c.body ILIKE '%' || e.pattern || '%' OR extensions.similarity(c.body, e.q) > 0.15)
   ORDER BY (c.body ILIKE '%' || e.pattern || '%') DESC, score DESC, c.created_at DESC
   LIMIT (SELECT lim FROM params);
 $$;
