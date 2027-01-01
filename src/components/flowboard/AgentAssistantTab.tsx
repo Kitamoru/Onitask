@@ -2,11 +2,15 @@
 
 /**
  * AgentAssistantTab — вкладка «Ассистент» в шите агента.
- * Управление одной активной связкой на доску, политикой, аудиторией,
- * веб/файлами и списком разрешённых чатов. Только owner/admin.
+ * Управление одной активной связкой на доску, политикой, доступом,
+ * аудиторией, веб/файлами и списком разрешённых чатов. Только owner/admin.
+ *
+ * Мобильные паттерны: поля высотой 40px и 16px текстом (без iOS-зума),
+ * крупные тач-таргеты для строк/чатов, нативные select со стрелкой,
+ * блокировка настроек до включения ассистента.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { Button, ToggleSwitch } from '@/components/ui/desk-ui';
 import type { AgentConnector } from '@/lib/api/agents';
 import {
@@ -39,10 +43,74 @@ const ERROR_MESSAGES: Record<string, string> = {
 
 const ACCESS_MODE_HINTS: Record<AssistantAccessMode, string> = {
   read_only: 'Только поиск и просмотр данных.',
-  edit: 'Чтение, создание задач, исправление полей и комментарии — в пределах прав спросившего.',
+  edit: 'Создание задач, правка полей и комментарии — в пределах прав спросившего.',
   edit_delete:
-    'То же + удаление задач, если у спросившего есть право удаления (с подтверждением в чате).',
+    'То же + удаление задач по правам спросившего, с подтверждением в чате.',
 };
+
+function SelectField({
+  label,
+  value,
+  onChange,
+  disabled,
+  hint,
+  children,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+  hint?: ReactNode;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const hintId = hint ? id + '-hint' : undefined;
+  return (
+    <div className="flex flex-col gap-2">
+      <label
+        htmlFor={id}
+        className="text-xs uppercase tracking-wide text-text-muted"
+      >
+        {label}
+      </label>
+      <div className="relative">
+        <select
+          id={id}
+          value={value}
+          disabled={disabled}
+          aria-describedby={hintId}
+          onChange={(event) => onChange(event.target.value)}
+          className="h-10 w-full appearance-none rounded-lg border border-line bg-surface pl-3 pr-10 text-base text-text outline-none transition-colors focus:border-[var(--color-line-strong)] disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {children}
+        </select>
+        <svg
+          className={`pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-text-muted ${
+            disabled ? 'opacity-50' : ''
+          }`}
+          width={16}
+          height={16}
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M4 6l4 4 4-4"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </div>
+      {hint && (
+        <p id={hintId} className="text-body-sm leading-snug text-text-muted">
+          {hint}
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function AgentAssistantTab({
   workspaceId,
@@ -100,8 +168,24 @@ export function AgentAssistantTab({
     setConfirmSwitch(false);
   }, [data, connector.id]);
 
-  const toggleChat = (chatId: number) => {
+  // Пока ассистент у этого агента не включён и не был активен, параметры
+  // сохранить нельзя — блокируем поля, чтобы не выглядело «редактируется,
+  // но кнопка недоступна».
+  const locked = !enabled && !initiallyActive;
+  const controlsDisabled = saving || locked;
+  const connectorBlocksEnable = !connectorUsable && !enabled;
+  const masterSwitchDisabled = saving || connectorBlocksEnable;
+  const rowStateClass = controlsDisabled
+    ? 'cursor-not-allowed'
+    : 'cursor-pointer transition-colors active:bg-white/[0.04]';
+
+  const markDirty = () => {
+    setError(null);
     setSavedNotice(false);
+  };
+
+  const toggleChat = (chatId: number) => {
+    markDirty();
     setChatIds((prev) => {
       const next = new Set(prev);
       if (next.has(chatId)) next.delete(chatId);
@@ -111,8 +195,7 @@ export function AgentAssistantTab({
   };
 
   const handleToggleEnabled = (next: boolean) => {
-    setError(null);
-    setSavedNotice(false);
+    markDirty();
     if (!next) {
       setEnabled(false);
       return;
@@ -173,10 +256,20 @@ export function AgentAssistantTab({
     void persist(true);
   };
 
+  const accessModeHint =
+    accessMode === 'read_only' || policy === 'kb_and_board' ? (
+      ACCESS_MODE_HINTS[accessMode]
+    ) : (
+      <>
+        {ACCESS_MODE_HINTS[accessMode]}{' '}
+        Изменения начнут работать при политике «База знаний + доска».
+      </>
+    );
+
   return (
     <div className="flex flex-col gap-5">
       {anotherActive && (
-        <div className="rounded-lg border border-line bg-surface p-3 text-body-sm text-text-muted">
+        <div className="rounded-lg border border-line bg-surface p-3 text-body-sm leading-snug text-text-muted">
           Сейчас ассистент включён у агента{' '}
           <b className="text-text">{anotherActive.agent_name}</b>. Включение переключит
           ассистента на «{connector.agent_name}».
@@ -184,34 +277,40 @@ export function AgentAssistantTab({
       )}
 
       {!connectorUsable && (
-        <div className="rounded-lg border border-line bg-surface p-3 text-body-sm text-text-muted">
+        <div className="rounded-lg border border-line bg-surface p-3 text-body-sm leading-snug text-text-muted">
           Подключение этого агента недоступно для ассистента: нужна модель и активное
           подключение (не приостановлено). Проверьте вкладку «Подключение».
         </div>
       )}
 
-      <div className="flex items-center justify-between gap-3 rounded-lg border border-line bg-surface p-3">
-        <div className="min-w-0">
+      <label
+        className={`flex min-h-[56px] items-center justify-between gap-3 rounded-lg border border-line bg-surface p-3 ${
+          masterSwitchDisabled
+            ? 'cursor-not-allowed'
+            : 'cursor-pointer transition-colors active:bg-white/[0.04]'
+        }`}
+      >
+        <div className={`min-w-0 ${connectorBlocksEnable ? 'opacity-50' : ''}`}>
           <div className="text-sm font-medium text-text">Ассистент активен</div>
-          <div className="text-body-sm text-text-muted">
+          <div className="text-body-sm leading-snug text-text-muted">
             Отвечает в выбранных чатах на @упоминание бота.
           </div>
         </div>
         <ToggleSwitch
           checked={enabled}
           onChange={handleToggleEnabled}
-          disabled={saving}
+          disabled={masterSwitchDisabled}
           label="Ассистент активен"
         />
-      </div>
+      </label>
 
       {confirmSwitch && anotherActive && (
         <div className="rounded-lg border border-line bg-surface p-3 text-body-sm text-text">
-          <p>
+          <p className="leading-snug">
             Ассистент уже включён у агента «{anotherActive.agent_name}». Переключить на
             «{connector.agent_name}»?
           </p>
-          <div className="mt-3 flex gap-2">
+          <div className="mt-3 grid grid-cols-2 gap-2">
             <Button variant="solid" type="button" disabled={saving} onClick={confirmSwitchNow}>
               Переключить
             </Button>
@@ -227,106 +326,86 @@ export function AgentAssistantTab({
         </div>
       )}
 
-      <label className="flex flex-col gap-2">
-        <span className="text-xs uppercase tracking-wide text-text-muted">Политика</span>
-        <select
-          value={policy}
-          disabled={saving}
-          onChange={(event) => {
-            setSavedNotice(false);
-            setPolicy(event.target.value as AssistantPolicy);
-          }}
-          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-text"
+      <SelectField
+        label="Политика"
+        value={policy}
+        disabled={controlsDisabled}
+        onChange={(value) => {
+          markDirty();
+          setPolicy(value as AssistantPolicy);
+        }}
+      >
+        <option value="kb_only">Только база знаний</option>
+        <option value="kb_and_board">База знаний + доска</option>
+      </SelectField>
+
+      <SelectField
+        label="Режим доступа"
+        value={accessMode}
+        disabled={controlsDisabled}
+        onChange={(value) => {
+          markDirty();
+          setAccessMode(value as AssistantAccessMode);
+        }}
+        hint={accessModeHint}
+      >
+        <option value="read_only">Только чтение</option>
+        <option value="edit">Чтение и исправления</option>
+        <option value="edit_delete">Чтение, исправления и удаление</option>
+      </SelectField>
+
+      <SelectField
+        label="Кто может спрашивать"
+        value={audience}
+        disabled={controlsDisabled}
+        onChange={(value) => {
+          markDirty();
+          setAudience(value as AssistantAudience);
+        }}
+      >
+        <option value="members">Участники доски</option>
+        <option value="admins">Только владелец и администратор</option>
+      </SelectField>
+
+      <div className="flex flex-col overflow-hidden rounded-lg border border-line bg-surface">
+        <label
+          className={`flex min-h-[56px] items-center justify-between gap-3 p-3 ${rowStateClass}`}
         >
-          <option value="kb_only">Только база знаний</option>
-          <option value="kb_and_board">База знаний + доска</option>
-        </select>
-      </label>
-
-      <label className="flex flex-col gap-2">
-        <span className="text-xs uppercase tracking-wide text-text-muted">Режим доступа</span>
-        <select
-          value={accessMode}
-          disabled={saving}
-          onChange={(event) => {
-            setSavedNotice(false);
-            setAccessMode(event.target.value as AssistantAccessMode);
-          }}
-          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-text"
-        >
-          <option value="read_only">Только чтение</option>
-          <option value="edit">Чтение и исправления</option>
-          <option value="edit_delete">Чтение, исправления и удаление</option>
-        </select>
-        <span className="text-body-sm text-text-muted">{ACCESS_MODE_HINTS[accessMode]}</span>
-        {accessMode !== 'read_only' && policy !== 'kb_and_board' && (
-          <span className="text-body-sm text-text-muted">
-            Изменения начнут работать при политике «База знаний + доска».
-          </span>
-        )}
-      </label>
-
-      {accessMode !== 'read_only' && policy === 'kb_and_board' && (
-        <div className="rounded-lg border border-line bg-surface p-3 text-body-sm text-text-muted">
-          Ассистент сможет вносить изменения в доску от имени спросившего. Действия ограничены
-          его правами и записываются в аудит
-          {accessMode === 'edit_delete'
-            ? '; удаление — только после подтверждения в чате.'
-            : '.'}
-        </div>
-      )}
-
-      <label className="flex flex-col gap-2">
-        <span className="text-xs uppercase tracking-wide text-text-muted">Кто может спрашивать</span>
-        <select
-          value={audience}
-          disabled={saving}
-          onChange={(event) => {
-            setSavedNotice(false);
-            setAudience(event.target.value as AssistantAudience);
-          }}
-          className="rounded-lg border border-line bg-surface px-3 py-2 text-sm text-text"
-        >
-          <option value="members">Участники доски (member / admin / owner)</option>
-          <option value="admins">Только owner / admin</option>
-        </select>
-      </label>
-
-      <div className="flex flex-col gap-3 rounded-lg border border-line bg-surface p-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
+          <div className={`min-w-0 ${controlsDisabled ? 'opacity-50' : ''}`}>
             <div className="text-sm font-medium text-text">Веб-поиск</div>
-            <div className="text-body-sm text-text-muted">
-              Разрешить web_search / web_fetch (Tavily и резервные источники).
+            <div className="text-body-sm leading-snug text-text-muted">
+              Разрешить web_search / web_fetch.
             </div>
           </div>
           <ToggleSwitch
             checked={webEnabled}
             onChange={(next) => {
-              setSavedNotice(false);
+              markDirty();
               setWebEnabled(next);
             }}
-            disabled={saving}
+            disabled={controlsDisabled}
             label="Веб-поиск"
           />
-        </div>
-        <div className="flex items-center justify-between gap-3 border-t border-line pt-3">
-          <div className="min-w-0">
+        </label>
+        <label
+          className={`flex min-h-[56px] items-center justify-between gap-3 border-t border-line p-3 ${rowStateClass}`}
+        >
+          <div className={`min-w-0 ${controlsDisabled ? 'opacity-50' : ''}`}>
             <div className="text-sm font-medium text-text">Сборка файлов</div>
-            <div className="text-body-sm text-text-muted">
-              xlsx, docx, pdf, pptx — файлы отправляются в этот чат, в задачу не пишутся.
+            <div className="text-body-sm leading-snug text-text-muted">
+              xlsx, docx, pdf, pptx — в чат, без записи в задачу.
             </div>
           </div>
           <ToggleSwitch
             checked={filesEnabled}
             onChange={(next) => {
-              setSavedNotice(false);
+              markDirty();
               setFilesEnabled(next);
             }}
-            disabled={saving}
+            disabled={controlsDisabled}
             label="Сборка файлов"
           />
-        </div>
+        </label>
       </div>
 
       <div className="flex flex-col gap-2">
@@ -334,33 +413,41 @@ export function AgentAssistantTab({
           Чаты, где разрешён ассистент
         </div>
         {data.chats.length === 0 ? (
-          <p className="text-body-sm text-text-muted">
+          <p className="text-body-sm leading-snug text-text-muted">
             Нет активных привязанных чатов. Привяжите чат командой /chat в группе.
           </p>
         ) : (
-          <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-3">
+          <div className="flex flex-col rounded-lg border border-line bg-surface p-2">
             {data.chats.map((chat) => {
               const id = Number(chat.chat_id);
               return (
-                <label key={id} className="flex items-center gap-3 text-body-sm text-text">
+                <label
+                  key={id}
+                  className={`flex min-h-[48px] items-center gap-3 rounded-md px-2 py-2 text-body-sm text-text ${rowStateClass} ${
+                    controlsDisabled ? 'opacity-50' : ''
+                  }`}
+                >
                   <input
                     type="checkbox"
                     checked={chatIds.has(id)}
-                    disabled={saving}
+                    disabled={controlsDisabled}
                     onChange={() => toggleChat(id)}
+                    className="h-5 w-5 shrink-0 accent-[var(--color-accent)]"
                   />
                   <span className="min-w-0 flex-1 truncate">
                     {chat.title || 'Чат ' + chat.chat_id}
                   </span>
-                  <span className="text-xs text-text-muted">{chat.chat_id}</span>
+                  <span className="shrink-0 text-body-xs tabular-nums text-text-muted">
+                    {chat.chat_id}
+                  </span>
                 </label>
               );
             })}
           </div>
         )}
-        <p className="text-body-sm text-text-muted">
-          Ответы ассистента видны всем участникам выбранных чатов, даже если они не входят в
-          доску. Действия ассистента ограничены выбранным режимом доступа и правами спросившего.
+        <p className="text-body-sm leading-snug text-text-muted">
+          Ответы видят все участники выбранных чатов. Действия ограничены режимом доступа и
+          правами спросившего.
         </p>
       </div>
 
@@ -369,27 +456,30 @@ export function AgentAssistantTab({
           {error}
         </p>
       )}
-      {savedNotice && <p className="text-body-sm text-text-muted">✓ Сохранено</p>}
+      {savedNotice && (
+        <p className="text-body-sm text-signal-green" role="status" aria-live="polite">
+          ✓ Сохранено
+        </p>
+      )}
+
+      {locked && connectorUsable && (
+        <p className="text-body-sm leading-snug text-text-muted">
+          Включите переключатель «Ассистент активен», чтобы настроить и сохранить параметры.
+        </p>
+      )}
 
       <Button
         variant="solid"
         type="button"
-        disabled={saving || (!enabled && !initiallyActive)}
+        disabled={saving || locked}
         onClick={() => void persist(enabled)}
       >
         {saving
           ? 'Сохраняем…'
-          : enabled
-            ? 'Сохранить'
-            : initiallyActive
-              ? 'Выключить ассистента'
-              : 'Сохранить'}
+          : !enabled && initiallyActive
+            ? 'Выключить ассистента'
+            : 'Сохранить'}
       </Button>
-      {!enabled && !initiallyActive && (
-        <p className="text-body-sm text-text-muted">
-          Включите переключатель «Ассистент активен», чтобы применить настройки.
-        </p>
-      )}
     </div>
   );
 }
