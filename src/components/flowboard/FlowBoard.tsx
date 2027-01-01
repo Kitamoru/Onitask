@@ -648,7 +648,7 @@ export function PersonCard({
           ))
         ) : (
           <p style={{ fontFamily: 'var(--font-family-display)', fontSize: 'var(--text-body-sm)', lineHeight: 'var(--text-body-sm-line)', color: 'var(--color-text-muted)' }}>
-            Нет активных задач
+            {type === 'agent' ? 'Нет активных задач' : 'Нет задач в работе или на проверке'}
           </p>
         )}
             </div>
