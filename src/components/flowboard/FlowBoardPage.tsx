@@ -228,7 +228,7 @@ function FlowBoardPageContent() {
   const [selectedTask, setSelectedTask] = useState<TaskEntity | null>(null);
   const [taskSheetHistory, setTaskSheetHistory] = useState<TaskEntity[]>([]);
   const [selectedWorker, setSelectedWorker] = useState<WorkerCardData | null>(null);
-  const [selectedAgent, setSelectedAgent] = useState<AgentCardData | null>(null);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   // FILE-03: deep-link «Обсудить задачу» → открыть вкладку «Комментарии»
   const [openTaskTab, setOpenTaskTab] = useState<'general' | 'comments'>('general');
   // SUB-01: подзадача, ради которой открыли карточку родителя (deep link из TG).
@@ -490,6 +490,7 @@ function FlowBoardPageContent() {
           velocityWindowDays: w.velocity_window_days,
           reworkCount: w.rework_count,
           reworkRate: w.rework_rate,
+          completedTaskCount: w.completed_task_count,
           throughput: w.throughput,
           pendingEscalations: w.pending_escalations,
           handoffCount: w.handoff_count,
@@ -502,6 +503,23 @@ function FlowBoardPageContent() {
         } as AgentCardData;
       });
   }, [metrics, tasks]);
+
+  // Держим id, а не снимок объекта: метрики обновляются каждые 30с, и открытый
+  // AgentSheet должен получать свежие throughput/эскалации/статус без переоткрытия.
+  const selectedAgent = useMemo<AgentCardData | null>(
+    () => (selectedAgentId ? agents.find((agent) => agent.id === selectedAgentId) ?? null : null),
+    [agents, selectedAgentId],
+  );
+
+  // Сброс выбранного агента при смене доски и если он пропал из метрик
+  // (деактивирован/удалён) — иначе шит может reopen-нуться позже сам.
+  useEffect(() => {
+    setSelectedAgentId(null);
+  }, [state.activeWorkspaceId]);
+
+  useEffect(() => {
+    if (selectedAgentId && !selectedAgent) setSelectedAgentId(null);
+  }, [selectedAgentId, selectedAgent]);
 
   // All assignable workers (humans + AI agents) for task assignment sheets
   const assignableWorkers = useMemo<WorkerCardData[]>(() => {
@@ -1243,7 +1261,11 @@ function FlowBoardPageContent() {
           currentUserRole={activeWs?.role}
           onColumnClick={handleColumnClick}
           onWorkerClick={handleWorkerClick}
-          onAgentClick={setSelectedAgent}
+          onAgentClick={(agent) => {
+            setSelectedAgentId(agent.id);
+            // Свежий статус сразу при открытии шита, не дожидаясь 30-секундного тика.
+            void refreshMetrics({ force: true });
+          }}
           onToggleView={toggleView}
         />
       )}
@@ -1479,14 +1501,14 @@ function FlowBoardPageContent() {
 
         <AgentSheet
           open={!!selectedAgent}
-          onClose={() => setSelectedAgent(null)}
+          onClose={() => setSelectedAgentId(null)}
           agent={selectedAgent}
           tasks={tasks}
           workspaceId={state.activeWorkspaceId ?? null}
           canManage={canRevoke}
           onSaved={() => refreshMetrics({ force: true })}
           onOpenTask={(taskId) => {
-            setSelectedAgent(null);
+            setSelectedAgentId(null);
             if (openTaskOnBoard(taskId, state.activeWorkspaceId)) return;
             void openTask({ taskId, workspaceId: state.activeWorkspaceId!, source: 'agent_sheet' });
           }}

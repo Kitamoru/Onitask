@@ -186,6 +186,107 @@ describe('buildFlowMetrics', () => {
     expect(result.riskBreakdown.escalations).toHaveLength(1);
   });
 
+  it('uses the configured velocity window as the agent throughput denominator', () => {
+    const now = new Date().toISOString();
+    const tenDaysAgo = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString();
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 14,
+      workers: [{ id: 'a-1', workspace_id: 'ws-1', type: 'agent', display_name: 'Bot', role: null, role_title: null }],
+      tasks: [
+        task({ id: 't-1', assigned_to: 'a-1', column: 'done', moved_to_column_at: now }),
+        task({ id: 't-2', assigned_to: 'a-1', column: 'done', moved_to_column_at: tenDaysAgo }),
+      ],
+    }));
+
+    expect(result.workers[0].completed_task_count).toBe(2);
+    expect(result.workers[0].throughput).toBe(0.1);
+    expect(result.workers[0].interpretation_hint).toBe('Мало завершённых задач: 2 за 14 дней (0.1/день)');
+  });
+
+  it('excludes agent tasks completed outside the configured window and reports no_tasks', () => {
+    const fifteenDaysAgo = new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString();
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 14,
+      workers: [{ id: 'a-1', workspace_id: 'ws-1', type: 'agent', display_name: 'Bot', role: null, role_title: null }],
+      tasks: [
+        task({ id: 't-old', assigned_to: 'a-1', column: 'done', moved_to_column_at: fifteenDaysAgo }),
+      ],
+    }));
+
+    expect(result.workers[0].completed_task_count).toBe(0);
+    expect(result.workers[0].throughput).toBe(0);
+    expect(result.workers[0].interpretation_hint).toBe('Нет задач в работе');
+  });
+
+  it('reports stopped for a low-throughput agent with pending escalation', () => {
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 14,
+      workers: [{ id: 'a-1', workspace_id: 'ws-1', type: 'agent', display_name: 'Bot', role: null, role_title: null }],
+      tasks: [
+        task({ id: 't-esc', assigned_to: 'a-1', column: 'in_progress', needs_human: true }),
+      ],
+    }));
+
+    expect(result.workers[0].pending_escalations).toBe(1);
+    expect(result.workers[0].interpretation_hint).toBe('Агент остановился: есть эскалации (1). Разблокируй задачи');
+  });
+
+  it('reports attention for pending escalation with normal throughput', () => {
+    const now = new Date().toISOString();
+    const done = Array.from({ length: 5 }, (_, i) =>
+      task({ id: 't-' + i, assigned_to: 'a-1', column: 'done', moved_to_column_at: now }),
+    );
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 7,
+      workers: [{ id: 'a-1', workspace_id: 'ws-1', type: 'agent', display_name: 'Bot', role: null, role_title: null }],
+      tasks: [...done, task({ id: 't-esc', assigned_to: 'a-1', column: 'in_progress', needs_human: true })],
+    }));
+
+    expect(result.workers[0].throughput).toBe(0.7);
+    expect(result.workers[0].interpretation_hint).toBe('Агенту нужны решения: эскалаций — 1');
+  });
+
+  it('reports stable for high throughput without escalations and low rework', () => {
+    const now = new Date().toISOString();
+    const done = Array.from({ length: 11 }, (_, i) =>
+      task({ id: 't-' + i, assigned_to: 'a-1', column: 'done', moved_to_column_at: now }),
+    );
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 7,
+      workers: [{ id: 'a-1', workspace_id: 'ws-1', type: 'agent', display_name: 'Bot', role: null, role_title: null }],
+      tasks: done,
+    }));
+
+    expect(result.workers[0].throughput).toBe(1.6);
+    expect(result.workers[0].interpretation_hint).toBe('Агент работает стабильно');
+  });
+
+  it('reports attention for high rework rate with a large enough sample', () => {
+    const now = new Date().toISOString();
+    const done = Array.from({ length: 3 }, (_, i) =>
+      task({ id: 't-' + i, assigned_to: 'a-1', column: 'done', moved_to_column_at: now }),
+    );
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 7,
+      workers: [{ id: 'a-1', workspace_id: 'ws-1', type: 'agent', display_name: 'Bot', role: null, role_title: null }],
+      tasks: done,
+      reworkRows: [{ task_id: 't-0', worker_id: 'a-1', from_column: 'review', to_column: 'in_progress', moved_at: now }],
+    }));
+
+    expect(result.workers[0].rework_count).toBe(1);
+    expect(result.workers[0].interpretation_hint).toBe('Много возвратов с ревью: 33% (1 из 3)');
+  });
+
+  it('warns when an agent has active tasks but no completions in the window', () => {
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 14,
+      workers: [{ id: 'a-1', workspace_id: 'ws-1', type: 'agent', display_name: 'Bot', role: null, role_title: null }],
+      tasks: [task({ id: 't-work', assigned_to: 'a-1', column: 'in_progress' })],
+    }));
+
+    expect(result.workers[0].interpretation_hint).toBe('Есть активные задачи, но за 14 дней нет завершённых — проверь, не застряли ли');
+  });
+
   it('passes the user status through for humans and clears it for agents', () => {
     const result = buildFlowMetrics(baseInput({
       workers: [

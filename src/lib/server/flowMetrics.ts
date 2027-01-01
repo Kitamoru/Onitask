@@ -7,6 +7,7 @@ import type {
   WorkerMetricData,
 } from '@/types/flowboard';
 import { normalizeStoryPointsConfig } from '@/lib/storyPoints';
+import { deriveAgentStatus, resolveAgentWindowDays } from '@/lib/agentStatus';
 
 export interface FlowMetricsTask {
   id: string;
@@ -195,7 +196,7 @@ export function buildFlowMetrics(input: BuildFlowMetricsInput): FlowMetricsRespo
     ? input.workers.filter((worker) => worker.workspace_id === input.workspaceId)
     : input.workers;
   const enrichmentByTask = new Map((input.enrichmentRows ?? []).map((row) => [row.task_id, row.story_points]));
-  const velocityWindowDays = input.velocityWindowDays ?? 14;
+  const velocityWindowDays = resolveAgentWindowDays(input.velocityWindowDays);
   const velocityCutoff = new Date(Date.now() - velocityWindowDays * 24 * 60 * 60 * 1000);
   const reworkTasksByWorker = new Map<string, Set<string>>();
   for (const row of input.reworkRows ?? []) {
@@ -229,13 +230,22 @@ export function buildFlowMetrics(input: BuildFlowMetricsInput): FlowMetricsRespo
     const handoffCount = scopedTasks.filter(
       (task) => task.handoff_to === worker.id && task.column !== 'done',
     ).length;
-    const throughput = worker.type === 'agent' ? Math.round((completedTaskCount / 7) * 10) / 10 : undefined;
+    const activeTaskCount = worker.type === 'agent'
+      ? scopedTasks.filter((task) => task.assigned_to === worker.id && task.column !== 'done').length
+      : 0;
+    const throughput = worker.type === 'agent'
+      ? Math.round((completedTaskCount / velocityWindowDays) * 10) / 10
+      : undefined;
     const interpretationHint = worker.type === 'agent'
-      ? (throughput !== undefined && throughput < 0.5 && pendingAgentEscalations > 0
-          ? 'Агент остановился. Разблокируй задачи'
-          : throughput !== undefined && throughput >= 1.5 && reworkRate <= 0.15 && pendingAgentEscalations === 0
-            ? 'Агент работает стабильно'
-            : 'Агент работает, но есть вопросы. Проверь эскалации')
+      ? deriveAgentStatus({
+          completedTasks: completedTaskCount,
+          windowDays: velocityWindowDays,
+          throughput: throughput ?? 0,
+          reworkCount,
+          reworkRate,
+          pendingEscalations: pendingAgentEscalations,
+          activeTasks: activeTaskCount,
+        }).hint
       : undefined;
     return {
       id: worker.id,

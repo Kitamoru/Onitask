@@ -90,7 +90,9 @@ export interface AgentCardData {
   reworkCount?: number;
   /** Rework rate relative to completed tasks in the velocity window */
   reworkRate?: number;
-  /** Story points per day over the configured window (agent status) */
+  /** Completed tasks in the configured velocity window (agent status) */
+  completedTaskCount?: number;
+  /** Tasks per day over the configured velocity window (agent status) */
   throughput?: number;
   /** Pending escalation count (agent status) */
   pendingEscalations?: number;

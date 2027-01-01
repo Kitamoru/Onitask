@@ -7,6 +7,7 @@ import { Button, Segments, TextInput } from '@/components/ui/desk-ui';
 import { listAgents, revokeAgent, updateAgent, type AgentConnector } from '@/lib/api/agents';
 import { getAssistantSettings, type AssistantSettingsData } from '@/lib/api/assistant';
 import { AgentAssistantTab } from './AgentAssistantTab';
+import { formatDaysRu, resolveAgentWindowDays } from '@/lib/agentStatus';
 import type { AgentCardData, TaskEntity } from '@/types/flowboard';
 
 export type AgentSheetTab = 'status' | 'connection' | 'assistant';
@@ -60,6 +61,10 @@ export function AgentSheet({
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState('');
 
+  // Живые метрики обновляют объект agent каждые 30с — эффекты ниже должны
+  // реагировать только на смену агента/открытие, иначе форма и вкладка сбрасываются.
+  const agentId = agent?.id ?? null;
+
   useEffect(() => {
     if (!open) return;
     setTab('status');
@@ -68,21 +73,21 @@ export function AgentSheet({
     setError(null);
     setApiKey('');
     setConnector(null);
-    if (!agent) return;
+    if (!agentId) return;
 
     setLoading(true);
     void listAgents(workspaceId ?? undefined).then((result) => {
       if (result.error) {
         setError(result.message ?? 'Не удалось загрузить подключение агента.');
       } else {
-        setConnector(result.data?.find((item) => item.worker_id === agent.id) ?? null);
+        setConnector(result.data?.find((item) => item.worker_id === agentId) ?? null);
       }
       setLoading(false);
     });
-  }, [agent, open, workspaceId]);
+  }, [agentId, open, workspaceId]);
 
   useEffect(() => {
-    if (!open || !agent || !workspaceId || !canManage) {
+    if (!open || !agentId || !workspaceId || !canManage) {
       setAssistantData(null);
       return;
     }
@@ -95,7 +100,7 @@ export function AgentSheet({
     return () => {
       cancelled = true;
     };
-  }, [agent, open, workspaceId, canManage]);
+  }, [agentId, open, workspaceId, canManage]);
 
   useEffect(() => {
     if (connector) {
@@ -123,6 +128,13 @@ export function AgentSheet({
   const handoffTasks = agent
     ? tasks.filter((task) => task.handoff_to === agent.id && task.column !== 'done')
     : [];
+  const metricsWindowDays = resolveAgentWindowDays(agent?.velocityWindowDays);
+  const completedTasksCount = agent?.completedTaskCount ?? 0;
+  const reworkPercent = Math.round((agent?.reworkRate ?? 0) * 100);
+  const reworkValue =
+    completedTasksCount > 0
+      ? `${reworkPercent}% (${agent?.reworkCount ?? 0} из ${completedTasksCount})`
+      : '0%';
 
   const save = async () => {
     if (!connector) return;
@@ -231,11 +243,13 @@ export function AgentSheet({
                 {agent.interpretationHint ?? 'Нет данных для интерпретации.'}
               </div>
               <section className="rounded-lg border border-line bg-surface p-3">
-                <h3 className="mb-2 text-sm font-medium text-text">Метрики · 7 дней</h3>
+                <h3 className="mb-2 text-sm font-medium text-text">
+                  Метрики · {formatDaysRu(metricsWindowDays)}
+                </h3>
                 <div className="grid grid-cols-2 gap-3 text-body-sm text-text-muted">
                   <span>Задач/день: <b className="text-text">{agent.throughput ?? 0}</b></span>
-                  <span>Возвраты: <b className="text-text">{agent.reworkCount ?? 0}</b></span>
-                  <span>В очереди: <b className="text-text">{activeTasks.length}</b></span>
+                  <span>Возвраты: <b className="text-text">{reworkValue}</b></span>
+                  <span>Активные: <b className="text-text">{activeTasks.length}</b></span>
                   <span>Эскалации: <b className="text-text">{agent.pendingEscalations ?? 0}</b></span>
                 </div>
               </section>

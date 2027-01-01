@@ -99,7 +99,9 @@ export interface AgentCardData {
   reworkCount?: number;
   /** Rework rate relative to completed tasks in the velocity window */
   reworkRate?: number;
-  /** Story points per day over the configured window (agent status) */
+  /** Completed tasks in the configured velocity window (agent status) */
+  completedTaskCount?: number;
+  /** Tasks per day over the configured velocity window (agent status) */
   throughput?: number;
   /** Pending escalation count (agent status) */
   pendingEscalations?: number;
@@ -628,7 +630,7 @@ export function PersonCard({
                 <span style={{ fontFamily: 'var(--font-family-display)', fontSize: 'var(--text-body-sm)', color: 'var(--color-text-primary)' }}>{type === 'agent' ? agentThroughput : spPerDay}</span>
                 <span style={{ fontFamily: 'var(--font-family-display)', fontSize: 'var(--text-body-sm)', color: 'var(--color-text-muted)' }}>{type === 'agent' ? 'задач/д' : 'SP/д'}</span>
                 <span style={{ fontFamily: 'var(--font-family-display)', fontSize: 'var(--text-body-sm)', color: 'var(--color-text-muted)' }}>•</span>
-                <span style={{ fontFamily: 'var(--font-family-display)', fontSize: 'var(--text-body-sm)', color: 'var(--color-text-primary)' }}>{type === 'agent' ? '7д' : `${activeDays}д`}</span>
+                <span style={{ fontFamily: 'var(--font-family-display)', fontSize: 'var(--text-body-sm)', color: 'var(--color-text-primary)' }}>{`${activeDays}д`}</span>
               </>
             ) : null}
           </div>
