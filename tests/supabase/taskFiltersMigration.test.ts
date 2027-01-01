@@ -74,11 +74,13 @@ describe('192_search_involved_worker_filter.sql + парсер', () => {
     expect(sql).toContain('cardinality(v_people) > 0');
   });
 
-  it('route /api/search использует parseSearchQuery и combinedFilters', () => {
+  it('route /api/search использует общий серверный поиск (tasksSearch)', () => {
     const route = read('src/app/api/search/route.ts');
-    expect(route).toContain('parseSearchQuery(query, {');
-    expect(route).toContain('mergeTaskFilters(filters, parsedQuery.filters)');
-    expect(route).toContain('p_query: effectiveQuery');
-    expect(route).toContain('p_filters: combinedFilters');
+    expect(route).toContain("from '@/lib/server/search/tasksSearch'");
+    const helper = read('src/lib/server/search/tasksSearch.ts');
+    expect(helper).toContain('parseSearchQuery(query, {');
+    expect(helper).toContain('mergeTaskFilters(parsedFilters.filters, parsedQuery.filters)');
+    expect(helper).toContain('p_query: effectiveQuery');
+    expect(helper).toContain('p_filters: combinedFilters');
   });
 });

@@ -21,6 +21,20 @@ const mockOpsAckCore = vi.hoisted(() => vi.fn());
 const mockOpsNackCore = vi.hoisted(() => vi.fn());
 const mockSearchDocs = vi.hoisted(() => vi.fn());
 const mockGetDoc = vi.hoisted(() => vi.fn());
+const mockQueryBoardAnalytics = vi.hoisted(() => vi.fn());
+const mockCreateReport = vi.hoisted(() => vi.fn());
+const mockSaveReport = vi.hoisted(() => vi.fn());
+const mockListReports = vi.hoisted(() => vi.fn());
+const mockScheduleReport = vi.hoisted(() => vi.fn());
+const mockListReportSchedules = vi.hoisted(() => vi.fn());
+const mockCancelReportSchedule = vi.hoisted(() => vi.fn());
+const mockGetTaskRelations = vi.hoisted(() => vi.fn());
+const mockSearchWorkspace = vi.hoisted(() => vi.fn());
+const mockReadTaskAttachment = vi.hoisted(() => vi.fn());
+const mockGetSprints = vi.hoisted(() => vi.fn());
+const mockGetActiveSprint = vi.hoisted(() => vi.fn());
+const mockGetSprintReport = vi.hoisted(() => vi.fn());
+const mockSuggestSprintScope = vi.hoisted(() => vi.fn());
 const mockAttachTaskFile = vi.hoisted(() => vi.fn());
 const mockUpdateDocSection = vi.hoisted(() => vi.fn());
 
@@ -46,6 +60,22 @@ vi.mock('@core/domain/agent/addRelation', () => ({ addRelation: mockAddRelation 
 vi.mock('@core/domain/agent/removeRelation', () => ({ removeRelation: mockRemoveRelation }));
 vi.mock('@core/domain/agent/searchDocs', () => ({ searchDocs: mockSearchDocs }));
 vi.mock('@core/domain/agent/getDoc', () => ({ getDoc: mockGetDoc }));
+vi.mock('@core/domain/agent/queryBoardAnalytics', () => ({ queryBoardAnalytics: mockQueryBoardAnalytics }));
+vi.mock('@core/domain/agent/createReport', () => ({ createReport: mockCreateReport }));
+vi.mock('@core/domain/agent/saveReport', () => ({ saveReport: mockSaveReport }));
+vi.mock('@core/domain/agent/listReports', () => ({ listReports: mockListReports }));
+vi.mock('@core/domain/agent/scheduleReport', () => ({ scheduleReport: mockScheduleReport }));
+vi.mock('@core/domain/agent/listReportSchedules', () => ({ listReportSchedules: mockListReportSchedules }));
+vi.mock('@core/domain/agent/cancelReportSchedule', () => ({ cancelReportSchedule: mockCancelReportSchedule }));
+vi.mock('@core/domain/agent/getTaskRelations', () => ({ getTaskRelations: mockGetTaskRelations }));
+vi.mock('@core/domain/agent/searchWorkspace', () => ({ searchWorkspace: mockSearchWorkspace }));
+vi.mock('@core/domain/agent/readTaskAttachment', () => ({ readTaskAttachment: mockReadTaskAttachment }));
+vi.mock('@core/domain/agent/sprintTools', () => ({
+  getSprints: mockGetSprints,
+  getActiveSprint: mockGetActiveSprint,
+  getSprintReport: mockGetSprintReport,
+  suggestSprintScope: mockSuggestSprintScope,
+}));
 vi.mock('@core/domain/agent/attachTaskFile', () => ({ attachTaskFile: mockAttachTaskFile }));
 vi.mock('@core/domain/agent/updateDocSection', () => ({ updateDocSection: mockUpdateDocSection }));
 vi.mock('@core/shared/opsTools', () => ({
@@ -245,6 +275,16 @@ describe('MCP: аннотации инструментов', () => {
       'get_agent_status',
       'search_docs',
       'get_doc',
+      'query_board_analytics',
+      'list_reports',
+      'list_report_schedules',
+      'get_task_relations',
+      'search_workspace',
+      'read_task_attachment',
+      'get_sprints',
+      'get_active_sprint',
+      'get_sprint_report',
+      'suggest_sprint_scope',
     ];
     for (const name of readOnly) {
       const tool = tools.find((item) => item.name === name);
@@ -306,6 +346,209 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
     expect(validateAgainst(schema, payload.result.structuredContent)).toEqual([]);
   });
 
+  it('схема query_board_analytics описывает реальный ответ', async () => {
+    const tools = await toolsList();
+    const schema = tools.find((tool) => tool.name === 'query_board_analytics')?.outputSchema;
+    expect(schema, 'схема объявлена').toBeTruthy();
+    const result = {
+      success: true,
+      workspace_id: 'ws-1',
+      generated_at: '2027-01-01T00:00:00.000Z',
+      timezone: 'UTC',
+      data_as_of: '2027-01-01T00:00:00.000Z',
+      period: {
+        type: 'last_7_days',
+        from: '2026-12-26T00:00:00.000Z',
+        to: '2027-01-02T00:00:00.000Z',
+        label: 'Последние 7 дней (UTC)',
+        sprint_id: null,
+      },
+      comparison_period: null,
+      metrics: { wip: { value: 2, unit: 'tasks' } },
+      comparison: null,
+      groups: null,
+      warnings: [],
+      definitions: { wip: 'Задачи в колонке in_progress' },
+    };
+    mockQueryBoardAnalytics.mockResolvedValue(result);
+    const response = await POST(
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 4,
+          method: 'tools/call',
+          params: { name: 'query_board_analytics', arguments: { metrics: ['wip'] } },
+        },
+        { 'mcp-protocol-version': '2025-06-18' },
+      ),
+    );
+    const payload = (await response.json()) as { result?: { structuredContent?: unknown } };
+    expect(payload.result?.structuredContent).toEqual(result);
+    expect(validateAgainst(schema, payload.result?.structuredContent)).toEqual([]);
+    expect(mockQueryBoardAnalytics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: expect.objectContaining({ workspaceId: 'ws-1' }),
+        agentName: 'TestAgent',
+        metrics: ['wip'],
+      }),
+    );
+  });
+  it('схема create_report описывает реальный ответ', async () => {
+    const tools = await toolsList();
+    const schema = tools.find((tool) => tool.name === 'create_report')?.outputSchema;
+    expect(schema, 'схема объявлена').toBeTruthy();
+    const result = {
+      success: true,
+      title: 'Недельный дайджест',
+      format: 'xlsx',
+      delivered_format: 'chat',
+      markdown: 'Недельный дайджест',
+      summary: { period: {}, kpis: [], tables: [], warnings: [] },
+      file: null,
+    };
+    mockCreateReport.mockResolvedValue(result);
+    const response = await POST(
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 5,
+          method: 'tools/call',
+          params: { name: 'create_report', arguments: { template_id: 'weekly_digest' } },
+        },
+        { 'mcp-protocol-version': '2025-06-18' },
+      ),
+    );
+    const payload = (await response.json()) as { result?: { structuredContent?: unknown } };
+    expect(payload.result?.structuredContent).toEqual(result);
+    expect(validateAgainst(schema, payload.result?.structuredContent)).toEqual([]);
+    expect(mockCreateReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: expect.objectContaining({ workspaceId: 'ws-1' }),
+        template_id: 'weekly_digest',
+      }),
+    );
+  });
+  it('схема schedule_report описывает реальный ответ', async () => {
+    const tools = await toolsList();
+    const schema = tools.find((tool) => tool.name === 'schedule_report')?.outputSchema;
+    expect(schema, 'схема объявлена').toBeTruthy();
+    const result = {
+      success: true,
+      schedule: {
+        id: 's1',
+        workspace_id: 'ws-1',
+        report_id: 'r1',
+        chat_id: 555,
+        message_thread_id: null,
+        format: 'chat',
+        frequency: 'daily',
+        day_of_week: null,
+        day_of_month: null,
+        time_of_day: '09:00',
+        timezone: 'UTC',
+        enabled: true,
+        next_run_at: '2027-01-16T09:00:00.000Z',
+        last_run_at: null,
+        last_status: null,
+        last_error: null,
+        attempts: 0,
+        created_by: 'w1',
+        created_at: '2027-01-15T10:00:00.000Z',
+        updated_at: '2027-01-15T10:00:00.000Z',
+      },
+    };
+    mockScheduleReport.mockResolvedValue(result);
+    const response = await POST(
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 6,
+          method: 'tools/call',
+          params: {
+            name: 'schedule_report',
+            arguments: { report_id: 'r1', chat_id: 555, frequency: 'daily', time_of_day: '09:00' },
+          },
+        },
+        { 'mcp-protocol-version': '2025-06-18' },
+      ),
+    );
+    const payload = (await response.json()) as { result?: { structuredContent?: unknown } };
+    expect(payload.result?.structuredContent).toEqual(result);
+    expect(validateAgainst(schema, payload.result?.structuredContent)).toEqual([]);
+    expect(mockScheduleReport).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: expect.objectContaining({ workspaceId: 'ws-1' }),
+        report_id: 'r1',
+        chat_id: 555,
+        frequency: 'daily',
+        time_of_day: '09:00',
+      }),
+    );
+  });
+  it('схема search_workspace описывает реальный ответ', async () => {
+    const tools = await toolsList();
+    const schema = tools.find((tool) => tool.name === 'search_workspace')?.outputSchema;
+    expect(schema, 'схема объявлена').toBeTruthy();
+    const result = {
+      success: true,
+      items: [{ entity: 'task', id: 't1', title: 'T', snippet: null, score: 1 }],
+      counts_by_entity: { task: 1 },
+      truncated: false,
+      warnings: [],
+    };
+    mockSearchWorkspace.mockResolvedValue(result);
+    const response = await POST(
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 7,
+          method: 'tools/call',
+          params: { name: 'search_workspace', arguments: { query: 'релиз' } },
+        },
+        { 'mcp-protocol-version': '2025-06-18' },
+      ),
+    );
+    const payload = (await response.json()) as { result?: { structuredContent?: unknown } };
+    expect(payload.result?.structuredContent).toEqual(result);
+    expect(validateAgainst(schema, payload.result?.structuredContent)).toEqual([]);
+    expect(mockSearchWorkspace).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: expect.objectContaining({ workspaceId: 'ws-1' }),
+        query: 'релиз',
+      }),
+    );
+  });
+  it('схема get_sprints описывает реальный ответ', async () => {
+    const tools = await toolsList();
+    const schema = tools.find((tool) => tool.name === 'get_sprints')?.outputSchema;
+    expect(schema, 'схема объявлена').toBeTruthy();
+    const result = {
+      success: true,
+      sprints: [{ id: 'sp-1', name: 'Sprint', status: 'active' }],
+      total: 1,
+    };
+    mockGetSprints.mockResolvedValue(result);
+    const response = await POST(
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 8,
+          method: 'tools/call',
+          params: { name: 'get_sprints', arguments: { status: 'active' } },
+        },
+        { 'mcp-protocol-version': '2025-06-18' },
+      ),
+    );
+    const payload = (await response.json()) as { result?: { structuredContent?: unknown } };
+    expect(payload.result?.structuredContent).toEqual(result);
+    expect(validateAgainst(schema, payload.result?.structuredContent)).toEqual([]);
+    expect(mockGetSprints).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: expect.objectContaining({ workspaceId: 'ws-1' }),
+        status: 'active',
+      }),
+    );
+  });
   it('схема create_task описывает реальный ответ', async () => {
     const tools = await toolsList();
     const schema = tools.find((tool) => tool.name === 'create_task')?.outputSchema;

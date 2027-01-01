@@ -47,6 +47,11 @@ export const DOMAIN_ERROR_MATRIX: Readonly<Record<string, DomainErrorPolicy>> = 
     retryable: false,
     suggested_action: 'Only markdown documents support section updates; choose a markdown document.',
   },
+  unsupported_attachment_type: {
+    retryable: false,
+    suggested_action:
+      'This attachment format is not supported for reading (supported: txt, md, csv, json, log, xlsx, docx, pptx). Ask for another file or download it.',
+  },
   document_id_required: {
     retryable: false,
     suggested_action: 'Pass document_id from search_docs/get_doc; the workspace already has documents.',

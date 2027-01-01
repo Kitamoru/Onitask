@@ -32,6 +32,22 @@ describe('assistant policy', () => {
     expect(board).toContain('find_tasks');
     expect(board).toContain('get_tasks_by_column');
     expect(board).toContain('get_task_context');
+    expect(board).toContain('get_task_comments');
+    expect(board).toContain('get_subtasks');
+    expect(board).toContain('get_task_relations');
+    expect(board).toContain('search_workspace');
+    expect(board).toContain('read_task_attachment');
+    expect(board).toContain('get_sprints');
+    expect(board).toContain('get_active_sprint');
+    expect(board).toContain('get_sprint_report');
+    expect(board).toContain('suggest_sprint_scope');
+    expect(board).toContain('query_board_analytics');
+    expect(board).toContain('create_report');
+    expect(board).toContain('save_report');
+    expect(board).toContain('list_reports');
+    expect(board).toContain('schedule_report');
+    expect(board).toContain('list_report_schedules');
+    expect(board).toContain('cancel_report_schedule');
     expect(board).not.toContain('get_workspace_settings');
     expect(board).not.toContain('web_search');
     expect(board).not.toContain('create_xlsx');
@@ -55,6 +71,22 @@ describe('assistant policy', () => {
     expect(readOnly).not.toContain('update_task');
     expect(readOnly).not.toContain('add_comment');
     expect(readOnly).not.toContain('delete_task');
+    expect(readOnly).toContain('query_board_analytics');
+    expect(readOnly).toContain('get_task_comments');
+    expect(readOnly).toContain('get_subtasks');
+    expect(readOnly).toContain('get_task_relations');
+    expect(readOnly).toContain('search_workspace');
+    expect(readOnly).toContain('read_task_attachment');
+    expect(readOnly).toContain('get_sprints');
+    expect(readOnly).toContain('get_active_sprint');
+    expect(readOnly).toContain('get_sprint_report');
+    expect(readOnly).toContain('suggest_sprint_scope');
+    expect(readOnly).toContain('create_report');
+    expect(readOnly).toContain('save_report');
+    expect(readOnly).toContain('list_reports');
+    expect(readOnly).toContain('schedule_report');
+    expect(readOnly).toContain('list_report_schedules');
+    expect(readOnly).toContain('cancel_report_schedule');
 
     const edit = getAssistantToolAllowlist({
       policy: 'kb_and_board',
@@ -80,6 +112,7 @@ describe('assistant policy', () => {
       accessMode: 'edit_delete',
     });
     expect(kbOnly).toEqual(['search_docs', 'get_doc']);
+    expect(kbOnly).not.toContain('query_board_analytics');
   });
 
   it('detects group chat types', () => {

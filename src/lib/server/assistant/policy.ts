@@ -60,6 +60,22 @@ export const ASSISTANT_TOOL_NAMES = [
   'find_tasks',
   'get_tasks_by_column',
   'get_task_context',
+  'get_task_comments',
+  'get_subtasks',
+  'get_task_relations',
+  'search_workspace',
+  'read_task_attachment',
+  'get_sprints',
+  'get_active_sprint',
+  'get_sprint_report',
+  'suggest_sprint_scope',
+  'query_board_analytics',
+  'create_report',
+  'save_report',
+  'list_reports',
+  'schedule_report',
+  'list_report_schedules',
+  'cancel_report_schedule',
   'create_task',
   'update_task',
   'add_comment',
@@ -83,7 +99,7 @@ export function getAssistantToolAllowlist(params: {
   const names: AssistantToolName[] = ['search_docs', 'get_doc'];
   const accessMode = params.accessMode ?? 'read_only';
   if (params.policy === 'kb_and_board') {
-    names.push('find_tasks', 'get_tasks_by_column', 'get_task_context');
+    names.push('find_tasks', 'get_tasks_by_column', 'get_task_context', 'get_task_comments', 'get_subtasks', 'get_task_relations', 'search_workspace', 'read_task_attachment', 'get_sprints', 'get_active_sprint', 'get_sprint_report', 'suggest_sprint_scope', 'query_board_analytics', 'create_report', 'save_report', 'list_reports', 'schedule_report', 'list_report_schedules', 'cancel_report_schedule');
     if (accessMode === 'edit' || accessMode === 'edit_delete') {
       names.push('create_task', 'update_task', 'add_comment');
     }
