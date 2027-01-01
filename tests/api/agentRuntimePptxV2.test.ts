@@ -463,7 +463,7 @@ describe('create_pptx v2: изображения и таймауты', () => {
     );
     const resolveHosts = vi.fn(async () => ['93.184.216.34']);
     const render = vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
-    const tool = createPptxTool({ render, fetchImpl: fetchImpl as never, resolveHosts });
+    const tool = createPptxTool({ render, fetchPinnedImpl: fetchImpl as never, resolveHosts });
     const res = await tool.execute!(ctx as never, {
       title: 'T',
       filename: 't.pptx',
@@ -472,6 +472,7 @@ describe('create_pptx v2: изображения и таймауты', () => {
     expect(res.ok).toBe(true);
     expect(resolveHosts).toHaveBeenCalledWith('example.com');
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect((fetchImpl.mock.calls[0] as unknown[])[2]).toEqual(['93.184.216.34']);
     const buildInput = (render.mock.calls[0] as unknown[])[0] as { slideImages?: Record<number, string> };
     expect(buildInput.slideImages?.[0]).toBe(PNG_DATA_URI);
   });
@@ -482,7 +483,7 @@ describe('create_pptx v2: изображения и таймауты', () => {
       new Response(PNG_BYTES, { status: 200, headers: { 'content-type': 'image/png' } }),
     );
     const render = vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x03, 0x04]));
-    const literalTool = createPptxTool({ render, fetchImpl: fetchImpl as never });
+    const literalTool = createPptxTool({ render, fetchPinnedImpl: fetchImpl as never });
     const literal = await literalTool.execute!(ctx as never, {
       title: 'T',
       filename: 't.pptx',
@@ -494,7 +495,7 @@ describe('create_pptx v2: изображения и таймауты', () => {
 
     const dnsTool = createPptxTool({
       render,
-      fetchImpl: fetchImpl as never,
+      fetchPinnedImpl: fetchImpl as never,
       resolveHosts: async () => ['10.0.0.5'],
     });
     const dns = await dnsTool.execute!(ctx as never, {
@@ -536,7 +537,7 @@ describe('create_pptx v2: изображения и таймауты', () => {
 
     const networkTool = createPptxTool({
       render,
-      fetchImpl: (async () => {
+      fetchPinnedImpl: (async () => {
         throw new TypeError('network down');
       }) as never,
       resolveHosts: async () => ['93.184.216.34'],

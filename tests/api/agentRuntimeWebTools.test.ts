@@ -52,6 +52,14 @@ describe('web_search / web_fetch: валидация и SSRF-защита', () =
     expect(validateWebFetchArgs({ url: 'http://169.254.169.254/latest/meta-data' }).ok).toBe(false);
     expect(validateWebFetchArgs({ url: 'http://192.168.1.1/' }).ok).toBe(false);
     expect(validateWebFetchArgs({ url: 'http://[::1]/' }).ok).toBe(false);
+    expect(validateWebFetchArgs({ url: 'http://198.18.0.1/' }).ok).toBe(false);
+    expect(validateWebFetchArgs({ url: 'http://192.0.2.1/' }).ok).toBe(false);
+    expect(validateWebFetchArgs({ url: 'http://198.51.100.1/' }).ok).toBe(false);
+    expect(validateWebFetchArgs({ url: 'http://203.0.113.1/' }).ok).toBe(false);
+    expect(validateWebFetchArgs({ url: 'http://[64:ff9b::1]/' }).ok).toBe(false);
+    expect(validateWebFetchArgs({ url: 'http://[2002::1]/' }).ok).toBe(false);
+    expect(validateWebFetchArgs({ url: 'http://[2001:db8::1]/' }).ok).toBe(false);
+    expect(validateWebFetchArgs({ url: 'http://localhost./' }).ok).toBe(false);
     expect(validateWebFetchArgs({ url: 'https://user:pass@example.com/' }).ok).toBe(false);
     expect(validateWebFetchArgs({ url: 'https://example.com/page', max_chars: 100 }).ok).toBe(false);
     expect(validateWebFetchArgs({ url: 'https://example.com/page', max_chars: 800 })).toEqual({
@@ -349,10 +357,14 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     '<body><script>alert(1)</script><h1>Мандарины</h1>',
     '<p>Цена: 150&nbsp;руб.</p><p>' + 'а'.repeat(700) + '</p></body></html>',
   ].join('');
+  const PUBLIC_HOSTS = async () => ['93.184.216.34'];
 
   it('возвращает очищенный текст, title и уважает max_chars + недоверенную метку', async () => {
     const fetchMock = vi.fn(async () => htmlResponse(PAGE_HTML));
-    const tool = createWebFetchTool({ fetchImpl: fetchMock as unknown as typeof fetch });
+    const tool = createWebFetchTool({
+      fetchPinnedImpl: fetchMock as never,
+      resolveHosts: PUBLIC_HOSTS,
+    });
     const res = await tool.execute!(makeCtx() as never, { url: 'https://shop.example/prices', max_chars: 500 });
     expect(res.ok).toBe(true);
     expect(res.title).toBe('Цены & скидки');
@@ -366,6 +378,7 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, Record<string, unknown>];
     expect(url).toBe('https://shop.example/prices');
     expect(init.redirect).toBe('manual');
+    expect((fetchMock.mock.calls[0] as unknown[])[2]).toEqual(['93.184.216.34']);
   });
 
   it('следует публичному редиректу и блокирует редирект на приватный адрес', async () => {
@@ -373,7 +386,10 @@ describe('web_fetch: загрузка и очистка страниц', () => {
       .fn()
       .mockResolvedValueOnce(htmlResponse('', { status: 302, headers: { location: 'https://final.example/page' } }))
       .mockResolvedValueOnce(htmlResponse('<html><body>Готово: страница успешно загружена. Это достаточно длинный текст для проверки редиректа.</body></html>'));
-    const tool = createWebFetchTool({ fetchImpl: fetchMock as unknown as typeof fetch });
+    const tool = createWebFetchTool({
+      fetchPinnedImpl: fetchMock as never,
+      resolveHosts: PUBLIC_HOSTS,
+    });
     const ok = await tool.execute!(makeCtx() as never, { url: 'https://start.example/' });
     expect(ok.ok).toBe(true);
     expect(ok.url).toBe('https://final.example/page');
@@ -382,7 +398,10 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     const blockedFetch = vi.fn(async () =>
       htmlResponse('', { status: 302, headers: { location: 'http://169.254.169.254/latest/meta-data' } }),
     );
-    const blockedTool = createWebFetchTool({ fetchImpl: blockedFetch as unknown as typeof fetch });
+    const blockedTool = createWebFetchTool({
+      fetchPinnedImpl: blockedFetch as never,
+      resolveHosts: PUBLIC_HOSTS,
+    });
     const blocked = await blockedTool.execute!(makeCtx() as never, { url: 'https://start.example/' });
     expect(blocked).toMatchObject({ ok: false, error: 'blocked_url' });
     expect(blockedFetch).toHaveBeenCalledTimes(1);
@@ -391,7 +410,7 @@ describe('web_fetch: загрузка и очистка страниц', () => {
   it('блокирует домен, DNS которого указывает на приватный IP', async () => {
     const fetchMock = vi.fn(async () => htmlResponse('<html><body>ok</body></html>'));
     const tool = createWebFetchTool({
-      fetchImpl: fetchMock as unknown as typeof fetch,
+      fetchPinnedImpl: fetchMock as never,
       resolveHosts: async () => ['127.0.0.1'],
     });
     const res = await tool.execute!(makeCtx() as never, { url: 'https://evil.example/' });
@@ -399,10 +418,64 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('fail-closed: пустой/упавший DNS и смешанный ответ с приватным IP блокируются', async () => {
+    const emptyFetch = vi.fn(async () => htmlResponse('<html><body>ok</body></html>'));
+    const emptyTool = createWebFetchTool({ fetchPinnedImpl: emptyFetch as never, resolveHosts: async () => [] });
+    expect(await emptyTool.execute!(makeCtx() as never, { url: 'https://empty.example/' })).toMatchObject({
+      ok: false, error: 'blocked_url',
+    });
+    expect(emptyFetch).not.toHaveBeenCalled();
+
+    const throwFetch = vi.fn(async () => htmlResponse('<html><body>ok</body></html>'));
+    const throwTool = createWebFetchTool({
+      fetchPinnedImpl: throwFetch as never,
+      resolveHosts: async () => { throw new Error('dns down'); },
+    });
+    expect(await throwTool.execute!(makeCtx() as never, { url: 'https://dnsfail.example/' })).toMatchObject({
+      ok: false, error: 'blocked_url',
+    });
+    expect(throwFetch).not.toHaveBeenCalled();
+
+    const mixedFetch = vi.fn(async () => htmlResponse('<html><body>ok</body></html>'));
+    const mixedTool = createWebFetchTool({
+      fetchPinnedImpl: mixedFetch as never,
+      resolveHosts: async () => ['93.184.216.34', '10.0.0.5'],
+    });
+    expect(await mixedTool.execute!(makeCtx() as never, { url: 'https://mixed.example/' })).toMatchObject({
+      ok: false, error: 'blocked_url',
+    });
+    expect(mixedFetch).not.toHaveBeenCalled();
+  });
+
+  it('без fetchPinnedImpl прямое чтение отключено (direct_fetch_unavailable)', async () => {
+    const tool = createWebFetchTool({ resolveHosts: PUBLIC_HOSTS });
+    expect(await tool.execute!(makeCtx() as never, { url: 'https://example.com/' })).toMatchObject({
+      ok: false, error: 'direct_fetch_unavailable',
+    });
+  });
+
+  it('редирект на домен с приватным DNS блокируется до второго запроса', async () => {
+    const fetchPinned = vi.fn(async () =>
+      htmlResponse('', { status: 302, headers: { location: 'https://evil.example/secret' } }),
+    );
+    const resolveHosts = vi.fn(async (host: string) =>
+      host === 'evil.example' ? ['10.0.0.7'] : ['93.184.216.34'],
+    );
+    const tool = createWebFetchTool({
+      fetchPinnedImpl: fetchPinned as never,
+      resolveHosts: resolveHosts as never,
+    });
+    const res = await tool.execute!(makeCtx() as never, { url: 'https://start.example/' });
+    expect(res).toMatchObject({ ok: false, error: 'blocked_url' });
+    expect(fetchPinned).toHaveBeenCalledTimes(1);
+    expect(resolveHosts).toHaveBeenCalledWith('evil.example');
+  });
+
   it('таймаут и неподдерживаемый content-type возвращаются как tool error', async () => {
     const abortError = Object.assign(new Error('aborted'), { name: 'AbortError' });
     const timeoutTool = createWebFetchTool({
-      fetchImpl: vi.fn(async () => { throw abortError; }) as unknown as typeof fetch,
+      fetchPinnedImpl: vi.fn(async () => { throw abortError; }) as never,
+      resolveHosts: PUBLIC_HOSTS,
     });
     expect(await timeoutTool.execute!(makeCtx() as never, { url: 'https://example.com/' })).toMatchObject({
       ok: false,
@@ -410,7 +483,8 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     });
 
     const pdfTool = createWebFetchTool({
-      fetchImpl: vi.fn(async () => htmlResponse('%PDF-1.4', { headers: { 'content-type': 'application/pdf' } })) as unknown as typeof fetch,
+      fetchPinnedImpl: vi.fn(async () => htmlResponse('%PDF-1.4', { headers: { 'content-type': 'application/pdf' } })) as never,
+      resolveHosts: PUBLIC_HOSTS,
     });
     expect(await pdfTool.execute!(makeCtx() as never, { url: 'https://example.com/file.pdf' })).toMatchObject({
       ok: false,
@@ -421,7 +495,8 @@ describe('web_fetch: загрузка и очистка страниц', () => {
   it('web_fetch читает SVG и CSS как текст, чтобы извлечь фирменные цвета', async () => {
     const svg = '<svg xmlns="http://www.w3.org/2000/svg"><path fill="#F26522" d="M0 0h10v10z"/></svg>';
     const svgTool = createWebFetchTool({
-      fetchImpl: vi.fn(async () => htmlResponse(svg, { headers: { 'content-type': 'image/svg+xml' } })) as unknown as typeof fetch,
+      fetchPinnedImpl: vi.fn(async () => htmlResponse(svg, { headers: { 'content-type': 'image/svg+xml' } })) as never,
+      resolveHosts: PUBLIC_HOSTS,
     });
     const svgRes = await svgTool.execute!(makeCtx() as never, { url: 'https://example.com/logo.svg' });
     expect(svgRes).toMatchObject({ ok: true, content_type: 'image/svg+xml' });
@@ -429,7 +504,8 @@ describe('web_fetch: загрузка и очистка страниц', () => {
 
     const css = '.brand{color:#EB5A0A;background:#FFE4B8}';
     const cssTool = createWebFetchTool({
-      fetchImpl: vi.fn(async () => htmlResponse(css, { headers: { 'content-type': 'text/css; charset=utf-8' } })) as unknown as typeof fetch,
+      fetchPinnedImpl: vi.fn(async () => htmlResponse(css, { headers: { 'content-type': 'text/css; charset=utf-8' } })) as never,
+      resolveHosts: PUBLIC_HOSTS,
     });
     const cssRes = await cssTool.execute!(makeCtx() as never, { url: 'https://example.com/site.css' });
     expect(cssRes).toMatchObject({ ok: true });
@@ -438,7 +514,8 @@ describe('web_fetch: загрузка и очистка страниц', () => {
 
   it('HTTP-ошибка страницы возвращает статус и подсказку не повторять URL', async () => {
     const tool = createWebFetchTool({
-      fetchImpl: vi.fn(async () => htmlResponse('Forbidden', { status: 403, headers: { 'content-type': 'text/html' } })) as unknown as typeof fetch,
+      fetchPinnedImpl: vi.fn(async () => htmlResponse('Forbidden', { status: 403, headers: { 'content-type': 'text/html' } })) as never,
+      resolveHosts: PUBLIC_HOSTS,
     });
     const res = await tool.execute!(makeCtx() as never, { url: 'https://blocked.example/' });
     expect(res).toMatchObject({ ok: false, error: 'http_error', status: 403 });
@@ -447,7 +524,8 @@ describe('web_fetch: загрузка и очистка страниц', () => {
 
   it('JS-заглушка без читаемого текста → empty_page, а не ok=true', async () => {
     const tool = createWebFetchTool({
-      fetchImpl: vi.fn(async () => htmlResponse('<html><head><title>App</title></head><body><div id="root"></div><script>window.__DATA__={};</script></body></html>')) as unknown as typeof fetch,
+      fetchPinnedImpl: vi.fn(async () => htmlResponse('<html><head><title>App</title></head><body><div id="root"></div><script>window.__DATA__={};</script></body></html>')) as never,
+      resolveHosts: PUBLIC_HOSTS,
     });
     const res = await tool.execute!(makeCtx() as never, { url: 'https://spa.example/' });
     expect(res).toMatchObject({ ok: false, error: 'empty_page', status: 200 });
@@ -470,9 +548,9 @@ describe('web_fetch: загрузка и очистка страниц', () => {
       return Promise.resolve(new Response(stream, { status: 200, headers: { 'content-type': 'text/html' } }));
     });
     const tool = createWebFetchTool({
-      fetchImpl: hangingFetch as unknown as typeof fetch,
+      fetchPinnedImpl: hangingFetch as never,
       fetchTimeoutMs: 40,
-      resolveHosts: async () => [],
+      resolveHosts: PUBLIC_HOSTS,
     });
     const res = await tool.execute!(makeCtx() as never, { url: 'https://example.com/' });
     expect(res).toMatchObject({ ok: false, error: 'timeout' });
@@ -519,7 +597,8 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     );
     const tool = createWebFetchTool({
       fetchImpl: fetchMock as unknown as typeof fetch,
-      resolveHosts: async () => [],
+      fetchPinnedImpl: fetchMock as never,
+      resolveHosts: PUBLIC_HOSTS,
       tavilyApiKey: 'tvly-test-key',
       tavilyExtractEndpoint: 'https://tavily.test/extract',
     });
@@ -556,7 +635,8 @@ describe('web_fetch: загрузка и очистка страниц', () => {
     });
     const tool = createWebFetchTool({
       fetchImpl: fetchMock as unknown as typeof fetch,
-      resolveHosts: async () => [],
+      fetchPinnedImpl: fetchMock as never,
+      resolveHosts: PUBLIC_HOSTS,
       tavilyApiKey: 'tvly-test-key',
       tavilyExtractEndpoint: 'https://tavily.test/extract',
     });
@@ -604,8 +684,8 @@ describe('web_fetch: загрузка и очистка страниц', () => {
 
     const fetchMock = vi.fn(async () => htmlResponse('<html><body>' + 'x'.repeat(200) + '</body></html>'));
     const fetchTool = createWebFetchTool({
-      fetchImpl: fetchMock as unknown as typeof fetch,
-      resolveHosts: async () => [],
+      fetchPinnedImpl: fetchMock as never,
+      resolveHosts: PUBLIC_HOSTS,
     });
     const fetchRes = await fetchTool.execute!(
       { ...makeCtx(), deadlineAt: Date.now() - 1 } as never,

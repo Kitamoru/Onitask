@@ -51,7 +51,8 @@ export {
 };
 import { detectImageMime } from './imageGeneration.ts';
 import { PPTX_ICON_NAMES } from './pptxIcons.ts';
-import { blockedResolvedHost, defaultResolveHosts, isBlockedHostname } from './webTools.ts';
+import { defaultResolveHosts, isBlockedHostname, resolveValidatedHost } from './webTools.ts';
+import type { PinnedFetchImpl } from './webTools.ts';
 
 export const CREATE_PPTX_TOOL_NAME = 'create_pptx';
 export const MAX_PPTX_SLIDES = 30;
@@ -1241,14 +1242,15 @@ type ResolvedImage = ResolvedImageOk | ResolvedImageFail;
 
 export interface CreatePptxToolOptions {
   render: (input: BuildPptxInput) => Promise<Uint8Array | ArrayBuffer | ArrayLike<number>>;
-  fetchImpl?: typeof fetch;
+  /** P1-5: обязателен для URL-картинок (соединение только по проверенному IP). */
+  fetchPinnedImpl?: PinnedFetchImpl;
   resolveHosts?: (hostname: string) => Promise<string[]>;
   now?: () => number;
 }
 
 export function createPptxTool(options: CreatePptxToolOptions): ToolDefinition {
   const now = options.now ?? (() => Date.now());
-  const fetchImpl = options.fetchImpl ?? fetch;
+  const fetchPinnedImpl = options.fetchPinnedImpl ?? null;
   const resolveHosts = options.resolveHosts ?? defaultResolveHosts;
 
   async function resolveAttachmentImage(ctx, attachmentId: string): Promise<ResolvedImage> {
@@ -1308,8 +1310,18 @@ export function createPptxTool(options: CreatePptxToolOptions): ToolDefinition {
       if (isBlockedHostname(current.hostname)) {
         return { ok: false, reason: 'локальные и приватные адреса запрещены' };
       }
-      const blockedIp = await blockedResolvedHost(current.hostname, resolveHosts);
-      if (blockedIp) return { ok: false, reason: 'домен указывает на локальный или приватный адрес' };
+      const hostCheck = await resolveValidatedHost(current.hostname, resolveHosts);
+      if (!hostCheck.ok) {
+        return {
+          ok: false,
+          reason: hostCheck.reason === 'dns_failed'
+            ? 'не удалось проверить DNS домена'
+            : 'домен указывает на локальный или приватный адрес',
+        };
+      }
+      if (!fetchPinnedImpl) {
+        return { ok: false, reason: 'загрузка изображений по URL недоступна' };
+      }
 
       const totalLeft = MAX_PPTX_IMAGE_FETCH_MS - (now() - fetchStarted);
       const contextLeft = deadlineAt !== null ? deadlineAt - now() - 200 : Number.POSITIVE_INFINITY;
@@ -1321,12 +1333,16 @@ export function createPptxTool(options: CreatePptxToolOptions): ToolDefinition {
       try {
         let response: Response;
         try {
-          response = await fetchImpl(current.toString(), {
-            method: 'GET',
-            redirect: 'manual',
-            headers: { Accept: 'image/png,image/jpeg,image/gif' },
-            signal: controller.signal,
-          });
+          response = await fetchPinnedImpl(
+            current.toString(),
+            {
+              method: 'GET',
+              redirect: 'manual',
+              headers: { Accept: 'image/png,image/jpeg,image/gif' },
+              signal: controller.signal,
+            },
+            hostCheck.ips,
+          );
         } catch (err) {
           if (isAbortError(err)) return { ok: false, reason: 'таймаут загрузки изображения' };
           return { ok: false, reason: 'сетевая ошибка при загрузке изображения' };

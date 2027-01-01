@@ -72,6 +72,21 @@ describe('probeAgentEndpoint — SSRF', () => {
     expect(!result.ok && result.code).toBe('host_not_allowed');
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it('блокирует спец-диапазоны IPv4/IPv6 (TEST-NET, NAT64, 6to4)', async () => {
+    for (const baseUrl of [
+      'https://192.0.2.1/v1',
+      'https://198.51.100.10/v1',
+      'https://203.0.113.7/v1',
+      'https://[64:ff9b::1]/v1',
+      'https://[2002::1]/v1',
+      'https://[2001:db8::1]/v1',
+    ]) {
+      const result = await probeAgentEndpoint({ baseUrl, apiKey: 'k' });
+      expect(!result.ok && result.code, baseUrl).toBe('host_not_allowed');
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('probeAgentEndpoint — ответы сервиса', () => {

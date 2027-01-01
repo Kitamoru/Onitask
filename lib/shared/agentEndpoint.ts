@@ -59,25 +59,36 @@ const BLOCKED_HOSTNAMES = new Set([
 function isPrivateIpv4(ip: string): boolean {
   const parts = ip.split('.').map((p) => Number.parseInt(p, 10));
   if (parts.length !== 4 || parts.some((p) => Number.isNaN(p))) return true;
-  const [a, b] = parts;
+  const [a, b, c] = parts;
   if (a === 0 || a === 10 || a === 127) return true;
   if (a === 169 && b === 254) return true; // link-local / cloud metadata
   if (a === 172 && b >= 16 && b <= 31) return true;
   if (a === 192 && b === 168) return true;
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-  if (a === 192 && b === 0) return true;
+  if (a === 192 && b === 0) return true; // 192.0.0.0/24 + TEST-NET-1
   if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a === 192 && b === 88 && c === 99) return true; // 6to4 relay anycast
   if (a >= 224) return true; // multicast / reserved
   return false;
 }
 
 function isPrivateIpv6(ip: string): boolean {
   const value = ip.toLowerCase();
-  if (value === '::1' || value === '::') return true;
-  if (value.startsWith('fc') || value.startsWith('fd')) return true; // ULA
-  if (value.startsWith('fe80')) return true; // link-local
-  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(value);
-  if (mapped) return isPrivateIpv4(mapped[1]);
+  if (value.startsWith('::')) return true; // ::, ::1, ::ffff:* и ipv4-compatible
+  if (
+    value.startsWith('64:ff9b:') ||
+    value.startsWith('2002:') ||
+    value.startsWith('2001:db8:') ||
+    value.startsWith('100::')
+  ) {
+    return true;
+  }
+  const first = value.split(':')[0];
+  if (first.startsWith('fc') || first.startsWith('fd')) return true; // ULA
+  if (first.startsWith('fe')) return true; // link-local / site-local
+  if (first.startsWith('ff')) return true; // multicast
   return false;
 }
 
@@ -90,7 +101,7 @@ function isPrivateAddress(ip: string): boolean {
 
 /** Проверка hostname: литерал IP, запрещённые имена и все адреса DNS-резолва. */
 async function assertPublicHost(hostname: string): Promise<AgentProbeFailure | null> {
-  const host = hostname.toLowerCase().replace(/\.$/, '');
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
 
   if (BLOCKED_HOSTNAMES.has(host) || host.endsWith('.localhost') || host.endsWith('.internal')) {
     return { ok: false, code: 'host_not_allowed', message: 'Внутренние адреса запрещены.' };

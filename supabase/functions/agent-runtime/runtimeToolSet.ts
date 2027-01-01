@@ -14,6 +14,8 @@ import { createXlsxTool } from './xlsxTools.ts';
 import { createPdfTool } from './pdfTools.ts';
 import { createPptxTool } from './pptxTools.ts';
 import { createWebFetchTool, createWebSearchTool } from './webTools.ts';
+import type { PinnedFetchImpl } from './webTools.ts';
+import { createDenoPinnedFetch } from '../_shared/pinnedHttpFetch.ts';
 import { createGenerateImageTool } from './imageTools.ts';
 import {
   resolveImageProviderFromEnv,
@@ -25,6 +27,8 @@ import { createPdfToDocxTool } from './pdfToDocxTool.ts';
 export interface RuntimeToolSetDeps {
   env: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
+  /** P1-5: pinned fetch для web_fetch/pptx; по умолчанию Deno TCP/TLS-клиент. */
+  fetchPinnedImpl?: PinnedFetchImpl;
   now?: () => number;
   renderDocx: (input: CreateDocxInput) => Promise<Uint8Array>;
   renderXlsx: (input: CreateXlsxInput) => Promise<Uint8Array>;
@@ -37,6 +41,7 @@ export interface RuntimeToolSetDeps {
 
 export function buildRuntimeToolSet(deps: RuntimeToolSetDeps): ToolDefinition[] {
   const fetchImpl = deps.fetchImpl ?? fetch;
+  const fetchPinnedImpl = deps.fetchPinnedImpl ?? createDenoPinnedFetch();
   const now = deps.now ?? (() => Date.now());
   const imageProvider =
     deps.imageProvider !== undefined
@@ -55,9 +60,9 @@ export function buildRuntimeToolSet(deps: RuntimeToolSetDeps): ToolDefinition[] 
     createDocxTool({ render: deps.renderDocx }),
     createXlsxTool({ render: deps.renderXlsx }),
     createPdfTool({ render: deps.renderPdf }),
-    createPptxTool({ render: deps.renderPptx, fetchImpl, now }),
+    createPptxTool({ render: deps.renderPptx, fetchPinnedImpl, now }),
     createWebSearchTool(),
-    createWebFetchTool(),
+    createWebFetchTool({ fetchPinnedImpl }),
     createPdfToDocxTool({ convert: converter, now }),
   ];
   if (imageProvider) {

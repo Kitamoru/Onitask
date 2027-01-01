@@ -17,6 +17,7 @@
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
+    "@pdf-lib/fontkit": "^1.1.1",
     "@supabase/ssr": "^0.12.0",
     "@supabase/supabase-js": "^2.110.2",
     "@tabler/icons-react": "^3.45.0",
@@ -26,11 +27,15 @@
     "clsx": "^2.1.1",
     "crypto-browserify": "^3.12.0",
     "date-fns": "^2.30.0",
+    "docx": "^9.21.0",
     "dotenv": "^16.0.0",
+    "exceljs": "^4.4.0",
     "groq-sdk": "0.9.0",
     "lucide-react": "^1.25.0",
     "next": "15.2.8",
+    "pdf-lib": "^1.17.1",
     "pg": "^8.22.0",
+    "pptxgenjs": "^4.0.1",
     "react": "^18.2.0",
     "react-day-picker": "^10.0.1",
     "react-dom": "^18.2.0",
@@ -40,12 +45,8 @@
     "tailwind-merge": "^3.6.0",
     "tailwindcss": "^3.4.17",
     "telegraf": "^4.16.3",
-    "zod": "^3.22.0",
-    "@pdf-lib/fontkit": "^1.1.1",
-    "docx": "^9.21.0",
-    "exceljs": "^4.4.0",
-    "pdf-lib": "^1.17.1",
-    "pptxgenjs": "^4.0.1"
+    "undici": "^6.29.2",
+    "zod": "^3.22.0"
   },
   "devDependencies": {
     "@next/bundle-analyzer": "^15.0.0",

@@ -8,6 +8,7 @@ import { getDoc } from '../../../../lib/domain/agent/getDoc';
 import { findTasks } from '../../../../lib/domain/agent/findTasks';
 import { getTaskContext } from '../../../../lib/domain/agent/getTaskContext';
 import { createServerClient } from '../../../../lib/supabase';
+import { createNodePinnedFetch } from '../pinnedWebFetch';
 import type { AgentRequestContext } from '../../../../lib/shared/mcpAuth';
 import {
   createWebFetchTool,
@@ -427,6 +428,7 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
   const webOptions = {
     tavilyApiKey: process.env.TAVILY_API_KEY,
     resolveHosts: resolveNodeHosts,
+    fetchPinnedImpl: createNodePinnedFetch(),
   };
   const webTools = {
     web_search: createWebSearchTool(webOptions),
