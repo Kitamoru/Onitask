@@ -39,7 +39,17 @@ import {
   canBeSubtaskAssignee,
   SUBTASK_FORBIDDEN_ASSIGNEE,
 } from '@/lib/subtasks';
-import { isReviewBypassBlocked, REVIEW_BYPASS_BLOCKED } from '@/lib/reviewDecision';
+import {
+  isReviewBypassBlocked,
+  REVIEW_BYPASS_BLOCKED,
+  REVIEWER_CHANGE_FORBIDDEN,
+  SELF_REVIEW_FORBIDDEN,
+  INVALID_REVIEWER_MESSAGE,
+} from '@/lib/reviewDecision';
+import {
+  mergeClientTaskMetadata,
+  sanitizeClientTaskMetadata,
+} from '@/lib/taskClientMetadata';
 import { enrichTaskRow } from '../../../../../lib/taskEnrichment';
 import { stampTaskMoveActor } from '../../../../../lib/shared/taskMoveActor';
 import type { Database } from '../../../../../types/supabase';
@@ -77,7 +87,7 @@ export async function PATCH(
     const allowedFields = [
       'column', 'assigned_to', 'reviewer_id', 'priority',
       'cognitive_weight', 'deadline', 'title', 'description',
-      'is_blocked', 'needs_human', 'tags', 'metadata',
+      'is_blocked', 'needs_human', 'tags',
       'handoff_to', 'handoff_notes', 'clarity_score', 'complexity',
       'enrichment_strategy', 'raw_input', 'source',
     ];
@@ -174,6 +184,7 @@ export async function PATCH(
       permission.canClaim &&
       actor != null &&
       body.assigned_to === actor.id &&
+      body.metadata === undefined &&
       Object.keys(update).every((k) => k === 'assigned_to' || k === 'moved_to_column_at');
 
     if (!permission.canEdit && !isSelfClaim) {
@@ -181,6 +192,82 @@ export async function PATCH(
         { error: TASK_FORBIDDEN_EDIT },
         { status: 403 },
       );
+    }
+
+    // P1-1: metadata принимается только как whitelist клиентских полей
+    // (external_links); серверные ключи сохраняются из taskRow.metadata.
+    if (body.metadata !== undefined) {
+      const sanitized = sanitizeClientTaskMetadata(body.metadata);
+      if (!sanitized.ok) {
+        return NextResponse.json({ error: sanitized.error }, { status: 400 });
+      }
+      if (sanitized.hasChanges) {
+        update.metadata = mergeClientTaskMetadata(
+          taskRow.metadata,
+          sanitized.metadata,
+        ) as TasksRow['metadata'];
+      }
+    }
+
+    // P1-1 (Q2): owner/admin меняют проверяющего свободно; остальные — только
+    // назначают первого активного human-проверяющего не в колонке review и не
+    // себя. Смена/снятие уже назначенного — только owner/admin.
+    if (update.reviewer_id !== undefined) {
+      const rawNextReviewer = update.reviewer_id;
+      if (rawNextReviewer !== null && typeof rawNextReviewer !== 'string') {
+        return NextResponse.json(
+          { error: INVALID_REVIEWER_MESSAGE, code: 'INVALID_REVIEWER' },
+          { status: 400 },
+        );
+      }
+      const currentReviewerId = (taskRow.reviewer_id as string | null) ?? null;
+      const nextReviewerId = rawNextReviewer === null ? null : rawNextReviewer;
+      if (nextReviewerId !== currentReviewerId) {
+        if (!actor) {
+          return NextResponse.json({ error: TASK_FORBIDDEN_EDIT }, { status: 403 });
+        }
+        const role = actor.role as string | null | undefined;
+        const isOwnerAdmin = role === 'owner' || role === 'admin';
+        if (!isOwnerAdmin) {
+          if (currentReviewerId !== null) {
+            return NextResponse.json(
+              { error: REVIEWER_CHANGE_FORBIDDEN, code: 'REVIEWER_CHANGE_FORBIDDEN' },
+              { status: 403 },
+            );
+          }
+          if (taskRow.column === 'review') {
+            return NextResponse.json(
+              { error: REVIEWER_CHANGE_FORBIDDEN, code: 'REVIEWER_CHANGE_FORBIDDEN' },
+              { status: 403 },
+            );
+          }
+          if (nextReviewerId !== null && nextReviewerId === actor.id) {
+            return NextResponse.json(
+              { error: SELF_REVIEW_FORBIDDEN, code: 'SELF_REVIEW_FORBIDDEN' },
+              { status: 403 },
+            );
+          }
+        }
+        if (nextReviewerId !== null) {
+          const { data: reviewer, error: reviewerError } = await supabase
+            .from('workers')
+            .select('id')
+            .eq('id', nextReviewerId)
+            .eq('workspace_id', taskRow.workspace_id)
+            .eq('type', 'human')
+            .eq('is_active', true)
+            .maybeSingle();
+          if (reviewerError) {
+            return NextResponse.json({ error: 'database_error' }, { status: 500 });
+          }
+          if (!reviewer) {
+            return NextResponse.json(
+              { error: INVALID_REVIEWER_MESSAGE, code: 'INVALID_REVIEWER' },
+              { status: 400 },
+            );
+          }
+        }
+      }
     }
 
     // SUB-01: подзадаче нельзя назначить AI-агента (v1, ADR-2026-09-30).

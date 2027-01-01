@@ -12,7 +12,7 @@ export const runtime = 'nodejs';
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const BACKGROUND_WORKER_SECRET = process.env.BACKGROUND_WORKER_SECRET || '';
 const MAX_FILE_SIZE = 512 * 1024;
 const MAX_ARCHIVE_BYTES = 20 * 1024 * 1024;
 const ALLOWED_EXTENSIONS = ['.md', '.txt'];
@@ -80,6 +80,7 @@ export async function POST(
       .select('id, role')
       .eq('workspace_id', workspaceId)
       .eq('source_id', profileData.id)
+      .eq('is_active', true)
       .maybeSingle();
     if (workerError || !workerData) {
       return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });
@@ -414,17 +415,19 @@ export async function POST(
       }
     }
 
-    if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY && queueJobs.length > 0) {
+    // P1-6: Bearer background_worker_secret; без env не вызываем — очередь
+    // заберёт cron doc-process-tick (≤2 мин).
+    if (SUPABASE_URL && BACKGROUND_WORKER_SECRET && queueJobs.length > 0) {
       void fetch(`${SUPABASE_URL}/functions/v1/doc-process`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+          Authorization: `Bearer ${BACKGROUND_WORKER_SECRET}`,
           'X-Client-Info': 'onitask-documents-import',
         },
         body: JSON.stringify({ workspace_id: workspaceId }),
       }).catch((e) => {
-        console.error('documents import: doc-process trigger failed (non-fatal)', e);
+        console.error('documents import: doc-process trigger failed (non-fatal, cron picks queue)', e);
       });
     }
 

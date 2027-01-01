@@ -1036,8 +1036,9 @@ export function TaskViewEdit({
     setLoading(true);
     setError(null);
     try {
+      // P1-1: клиент шлёт только своё поле; серверные ключи metadata
+      // сохраняет сервер (merge), клиенту они не принадлежат.
       const metadata: Record<string, unknown> = {
-        ...(task?.metadata ?? {}),
         external_links: linksEnabled ? links : [],
       };
 
@@ -1191,7 +1192,9 @@ export function TaskViewEdit({
     );
 
   const availableForAssignee = workers.filter((w) => w.id !== reviewerId);
-  const availableForReviewer = workers.filter((w) => w.id !== assignedTo);
+  const availableForReviewer = workers.filter(
+    (w) => w.id !== assignedTo && w.type !== 'agent',
+  );
 
     const attachLimitReached = attachments.length >= MAX_ATTACHMENTS;
 

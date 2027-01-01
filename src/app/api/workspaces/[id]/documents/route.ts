@@ -12,7 +12,7 @@ export type { ServerDocument, DocumentStatus } from '@/components/desk-create/Do
 
 const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || '';
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-const SUPABASE_SERVICE_ROLE_KEY = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+const BACKGROUND_WORKER_SECRET = process.env.BACKGROUND_WORKER_SECRET || '';
 const MAX_FILE_SIZE = 512 * 1024; // 512KB
 const MAX_FILES_PER_REQUEST = 20;
 const ALLOWED_TYPES = ['text/markdown', 'text/plain', 'application/octet-stream'];
@@ -103,6 +103,7 @@ export async function POST(
       .select('id, role')
       .eq('workspace_id', workspaceId)
       .eq('source_id', profileData.id)
+      .eq('is_active', true)
       .maybeSingle();
 
     if (workerError || !workerData) {
@@ -438,19 +439,20 @@ export async function POST(
       }
     }
 
-    // Fire-and-forget: trigger doc-process Edge Function immediately
-    // The function fetches pending jobs from enrichment_queue itself.
-    if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY && queueJobs.length > 0) {
+    // Fire-and-forget: trigger doc-process Edge Function immediately (P1-6).
+    // Функция требует Bearer background_worker_secret; без env не вызываем —
+    // очередь заберёт cron doc-process-tick (≤2 мин).
+    if (SUPABASE_URL && BACKGROUND_WORKER_SECRET && queueJobs.length > 0) {
       void fetch(`${SUPABASE_URL}/functions/v1/doc-process`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}`,
+          Authorization: `Bearer ${BACKGROUND_WORKER_SECRET}`,
           'X-Client-Info': 'onitask-documents-api',
         },
         body: JSON.stringify({ workspace_id: workspaceId }),
       }).catch((e) => {
-        console.error('documents: doc-process trigger failed (non-fatal, queue still pending)', e);
+        console.error('documents: doc-process trigger failed (non-fatal, cron picks queue)', e);
       });
     }
 
@@ -507,6 +509,7 @@ export async function GET(
       .select('id')
       .eq('workspace_id', workspaceId)
       .eq('source_id', profileData.id)
+      .eq('is_active', true)
       .maybeSingle();
 
     if (workerError || !workerData) {
@@ -642,6 +645,7 @@ export async function DELETE(
       .select('id')
       .eq('workspace_id', workspaceId)
       .eq('source_id', profileData.id)
+      .eq('is_active', true)
       .maybeSingle();
 
     if (workerError || !workerData) {

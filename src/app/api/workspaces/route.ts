@@ -117,10 +117,12 @@ export async function PUT(req: NextRequest) {
 
     const profileId = profileData.id as string;
 
-    // 3. Verify user has access to this workspace (is owner or member)
+    // 3. Verify user is an ACTIVE owner/admin of this workspace.
+    // RLS не помогает: сервисный клиент её обходит, поэтому роль и is_active
+    // проверяются в том же запросе (без дополнительных round-trip).
     const { data: workerData, error: workerError } = await supabase
       .from('workers')
-      .select('role')
+      .select('role, is_active')
       .eq('workspace_id', workspace_id)
       .eq('source_id', profileId)
       .maybeSingle();
@@ -133,7 +135,11 @@ export async function PUT(req: NextRequest) {
       );
     }
 
-    if (!workerData) {
+    if (
+      !workerData ||
+      workerData.is_active !== true ||
+      (workerData.role !== 'owner' && workerData.role !== 'admin')
+    ) {
       return NextResponse.json(
         { success: false, error: 'forbidden' },
         { status: 403 },

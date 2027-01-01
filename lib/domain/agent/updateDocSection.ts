@@ -109,18 +109,20 @@ async function removeStorageObject(
 
 function triggerDocProcess(workspaceId: string): void {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-  if (!supabaseUrl || !serviceKey) return;
+  // P1-6: doc-process принимает только Bearer background_worker_secret; без env
+  // не вызываем напрямую — очередь заберёт cron doc-process-tick (≤2 мин).
+  const backgroundSecret = process.env.BACKGROUND_WORKER_SECRET || '';
+  if (!supabaseUrl || !backgroundSecret) return;
   void fetch(supabaseUrl + '/functions/v1/doc-process', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + serviceKey,
+      Authorization: 'Bearer ' + backgroundSecret,
       'X-Client-Info': 'onitask-mcp-kb',
     },
     body: JSON.stringify({ workspace_id: workspaceId }),
   }).catch((err) => {
-    console.error('updateDocSection: doc-process trigger failed (non-fatal, queue pending)', err);
+    console.error('updateDocSection: doc-process trigger failed (non-fatal, cron picks queue)', err);
   });
 }
 

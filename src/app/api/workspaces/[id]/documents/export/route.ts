@@ -69,6 +69,7 @@ export async function GET(
       .select('id')
       .eq('workspace_id', workspaceId)
       .eq('source_id', profileData.id)
+      .eq('is_active', true)
       .maybeSingle();
     if (workerError || !workerData) {
       return NextResponse.json({ success: false, error: 'forbidden' }, { status: 403 });

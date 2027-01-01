@@ -112,3 +112,12 @@ export function isReviewBypassBlocked(
 
 export const REVIEW_BYPASS_BLOCKED =
   'У задачи назначен проверяющий: в «Сделано» её может перевести только он сам или администратор доски';
+
+/** P1-1: смена/снятие уже назначенного проверяющего и назначение в review. */
+export const REVIEWER_CHANGE_FORBIDDEN =
+  'Назначать проверяющего этой задачи может только владелец или администратор доски';
+
+export const SELF_REVIEW_FORBIDDEN = 'Нельзя назначить себя проверяющим';
+
+export const INVALID_REVIEWER_MESSAGE =
+  'Проверяющий должен быть активным участником доски';

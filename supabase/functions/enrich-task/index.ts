@@ -31,6 +31,42 @@ import { z } from 'https://esm.sh/zod@3';
 import { buildStoryPointCalibrationBlock } from './storyPointCalibration.ts';
 import { buildEnrichmentSystemPrompt, createDataWrapper } from './prompt.ts';
 
+/**
+ * P1-6: Bearer-аутентификация фонового воркера по секрету из Vault
+ * (RPC get_background_worker_secret, service_role). Fail-closed: любая
+ * ошибка RPC/сети/отсутствие заголовка → 401 до выполнения работы.
+ */
+function timingSafeCompare(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const bufA = enc.encode(a);
+  const bufB = enc.encode(b);
+  if (bufA.length !== bufB.length) {
+    let dummy = 0;
+    for (let i = 0; i < bufA.length; i++) dummy |= bufA[i] ^ bufA[i];
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < bufA.length; i++) diff |= bufA[i] ^ bufB[i];
+  return diff === 0;
+}
+
+async function isAuthorized(req: Request): Promise<boolean> {
+  const authHeader = req.headers.get('Authorization');
+  if (!authHeader?.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice('Bearer '.length);
+  const supabaseUrl = Deno.env.get('SB_URL') || '';
+  const supabaseKey = Deno.env.get('SB_SERVICE_ROLE_KEY') || '';
+  if (!supabaseUrl || !supabaseKey) return false;
+  try {
+    const supabase = createClient(supabaseUrl, supabaseKey);
+    const { data, error } = await supabase.rpc('get_background_worker_secret');
+    if (error || typeof data !== 'string' || !data) return false;
+    return timingSafeCompare(provided, data);
+  } catch {
+    return false;
+  }
+}
+
 // ═══════════════════════════════════════════════════════
 // Types
 // ═══════════════════════════════════════════════════════
@@ -518,6 +554,12 @@ async function buildRagContext(
 // ═══════════════════════════════════════════════════════
 
 serve(async (req: Request) => {
+  if (!(await isAuthorized(req))) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
   try {
     // Per-request UUID для изоляции динамических данных в промпте (LLM-1).
     const { dataUuid, wrapData } = createDataWrapper();

@@ -42,6 +42,7 @@ export async function POST(
       .select('id')
       .eq('workspace_id', workspaceId)
       .eq('source_id', auth.profileId!)
+      .eq('is_active', true)
       .maybeSingle();
 
     if (workerError) {

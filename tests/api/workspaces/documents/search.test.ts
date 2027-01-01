@@ -101,4 +101,35 @@ describe('GET /api/workspaces/[id]/documents/search', () => {
     expect((await badDoc.json()).error).toBe('invalid_document_id');
     expect(rpc).not.toHaveBeenCalled();
   });
+
+  it('отозванный участник (is_active=false) → 403 до RPC', async () => {
+    const rpc = vi.fn();
+    const workerEqs: Array<[string, unknown]> = [];
+    const hasActiveFilter = () => workerEqs.some(([c, v]) => c === 'is_active' && v === true);
+    vi.mocked(createServerClient).mockReturnValue({
+      from: vi.fn((table: string) => {
+        if (table === 'profiles') return chain({ data: { id: 'p-1' }, error: null });
+        if (table === 'workers') {
+          const c: Record<string, any> = {};
+          c.select = vi.fn(() => c);
+          c.eq = vi.fn((col: string, val: unknown) => {
+            workerEqs.push([col, val]);
+            return c;
+          });
+          c.maybeSingle = vi.fn(async () => ({
+            data: hasActiveFilter() ? null : { id: 'w-1' },
+            error: null,
+          }));
+          return c;
+        }
+        return {};
+      }),
+      rpc,
+    } as never);
+
+    const res = await GET(request('q=регламент'), params);
+    expect(res.status).toBe(403);
+    expect(workerEqs).toContainEqual(['is_active', true]);
+    expect(rpc).not.toHaveBeenCalled();
+  });
 });

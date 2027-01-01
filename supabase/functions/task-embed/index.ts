@@ -34,6 +34,42 @@
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
+/**
+ * P1-6: Bearer-аутентификация фонового воркера по секрету из Vault
+ * (RPC get_background_worker_secret, service_role). Fail-closed: любая
+ * ошибка RPC/сети/отсутствие заголовка → 401 до выполнения работы.
+ */
+function timingSafeCompare(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const bufA = enc.encode(a);
+  const bufB = enc.encode(b);
+  if (bufA.length !== bufB.length) {
+    let dummy = 0;
+    for (let i = 0; i < bufA.length; i++) dummy |= bufA[i] ^ bufA[i];
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < bufA.length; i++) diff |= bufA[i] ^ bufB[i];
+  return diff === 0;
+}
+
+async function isAuthorized(req: Request): Promise<boolean> {
+  const authHeader = req.headers.get('Authorization');
+  if (!authHeader?.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice('Bearer '.length);
+  const supabaseUrl = Deno.env.get('SB_URL') || '';
+  const supabaseKey = Deno.env.get('SB_SERVICE_ROLE_KEY') || '';
+  if (!supabaseUrl || !supabaseKey) return false;
+  try {
+    const supabase = createClient(supabaseUrl, supabaseKey);
+    const { data, error } = await supabase.rpc('get_background_worker_secret');
+    if (error || typeof data !== 'string' || !data) return false;
+    return timingSafeCompare(provided, data);
+  } catch {
+    return false;
+  }
+}
+
 const NEURALDEEP_URL = 'https://api.neuraldeep.ru/v1';
 const EMBEDDING_MODEL = 'e5-large';
 const PASSAGE_PREFIX = 'passage: ';
@@ -112,7 +148,13 @@ async function generateEmbeddingsBatch(
 }
 
 
-serve(async (_req: Request) => {
+serve(async (req: Request) => {
+  if (!(await isAuthorized(req))) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
   const startedAt = Date.now();
 
   try {

@@ -29,6 +29,7 @@ import {
   normalizeStoryPointsConfig,
 } from '@/lib/storyPoints';
 import { normalizeTaskTags } from '@core/taskTags';
+import { sanitizeClientTaskMetadata } from '@/lib/taskClientMetadata';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
 
@@ -190,6 +191,19 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Story point должен входить в настроенную шкалу доски' }, { status: 400 });
     }
 
+    // P1-1: клиент может задать только whitelist-ключ external_links;
+    // серверные флаги (review_pending и т.п.) в insert не попадают.
+    let metadataPayload: Record<string, unknown> | null = null;
+    if (metadata !== undefined && metadata !== null) {
+      const sanitizedMetadata = sanitizeClientTaskMetadata(metadata);
+      if (!sanitizedMetadata.ok) {
+        return NextResponse.json({ error: sanitizedMetadata.error }, { status: 400 });
+      }
+      if (sanitizedMetadata.hasChanges) {
+        metadataPayload = sanitizedMetadata.metadata;
+      }
+    }
+
     // Build insert payload with only known columns
     // Note: created_by is temporarily cast until types are regenerated after migration 023
     const insertPayload = {
@@ -205,11 +219,8 @@ export async function POST(request: NextRequest) {
       is_inbox: !column, // auto-set inbox if no explicit column
       tags: normalizeTaskTags(tags),
       source: source ?? 'manual',
-      // metadata (external_links / checklist) — только валидный объект
-      metadata:
-        metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-          ? (metadata as Record<string, unknown>)
-          : null,
+      // metadata (только external_links) — очищено sanitizeClientTaskMetadata
+      metadata: metadataPayload,
       created_by: worker.id,
     } as Database['public']['Tables']['tasks']['Insert'] & { created_by: string };
 

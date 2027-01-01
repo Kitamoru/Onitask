@@ -240,4 +240,46 @@ describe('GET /api/workspaces/[id]/documents/[documentId] (скачивание 
     expect(json).toMatchObject({ success: false, error: 'document_not_available' });
     expect(download).not.toHaveBeenCalled();
   });
+
+  it('отозванный участник (is_active=false) → 403 до обращения к Storage', async () => {
+    const workerEqs: Array<[string, unknown]> = [];
+    const hasActiveFilter = () => workerEqs.some(([c, v]) => c === 'is_active' && v === true);
+    const download = vi.fn();
+    const db = {
+      from: vi.fn((table: string) => {
+        if (table === 'profiles') return chain({ data: { id: 'p-1' }, error: null });
+        if (table === 'workers') {
+          const c: Record<string, any> = {};
+          c.select = vi.fn(() => c);
+          c.eq = vi.fn((col: string, val: unknown) => {
+            workerEqs.push([col, val]);
+            return c;
+          });
+          // Строка воркера есть только если маршрут НЕ применил фильтр —
+          // тогда тест упал бы (не 403), а с фильтром приходит null.
+          c.maybeSingle = vi.fn(async () => ({
+            data: hasActiveFilter() ? null : { id: 'w-1' },
+            error: null,
+          }));
+          c.then = (fn: (v: unknown) => unknown) =>
+            Promise.resolve(fn({ data: hasActiveFilter() ? null : { id: 'w-1' }, error: null }));
+          return c;
+        }
+        if (table === 'workspace_documents') {
+          return chain({
+            data: { id: 'd-1', filename: 'a.md', file_type: 'markdown', status: 'ready', storage_path: 'ws-1/a.md' },
+            error: null,
+          });
+        }
+        return {};
+      }),
+      storage: { from: vi.fn(() => ({ download })) },
+    };
+    vi.mocked(createServerClient).mockReturnValue(db as never);
+
+    const res = await downloadGET(reqWithHeader(), params());
+    expect(res.status).toBe(403);
+    expect(workerEqs).toContainEqual(['is_active', true]);
+    expect(download).not.toHaveBeenCalled();
+  });
 });

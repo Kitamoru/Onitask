@@ -41,7 +41,7 @@ function makeSupabase(options: { references?: Array<{ id: string; task_number: n
     if (table === 'workers') {
       const chain: Record<string, unknown> = {};
       chain.eq = vi.fn(() => chain);
-      chain.maybeSingle = async () => ({ data: { role: 'owner' }, error: null });
+      chain.maybeSingle = async () => ({ data: { role: 'owner', is_active: true }, error: null });
       return { select: vi.fn(() => chain) };
     }
     if (table === 'workspaces') {
