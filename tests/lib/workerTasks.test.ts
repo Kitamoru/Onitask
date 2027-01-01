@@ -1,8 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  selectWorkerTaskSections,
-  selectWorkerWorkingTasks,
-} from '@/lib/workerTasks';
+import { selectWorkerTaskSections } from '@/lib/workerTasks';
 import type { TaskEntity } from '@/types/flowboard';
 
 /**
@@ -98,28 +95,5 @@ describe('selectWorkerTaskSections', () => {
     expect(selectWorkerTaskSections(tasks, null).queue).not.toBe(
       selectWorkerTaskSections(tasks, null).queue,
     );
-  });
-});
-
-describe('selectWorkerWorkingTasks: когнитивная нагрузка', () => {
-  it('считает in_progress и review, но НЕ очередь', () => {
-    // A-09: бюджет считает работу, а не её ожидание. Если backlog попадёт
-    // в сумму, поедут метрики «Назначено SP» / gap на карточке воркера.
-    const q = task({ column: 'backlog', assigned_to: ME });
-    const w = task({ column: 'in_progress', assigned_to: ME });
-    const r = task({ column: 'review', assigned_to: ME });
-    expect(selectWorkerWorkingTasks([q, w, r], ME)).toEqual([w, r]);
-  });
-
-  it('предикат тот же, что был до рефакторинга: assigned_to, а не reviewer_id', () => {
-    // Метрики НЕ должны расшириться новой секцией «На проверке» — воркер,
-    // который только проверяет чужую задачу, не несёт её когнитивной нагрузки.
-    const onlyReviews = task({ column: 'review', reviewer_id: ME, assigned_to: OTHER });
-    expect(selectWorkerWorkingTasks([onlyReviews], ME)).toEqual([]);
-  });
-
-  it('без workerId — пусто', () => {
-    const w = task({ column: 'in_progress', assigned_to: ME });
-    expect(selectWorkerWorkingTasks([w], null)).toEqual([]);
   });
 });

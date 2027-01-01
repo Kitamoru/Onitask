@@ -227,7 +227,7 @@ function FlowBoardPageContent() {
   });
   const [selectedTask, setSelectedTask] = useState<TaskEntity | null>(null);
   const [taskSheetHistory, setTaskSheetHistory] = useState<TaskEntity[]>([]);
-  const [selectedWorker, setSelectedWorker] = useState<WorkerCardData | null>(null);
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
   const [selectedAgentId, setSelectedAgentId] = useState<string | null>(null);
   // FILE-03: deep-link «Обсудить задачу» → открыть вкладку «Комментарии»
   const [openTaskTab, setOpenTaskTab] = useState<'general' | 'comments'>('general');
@@ -463,6 +463,7 @@ function FlowBoardPageContent() {
           velocityWindowDays: w.velocity_window_days,
           reworkCount: w.rework_count,
           reworkRate: w.rework_rate,
+          completedTaskCount: w.completed_task_count,
           roleLabel: formatWorkerRole(w.role, w.role_title),
           role: w.role,
           roleTitle: w.role_title,
@@ -511,15 +512,27 @@ function FlowBoardPageContent() {
     [agents, selectedAgentId],
   );
 
-  // Сброс выбранного агента при смене доски и если он пропал из метрик
-  // (деактивирован/удалён) — иначе шит может reopen-нуться позже сам.
+  // Участник тоже живёт по id: 30-секундный refresh метрик должен обновлять
+  // открытый WorkerSheet (SP/день, возвраты, нагрузку, разделы), а не оставлять снимок.
+  const selectedWorker = useMemo<WorkerCardData | null>(
+    () => (selectedWorkerId ? workers.find((worker) => worker.id === selectedWorkerId) ?? null : null),
+    [workers, selectedWorkerId],
+  );
+
+  // Сброс выбранных агента/участника при смене доски и если они пропали из метрик
+  // (деактивированы/удалены) — иначе шит может reopen-нуться позже сам.
   useEffect(() => {
     setSelectedAgentId(null);
+    setSelectedWorkerId(null);
   }, [state.activeWorkspaceId]);
 
   useEffect(() => {
     if (selectedAgentId && !selectedAgent) setSelectedAgentId(null);
   }, [selectedAgentId, selectedAgent]);
+
+  useEffect(() => {
+    if (selectedWorkerId && !selectedWorker) setSelectedWorkerId(null);
+  }, [selectedWorkerId, selectedWorker]);
 
   // All assignable workers (humans + AI agents) for task assignment sheets
   const assignableWorkers = useMemo<WorkerCardData[]>(() => {
@@ -536,6 +549,7 @@ function FlowBoardPageContent() {
         velocityWindowDays: w.velocity_window_days,
         reworkCount: w.rework_count,
         reworkRate: w.rework_rate,
+        completedTaskCount: w.completed_task_count,
         roleLabel: w.type === 'agent' ? 'AI-агент' : formatWorkerRole(w.role, w.role_title),
         role: w.role,
         roleTitle: w.role_title,
@@ -555,7 +569,7 @@ function FlowBoardPageContent() {
   }, []);
 
   const handleWorkerClick = useCallback((worker: WorkerCardData) => {
-    setSelectedWorker(worker);
+    setSelectedWorkerId(worker.id);
   }, []);
 
 
@@ -1260,7 +1274,11 @@ function FlowBoardPageContent() {
           workspaceId={state.activeWorkspaceId ?? undefined}
           currentUserRole={activeWs?.role}
           onColumnClick={handleColumnClick}
-          onWorkerClick={handleWorkerClick}
+          onWorkerClick={(worker) => {
+            handleWorkerClick(worker);
+            // Свежие метрики участника сразу при открытии шита.
+            void refreshMetrics({ force: true });
+          }}
           onAgentClick={(agent) => {
             setSelectedAgentId(agent.id);
             // Свежий статус сразу при открытии шита, не дожидаясь 30-секундного тика.
@@ -1462,7 +1480,7 @@ function FlowBoardPageContent() {
                                 {/* Worker bottom sheet (Figma 622:29869 / 622:30273) */}
         <WorkerSheet
           open={!!selectedWorker}
-          onClose={() => setSelectedWorker(null)}
+          onClose={() => setSelectedWorkerId(null)}
           worker={selectedWorker}
           evaluation={metrics?.evaluation ?? {
              storyPointsEnabled: false,
@@ -1478,15 +1496,13 @@ function FlowBoardPageContent() {
           currentWorkerId={currentUserId}
           onTaskTap={handleTaskTap}
           onRevokeSuccess={() => {
-            setSelectedWorker(null);
-            refreshMetrics({ force: true });
+            setSelectedWorkerId(null);
+            void refreshMetrics({ force: true });
           }}
-          onSaveSuccess={(updated) => {
-            // Optimistic: обновляем открытый sheet + карточки, затем подтверждаем refresh'ем
-            setSelectedWorker(
-              (prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev),
-            );
-            refreshMetrics({ force: true });
+          onSaveSuccess={() => {
+            // Live-объект обновится из workers после refresh; AccessTab синхронизирует поля
+            // по worker.id/role/roleTitle, поэтому форма не сбрасывается.
+            void refreshMetrics({ force: true });
           }}
           workspaceWorkers={workers}
           onTransferSuccess={() => refreshMetrics({ force: true })}

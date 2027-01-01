@@ -223,7 +223,9 @@ export function buildFlowMetrics(input: BuildFlowMetricsInput): FlowMetricsRespo
       : Math.round((completedSP / Math.max(1, velocityWindowDays)) * 10) / 10;
     const completedTaskCount = scopedTasks.filter((task) => task.assigned_to === worker.id && task.column === 'done' && task.moved_to_column_at && new Date(task.moved_to_column_at) >= velocityCutoff).length;
     const reworkCount = reworkTasksByWorker.get(worker.id)?.size ?? 0;
-    const reworkRate = completedTaskCount > 0 ? Math.round((reworkCount / completedTaskCount) * 100) / 100 : 0;
+    const reworkRate = completedTaskCount > 0
+      ? Math.min(1, Math.round((reworkCount / completedTaskCount) * 100) / 100)
+      : 0;
     const pendingAgentEscalations = scopedTasks.filter(
       (task) => task.assigned_to === worker.id && task.needs_human && task.column !== 'done',
     ).length;

@@ -37,9 +37,8 @@ import {
   PRESET_LABELS,
   formatWorkerRole,
 } from '@/lib/roles';
-import { selectWorkerTaskSections, selectWorkerWorkingTasks } from '@/lib/workerTasks';
-
-const METRIC_WINDOW_DAYS = 14;
+import { selectWorkerTaskSections } from '@/lib/workerTasks';
+import { buildWorkerMetrics, type WorkerMetrics } from '@/lib/workerMetrics';
 
 export type WorkerSheetTab = 'status' | 'access';
 
@@ -143,35 +142,12 @@ export function WorkerSheet({
   const queueTasks = sections.queue;
   const inProgressTasks = sections.inProgress;
   const reviewTasks = sections.review;
-  // Когнитивная нагрузка — только реальная работа, без очереди (A-09).
-  const workingTasks = useMemo(
-    () => selectWorkerWorkingTasks(tasks, worker?.id),
-    [tasks, worker?.id],
+  // Метрики приходят из server flow metrics; спринт-часть считается чистой
+  // функцией buildWorkerMetrics (вариант A — остаток активного спринта).
+  const metrics = useMemo(
+    () => buildWorkerMetrics({ worker, tasks, sprint, evaluation }),
+    [worker, tasks, sprint, evaluation],
   );
-
-  // Метрики приходят из server flow metrics.
-  const metrics = useMemo(() => {
-    const velocity = evaluation.storyPointsEnabled ? (worker?.spPerDay ?? 0) : 0; // SP/день из server flow metrics
-    let daysLeft = worker?.velocityWindowDays ?? METRIC_WINDOW_DAYS;
-    if (sprint && sprint.isActive) {
-      daysLeft = Math.max(0, sprint.totalDays - sprint.daysElapsed);
-    }
-    const forecastSP = velocity * daysLeft;
-    const assignedSP = evaluation.storyPointsEnabled
-      ? workingTasks.reduce((sum, t) => sum + (t.story_points ?? 0), 0)
-      : 0;
-    const gap = assignedSP - forecastSP;
-    return {
-      velocity,
-      periodDays: worker?.velocityWindowDays ?? METRIC_WINDOW_DAYS,
-      rework: worker?.reworkRate ?? 0,
-      reworkCount: worker?.reworkCount ?? 0,
-      daysLeft,
-      forecastSP,
-      assignedSP,
-      gap,
-    };
-  }, [worker?.spPerDay, worker?.reworkRate, worker?.reworkCount, worker?.velocityWindowDays, workingTasks, sprint, evaluation.storyPointsEnabled]);
 
   // ─── Revoke access ────────────────────────────────────────────────────────
 
@@ -627,15 +603,7 @@ function WorkerHeader({
 
 interface StatusMetricsProps {
   evaluation: EvaluationConfig;
-  metrics: {
-    velocity: number;
-    periodDays: number;
-    rework: number;
-    reworkCount: number;
-    forecastSP: number;
-    assignedSP: number;
-    gap: number;
-  };
+  metrics: WorkerMetrics;
 }
 
 function MetricCard({
@@ -685,6 +653,10 @@ function MetricCard({
 }
 
 function StatusMetrics({ metrics, evaluation }: StatusMetricsProps) {
+  const reworkSub =
+    metrics.completedTaskCount > 0
+      ? `${Math.round(metrics.reworkRate * 100)}% возвратов · ${metrics.periodDays}д`
+      : `— возвратов · ${metrics.periodDays}д`;
   return (
     <div className="grid grid-cols-2 gap-2">
       {evaluation.storyPointsEnabled ? (
@@ -696,11 +668,11 @@ function StatusMetrics({ metrics, evaluation }: StatusMetricsProps) {
       ) : null}
       <MetricCard
         value={String(metrics.reworkCount)}
-        sub={`${Math.round(metrics.rework * 100)}% возвратов · ${metrics.periodDays}д`}
+        sub={reworkSub}
         caption="Возвраты"
       />
 
-      {evaluation.storyPointsEnabled && (
+      {evaluation.storyPointsEnabled && metrics.hasActiveSprint && (
         <div className="col-span-2 flex flex-col gap-1.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] p-3">
           <MetricRow label="Прогноз" value={`${metrics.forecastSP.toFixed(1)} SP`} muted />
           <MetricRow label="Назначено" value={`${metrics.assignedSP} SP`} accent />

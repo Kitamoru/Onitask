@@ -287,6 +287,39 @@ describe('buildFlowMetrics', () => {
     expect(result.workers[0].interpretation_hint).toBe('Есть активные задачи, но за 14 дней нет завершённых — проверь, не застряли ли');
   });
 
+  it('clamps human rework_rate to 1 when returns exceed completed tasks in the window', () => {
+    const now = new Date().toISOString();
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 14,
+      workers: [{ id: 'w-1', workspace_id: 'ws-1', type: 'human', display_name: 'Vadim', role: 'member', role_title: null, source_id: 'p-1' }],
+      tasks: [task({ id: 't-done', assigned_to: 'w-1', column: 'done', moved_to_column_at: now })],
+      reworkRows: [
+        { task_id: 't-done', worker_id: 'w-1', from_column: 'review', to_column: 'in_progress', moved_at: now },
+        { task_id: 't-other', worker_id: 'w-1', from_column: 'review', to_column: 'in_progress', moved_at: now },
+      ],
+    }));
+
+    expect(result.workers[0].rework_count).toBe(2);
+    expect(result.workers[0].completed_task_count).toBe(1);
+    expect(result.workers[0].rework_rate).toBe(1);
+  });
+
+  it('keeps human rework_rate at 0 when there are no completed tasks in the window', () => {
+    const now = new Date().toISOString();
+    const result = buildFlowMetrics(baseInput({
+      velocityWindowDays: 14,
+      workers: [{ id: 'w-1', workspace_id: 'ws-1', type: 'human', display_name: 'Vadim', role: 'member', role_title: null, source_id: 'p-1' }],
+      tasks: [task({ id: 't-active', assigned_to: 'w-1', column: 'in_progress' })],
+      reworkRows: [
+        { task_id: 't-active', worker_id: 'w-1', from_column: 'review', to_column: 'in_progress', moved_at: now },
+      ],
+    }));
+
+    expect(result.workers[0].rework_count).toBe(1);
+    expect(result.workers[0].completed_task_count).toBe(0);
+    expect(result.workers[0].rework_rate).toBe(0);
+  });
+
   it('passes the user status through for humans and clears it for agents', () => {
     const result = buildFlowMetrics(baseInput({
       workers: [

@@ -141,6 +141,8 @@ export interface WorkerCardData {
   reworkCount?: number;
   /** Rework rate relative to completed tasks in the velocity window */
   reworkRate?: number;
+  /** Completed tasks in the configured velocity window */
+  completedTaskCount?: number;
 }
 
 // ─── Flow Board Props ────────────────────────────────────────────────────────

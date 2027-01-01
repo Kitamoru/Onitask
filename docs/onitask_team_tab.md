@@ -89,17 +89,19 @@
 - Queue depth: COUNT задач assigned + `column IN ('backlog', 'todo')`
 - Review load: COUNT задач WHERE `reviewer_id = member AND column = 'review'`
 
-**Блок «Velocity · 14 дней»:**
-- SP закрыто за rolling window 14 дней из `tasks + task_enrichments`
+**Блок «Velocity · N дней»** (`N = velocity_window_days`):
+- SP закрыто за rolling window N дней из `tasks + task_enrichments`
 - SP / день = `sp_closed / velocity_window_days`
-- Прогноз спринта = `sp_per_day × sprint_days_total`
-- Назначено в спринте = SUM(story_points) assigned задач в current sprint
+- Прогноз спринта (только при активном спринте) = `sp_per_day × days_left`, где `days_left = max(0, totalDays - daysElapsed)`; без активного спринта блок «Прогноз / Назначено / Gap» скрыт
+- Назначено в спринте = SUM(story_points) незавершённых задач активного спринта (`column != 'done'`, не `is_inbox`), назначенных воркеру (backlog + in_progress + review)
 - Gap = назначено − прогноз → красный если > 0 (риск недовыполнения)
 - Точность прогноза — суффикс на значении SP/день:
   - `3.5 SP/д` — задач ≥ 3 за window (достаточно данных)
   - `1.3 SP/д~` — задач 1–2 (мало данных)
   - `—` — задач 0
-- Rework: COUNT переходов `review → in_progress` за 14д из `task_column_history`. Показывается только если > 0
+- Rework: COUNT переходов `review → in_progress` за N дней из `task_column_history`. При 0 завершённых задач в окне вместо процента показывается «—»; ставка ограничена 100%
+
+> Основной спринт для метрик выбирается с приоритетом `active` над `planning` (`pickPrimarySprint`).
 
 **Блок «По статусам»:**
 Chips: В работе / Ревью / Заблокировано — только ненулевые.

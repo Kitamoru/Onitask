@@ -75,24 +75,3 @@ export function selectWorkerTaskSections(
 
   return { queue, inProgress, review };
 }
-
-/**
- * Задачи, попадающие в когнитивную нагрузку воркера: `in_progress` + `review`,
- * назначенные ЕМУ (исполнителем, не проверяющим).
- *
- * Отдельная функция не из лишней абстракции, а потому что предикат здесь
- * ДРУГОЙ, чем у секций выше: очередь в неё не входит намеренно — бюджет
- * (A-09) считает работу, а не её ожидание. Добавление `backlog` в эту сумму
- * сдвинуло бы метрики «Назначено SP» / gap на карточке воркера.
- */
-export function selectWorkerWorkingTasks(
-  tasks: TaskEntity[],
-  workerId: string | null | undefined,
-): TaskEntity[] {
-  if (!workerId) return [];
-  return tasks.filter(
-    (task) =>
-      task.assigned_to === workerId &&
-      (task.column === 'in_progress' || task.column === 'review'),
-  );
-}

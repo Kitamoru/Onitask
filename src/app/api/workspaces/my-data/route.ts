@@ -23,6 +23,7 @@ import {
 } from '../../../../../lib/taskEnrichment';
 import { buildSprintsByWorkspace } from '../../../../lib/sprintSummary';
 import { computeSprintDays } from '../../../../lib/sprintDays';
+import { pickPrimarySprint } from '@/lib/sprintSelection';
 import {
   buildFlowMetrics,
   type FlowMetricsTask,
@@ -404,8 +405,9 @@ export async function POST(req: NextRequest) {
       ? allSprints.filter((s) => s.workspace_id === metricsWorkspaceId)
       : [];
 
-    const sprintTaskStats = sprintsForMetrics[0]
-      ? getSprintTaskStats(relevantTasks, sprintsForMetrics[0].id)
+    const primarySprint = pickPrimarySprint(sprintsForMetrics);
+    const sprintTaskStats = primarySprint
+      ? getSprintTaskStats(relevantTasks, primarySprint.id)
       : { taskIds: [], doneTasks: 0 };
     const metrics = buildFlowMetrics({
       workspaceId: metricsWorkspaceId,
@@ -424,19 +426,19 @@ export async function POST(req: NextRequest) {
       reworkRows: ((reworkRows ?? []) as Array<{ task_id: string; from_column: string; to_column: string; moved_at: string }>).map((row) => ({ ...row, worker_id: relevantTasks.find((task) => task.id === row.task_id)?.assigned_to ?? '' })),
       velocityWindowDays: (settingsResult.data as any)?.velocity_window_days ?? 14,
       flowConfig: (settingsResult.data as any)?.flow_config ?? null,
-      sprint: sprintsForMetrics[0] ? {
-        id: sprintsForMetrics[0].id,
-        name: sprintsForMetrics[0].name || '',
-        topic: sprintsForMetrics[0].goal || '',
-        startDate: sprintsForMetrics[0].start_date || '',
-        endDate: sprintsForMetrics[0].end_date || '',
-        ...computeSprintDays(sprintsForMetrics[0].start_date, sprintsForMetrics[0].end_date),
+      sprint: primarySprint ? {
+        id: primarySprint.id,
+        name: primarySprint.name || '',
+        topic: primarySprint.goal || '',
+        startDate: primarySprint.start_date || '',
+        endDate: primarySprint.end_date || '',
+        ...computeSprintDays(primarySprint.start_date, primarySprint.end_date),
         progress: 0,
         doneSP: 0,
-        totalSP: sprintsForMetrics[0].capacity ?? 0,
+        totalSP: primarySprint.capacity ?? 0,
         inProgress: 0,
         onReview: 0,
-        isActive: sprintsForMetrics[0].status === 'active',
+        isActive: primarySprint.status === 'active',
         ...sprintTaskStats,
       } : null,
       sprintEnabled: (settingsResult.data as any)?.story_points_config?.sprint_enabled === true,
@@ -535,8 +537,9 @@ function buildBundleBoardResponse(
   const sprintsForMetrics = metricsWorkspaceId
     ? allSprints.filter((sprint) => sprint.workspace_id === metricsWorkspaceId)
     : [];
-  const sprintTaskStats = sprintsForMetrics[0]
-    ? getSprintTaskStats(relevantTasks, sprintsForMetrics[0].id)
+  const primarySprint = pickPrimarySprint(sprintsForMetrics);
+  const sprintTaskStats = primarySprint
+    ? getSprintTaskStats(relevantTasks, primarySprint.id)
     : { taskIds: [], doneTasks: 0 };
 
   const metrics = metricsBundle
@@ -568,20 +571,20 @@ function buildBundleBoardResponse(
         })),
         velocityWindowDays: (settings as any)?.velocity_window_days ?? 14,
         flowConfig: (settings as any)?.flow_config ?? null,
-        sprint: sprintsForMetrics[0]
+        sprint: primarySprint
           ? {
-              id: sprintsForMetrics[0].id,
-              name: sprintsForMetrics[0].name || '',
-              topic: sprintsForMetrics[0].goal || '',
-              startDate: sprintsForMetrics[0].start_date || '',
-              endDate: sprintsForMetrics[0].end_date || '',
-              ...computeSprintDays(sprintsForMetrics[0].start_date, sprintsForMetrics[0].end_date),
+              id: primarySprint.id,
+              name: primarySprint.name || '',
+              topic: primarySprint.goal || '',
+              startDate: primarySprint.start_date || '',
+              endDate: primarySprint.end_date || '',
+              ...computeSprintDays(primarySprint.start_date, primarySprint.end_date),
               progress: 0,
               doneSP: 0,
-              totalSP: sprintsForMetrics[0].capacity ?? 0,
+              totalSP: primarySprint.capacity ?? 0,
               inProgress: 0,
               onReview: 0,
-              isActive: sprintsForMetrics[0].status === 'active',
+              isActive: primarySprint.status === 'active',
               ...sprintTaskStats,
             }
           : null,

@@ -19,6 +19,7 @@ import {
   getSprintTaskStats,
 } from '../../../../lib/server/flowMetrics';
 import { computeSprintDays } from '@/lib/sprintDays';
+import { pickPrimarySprint } from '@/lib/sprintSelection';
 import type { Database } from '../../../../../types/supabase';
 
 type TasksRow = Database['public']['Tables']['tasks']['Row'];
@@ -73,7 +74,7 @@ export async function POST(req: NextRequest) {
 
     const [settingsResult, sprintResult, taskResult, enrichmentResult, workersResult, reviewResult, stuckResult, orphanResult, escalationResult] = await Promise.all([
       supabase.from('workspace_settings').select('story_points_config, flow_config, enable_cognitive_budget, velocity_window_days').eq('workspace_id', workspaceId).maybeSingle(),
-      supabase.from('sprints').select('*').eq('workspace_id', workspaceId).in('status', ['active', 'planning']).order('created_at', { ascending: false }).limit(1),
+      supabase.from('sprints').select('*').eq('workspace_id', workspaceId).in('status', ['active', 'planning']).order('created_at', { ascending: false }),
       supabase.from('tasks').select('id, workspace_id, column, assigned_to, reviewer_id, handoff_to, cognitive_weight, is_inbox, is_blocked, needs_human, moved_to_column_at, sprint_id').eq('workspace_id', workspaceId),
       supabase.from('task_enrichments').select('task_id, story_points').eq('workspace_id', workspaceId),
       supabase.from('workers').select('*').eq('workspace_id', workspaceId).eq('is_active', true),
@@ -112,7 +113,7 @@ export async function POST(req: NextRequest) {
           .eq('from_column', 'review')
           .eq('to_column', 'in_progress')
       : { data: [] as unknown[] };
-    const sprintRow = (sprintResult.data ?? [])[0] as SprintsRow | undefined;
+    const sprintRow = pickPrimarySprint((sprintResult.data ?? []) as SprintsRow[]) ?? undefined;
     const sprintTaskStats = sprintRow ? getSprintTaskStats(tasks, sprintRow.id) : { taskIds: [], doneTasks: 0 };
     const sprint = sprintRow ? {
       id: sprintRow.id,
