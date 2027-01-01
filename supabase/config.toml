@@ -26,3 +26,15 @@ verify_jwt = false
 # default. It was timing out with 503 on an 18-event calendar.
 [functions.calendar-sync]
 verify_jwt = false
+
+# doc-process вызывается pg_cron (Authorization: Bearer из Vault) и приложением
+# с тем же Bearer; verify_jwt=false, аутентификация внутри функции (P1-6).
+[functions.doc-process]
+verify_jwt = false
+
+# task-search и doc-rag вызываются из приложения с Supabase JWT (service_role).
+[functions.task-search]
+verify_jwt = true
+
+[functions.doc-rag]
+verify_jwt = true
