@@ -11,6 +11,8 @@ import { getTaskRelations } from '../../../../lib/domain/agent/getTaskRelations'
 import { searchWorkspace } from '../../../../lib/domain/agent/searchWorkspace';
 import { readTaskAttachment } from '../../../../lib/domain/agent/readTaskAttachment';
 import { getSprints, getActiveSprint, getSprintReport, suggestSprintScope } from '../../../../lib/domain/agent/sprintTools';
+import { listTaskTemplates, createTaskTemplate, applyTaskTemplate } from '../../../../lib/domain/agent/taskTemplateTools';
+import { listRecurringTasks, createRecurringTask, cancelRecurringTask } from '../../../../lib/domain/agent/recurringTaskTools';
 import { createReport } from '../../../../lib/domain/agent/createReport';
 import { saveReport } from '../../../../lib/domain/agent/saveReport';
 import { listReports } from '../../../../lib/domain/agent/listReports';
@@ -261,7 +263,7 @@ function docToolDefinitions(): Record<'search_docs' | 'get_doc', ProviderToolDef
 }
 
 function boardToolDefinitions(): Record<
-  'find_tasks' | 'get_tasks_by_column' | 'get_task_context' | 'get_task_comments' | 'get_subtasks' | 'get_task_relations' | 'search_workspace' | 'read_task_attachment' | 'get_sprints' | 'get_active_sprint' | 'get_sprint_report' | 'suggest_sprint_scope' | 'query_board_analytics' | 'create_report' | 'save_report' | 'list_reports' | 'schedule_report' | 'list_report_schedules' | 'cancel_report_schedule',
+  'find_tasks' | 'get_tasks_by_column' | 'get_task_context' | 'get_task_comments' | 'get_subtasks' | 'get_task_relations' | 'search_workspace' | 'read_task_attachment' | 'get_sprints' | 'get_active_sprint' | 'get_sprint_report' | 'suggest_sprint_scope' | 'list_task_templates' | 'create_task_template' | 'apply_task_template' | 'list_recurring_tasks' | 'create_recurring_task' | 'cancel_recurring_task' | 'query_board_analytics' | 'create_report' | 'save_report' | 'list_reports' | 'schedule_report' | 'list_report_schedules' | 'cancel_report_schedule',
   ProviderToolDef
 > {
   return {
@@ -454,6 +456,98 @@ function boardToolDefinitions(): Record<
           include_blocked: { type: 'boolean' },
           capacity_override: { type: 'number', minimum: 0 },
         },
+      },
+    },
+    list_task_templates: {
+      name: 'list_task_templates',
+      description:
+        'Список активных шаблонов задач доски (name, title, priority, tags, checklist_count, complexity, cognitive_weight).',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+    },
+    create_task_template: {
+      name: 'create_task_template',
+      description:
+        'Создать или обновить шаблон задачи (только owner/admin). С template_id — обновление; без него обязательны name и title. checklist — массив до 10 пунктов {title, description?} (SUB-01).',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          template_id: { type: 'string' },
+          name: { type: 'string', maxLength: 120 },
+          description: { type: 'string', maxLength: 500 },
+          title: { type: 'string', maxLength: 500 },
+          description_template: { type: 'string', maxLength: 20000 },
+          priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+          tags: { type: 'array', maxItems: 50, items: { type: 'string' } },
+          complexity: { type: 'integer', minimum: 1, maximum: 3 },
+          cognitive_weight: { type: 'integer', minimum: 0, maximum: 3 },
+          checklist: {
+            type: 'array',
+            maxItems: 10,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['title'],
+              properties: {
+                title: { type: 'string', maxLength: 500 },
+                description: { type: 'string', maxLength: 5000 },
+              },
+            },
+          },
+        },
+      },
+    },
+    apply_task_template: {
+      name: 'apply_task_template',
+      description:
+        'Создать задачу с подзадачами из шаблона (атомарно; только при праве создания задач). Можно переопределить title, assignee (source_id), deadline (ISO), sprint_id и column (backlog|in_progress|review). Подзадачи — по SUB-01 (≤10, без исполнителя).',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['template_id'],
+        properties: {
+          template_id: { type: 'string' },
+          title: { type: 'string', maxLength: 500 },
+          assignee: { type: 'string' },
+          deadline: { type: 'string' },
+          sprint_id: { type: 'string' },
+          column: { type: 'string', enum: ['backlog', 'in_progress', 'review'] },
+        },
+      },
+    },
+    list_recurring_tasks: {
+      name: 'list_recurring_tasks',
+      description:
+        'Список повторяющихся задач доски: шаблон, частота, время, timezone, next_run_at, last_status, enabled.',
+      parameters: { type: 'object', additionalProperties: false, properties: {} },
+    },
+    create_recurring_task: {
+      name: 'create_recurring_task',
+      description:
+        'Создать повторяющуюся задачу из шаблона (только owner/admin). frequency daily|weekly (day_of_week 1=Пн..7=Вс)|monthly (day_of_month 1..31); time_of_day HH:MM в IANA timezone. Максимум 50 активных.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['template_id', 'frequency', 'time_of_day'],
+        properties: {
+          template_id: { type: 'string' },
+          name: { type: 'string', maxLength: 120 },
+          frequency: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
+          day_of_week: { type: 'integer', minimum: 1, maximum: 7 },
+          day_of_month: { type: 'integer', minimum: 1, maximum: 31 },
+          time_of_day: { type: 'string' },
+          timezone: { type: 'string' },
+        },
+      },
+    },
+    cancel_recurring_task: {
+      name: 'cancel_recurring_task',
+      description: 'Отключить повторяющуюся задачу (enabled=false; идемпотентно). Только owner/admin.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['recurring_id'],
+        properties: { recurring_id: { type: 'string' } },
       },
     },
     query_board_analytics: {
@@ -713,6 +807,7 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
     webEnabled: ctx.webEnabled,
     filesEnabled: ctx.filesEnabled,
     accessMode: ctx.accessMode ?? 'read_only',
+    role: ctx.role,
   });
   const allowed = new Set<string>(allowlist);
   const definitions: ProviderToolDef[] = [];
@@ -726,7 +821,7 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
   const docDefs = docToolDefinitions();
   const boardDefs = boardToolDefinitions();
   const writeDefs = writeToolDefinitions();
-  const WRITE_TOOL_NAMES = new Set(['create_task', 'update_task', 'add_comment', 'delete_task']);
+  const WRITE_TOOL_NAMES = new Set(['create_task', 'update_task', 'add_comment', 'delete_task', 'apply_task_template']);
   const webOptions = {
     tavilyApiKey: process.env.TAVILY_API_KEY,
     resolveHosts: resolveNodeHosts,
@@ -740,7 +835,7 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
   for (const name of allowlist) {
     if (name === 'search_docs' || name === 'get_doc') {
       definitions.push(docDefs[name]);
-    } else if (name === 'find_tasks' || name === 'get_tasks_by_column' || name === 'get_task_context' || name === 'get_task_comments' || name === 'get_subtasks' || name === 'get_task_relations' || name === 'search_workspace' || name === 'read_task_attachment' || name === 'get_sprints' || name === 'get_active_sprint' || name === 'get_sprint_report' || name === 'suggest_sprint_scope' || name === 'query_board_analytics' || name === 'create_report' || name === 'save_report' || name === 'list_reports' || name === 'schedule_report' || name === 'list_report_schedules' || name === 'cancel_report_schedule') {
+    } else if (name === 'find_tasks' || name === 'get_tasks_by_column' || name === 'get_task_context' || name === 'get_task_comments' || name === 'get_subtasks' || name === 'get_task_relations' || name === 'search_workspace' || name === 'read_task_attachment' || name === 'get_sprints' || name === 'get_active_sprint' || name === 'get_sprint_report' || name === 'suggest_sprint_scope' || name === 'list_task_templates' || name === 'create_task_template' || name === 'apply_task_template' || name === 'list_recurring_tasks' || name === 'create_recurring_task' || name === 'cancel_recurring_task' || name === 'query_board_analytics' || name === 'create_report' || name === 'save_report' || name === 'list_reports' || name === 'schedule_report' || name === 'list_report_schedules' || name === 'cancel_report_schedule') {
       definitions.push(boardDefs[name]);
     } else if (name === 'create_task' || name === 'update_task' || name === 'add_comment' || name === 'delete_task') {
       definitions.push(writeDefs[name]);
@@ -1318,6 +1413,106 @@ export function createAssistantToolRegistry(ctx: AssistantToolContext): Assistan
           };
         }
         return { ok: true, schedule_id: res.schedule_id, enabled: res.enabled };
+      } catch (err) {
+        const mapped = domainToolError(err);
+        if (mapped) return mapped;
+        throw err;
+      }
+    }
+    if (name === 'list_task_templates') {
+      try {
+        const res: any = await listTaskTemplates({ key, agentName });
+        return { ok: true, total: res.total, templates: res.templates };
+      } catch (err) {
+        const mapped = domainToolError(err);
+        if (mapped) return mapped;
+        throw err;
+      }
+    }
+    if (name === 'create_task_template') {
+      try {
+        const res: any = await createTaskTemplate({
+          key,
+          agentName,
+          actor_worker_id: ctx.workerId ?? null,
+          template_id: args.template_id,
+          name: args.name,
+          description: args.description,
+          title: args.title,
+          description_template: args.description_template,
+          priority: args.priority,
+          tags: args.tags,
+          complexity: args.complexity,
+          cognitive_weight: args.cognitive_weight,
+          checklist: args.checklist,
+        });
+        return { ok: true, template: res.template, updated: res.updated };
+      } catch (err) {
+        const mapped = domainToolError(err);
+        if (mapped) return mapped;
+        throw err;
+      }
+    }
+    if (name === 'apply_task_template') {
+      try {
+        const res: any = await applyTaskTemplate({
+          key,
+          agentName,
+          actor_worker_id: ctx.workerId ?? null,
+          template_id: args.template_id,
+          title: args.title,
+          assignee: args.assignee,
+          deadline: args.deadline,
+          sprint_id: args.sprint_id,
+          column: args.column,
+        });
+        return { ok: true, template_id: res.template_id, task: res.task, subtasks: res.subtasks };
+      } catch (err) {
+        const mapped = domainToolError(err);
+        if (mapped) return mapped;
+        throw err;
+      }
+    }
+    if (name === 'list_recurring_tasks') {
+      try {
+        const res: any = await listRecurringTasks({ key, agentName });
+        return { ok: true, recurring_tasks: res.recurring_tasks };
+      } catch (err) {
+        const mapped = domainToolError(err);
+        if (mapped) return mapped;
+        throw err;
+      }
+    }
+    if (name === 'create_recurring_task') {
+      try {
+        const res: any = await createRecurringTask({
+          key,
+          agentName,
+          actor_worker_id: ctx.workerId ?? null,
+          template_id: args.template_id,
+          name: args.name,
+          frequency: args.frequency,
+          day_of_week: args.day_of_week,
+          day_of_month: args.day_of_month,
+          time_of_day: args.time_of_day,
+          timezone: args.timezone,
+        });
+        return { ok: true, recurring: res.recurring };
+      } catch (err) {
+        const mapped = domainToolError(err);
+        if (mapped) return mapped;
+        throw err;
+      }
+    }
+    if (name === 'cancel_recurring_task') {
+      try {
+        const res: any = await cancelRecurringTask({
+          key,
+          agentName,
+          actor_worker_id: ctx.workerId ?? null,
+          recurring_id: args.recurring_id,
+        });
+        return { ok: true, recurring_id: res.recurring_id, enabled: res.enabled };
       } catch (err) {
         const mapped = domainToolError(err);
         if (mapped) return mapped;

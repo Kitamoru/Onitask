@@ -238,6 +238,18 @@ export const TOOL_ANNOTATIONS: Record<string, McpToolAnnotations> = {
   get_active_sprint: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   get_sprint_report: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
   suggest_sprint_scope: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  list_calendar_events: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  get_calendar_connection_status: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  create_calendar_event: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  update_calendar_event: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  delete_calendar_event: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
+  update_calendar_reminder: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  list_task_templates: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  create_task_template: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  apply_task_template: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  list_recurring_tasks: { readOnlyHint: true, destructiveHint: false, idempotentHint: true },
+  create_recurring_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+  cancel_recurring_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
 
   create_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
   update_task: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
@@ -977,6 +989,103 @@ const BASE_TOOL_OUTPUT_SCHEMAS: Record<string, McpJsonSchema> = {
       warnings: { type: 'array', items: { type: 'string' } },
     },
     required: ['success', 'sprint', 'selected', 'excluded', 'totals', 'formula', 'warnings'],
+  },
+  list_calendar_events: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      timezone: { type: 'string' },
+      from: { type: 'string' },
+      to: { type: 'string' },
+      total: { type: 'number' },
+      truncated: { type: 'boolean' },
+      events: { type: 'array', items: { type: 'object' } },
+    },
+    required: ['success', 'timezone', 'from', 'to', 'total', 'truncated', 'events'],
+  },
+  get_calendar_connection_status: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      connections: { type: 'array', items: { type: 'object' } },
+      local_events_supported: { type: 'boolean' },
+      external_events_read_only: { type: 'boolean' },
+    },
+    required: ['success', 'connections', 'local_events_supported', 'external_events_read_only'],
+  },
+  create_calendar_event: {
+    type: 'object',
+    properties: { success: { type: 'boolean' }, event: { type: 'object' } },
+    required: ['success', 'event'],
+  },
+  update_calendar_event: {
+    type: 'object',
+    properties: { success: { type: 'boolean' }, event: { type: 'object' } },
+    required: ['success', 'event'],
+  },
+  delete_calendar_event: {
+    type: 'object',
+    properties: { success: { type: 'boolean' }, event_id: { type: 'string' }, deleted: { type: 'boolean' } },
+    required: ['success', 'event_id', 'deleted'],
+  },
+  update_calendar_reminder: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      event_id: { type: 'string' },
+      reminder_minutes_before: { type: ['number', 'null'] },
+    },
+    required: ['success', 'event_id', 'reminder_minutes_before'],
+  },
+  list_task_templates: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      templates: { type: 'array', items: { type: 'object' } },
+      total: { type: 'number' },
+    },
+    required: ['success', 'templates', 'total'],
+  },
+  create_task_template: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      template: { type: 'object' },
+      updated: { type: 'boolean' },
+    },
+    required: ['success', 'template', 'updated'],
+  },
+  apply_task_template: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      template_id: { type: 'string' },
+      task: { type: 'object' },
+      subtasks: { type: 'array', items: { type: 'object' } },
+    },
+    required: ['success', 'template_id', 'task', 'subtasks'],
+  },
+  list_recurring_tasks: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      recurring_tasks: { type: 'array', items: { type: 'object' } },
+    },
+    required: ['success', 'recurring_tasks'],
+  },
+  create_recurring_task: {
+    type: 'object',
+    properties: { success: { type: 'boolean' }, recurring: { type: 'object' } },
+    required: ['success', 'recurring'],
+  },
+  cancel_recurring_task: {
+    type: 'object',
+    properties: {
+      success: { type: 'boolean' },
+      recurring_id: { type: 'string' },
+      enabled: { type: 'boolean' },
+    },
+    required: ['success', 'recurring_id', 'enabled'],
   },
   attach_task_file: {
     type: 'object',

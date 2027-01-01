@@ -70,6 +70,9 @@ export function buildAssistantSystemPrompt(params: AssistantSystemPromptParams):
     lines.push(
       '- Спринты (только чтение): get_sprints, get_active_sprint, get_sprint_report (отчёт по спринту), suggest_sprint_scope (рекомендация состава под capacity, без записи). Изменять состав спринта нельзя.',
     );
+    lines.push(
+      '- Шаблоны задач: list_task_templates, apply_task_template (создать задачу с подзадачами из чек-листа; только при праве создания задач), create_task_template (только owner/admin). Повторяющиеся задачи: list_recurring_tasks, create_recurring_task/cancel_recurring_task (только owner/admin; время в IANA timezone, период в UTC).',
+    );
   }
   const canWrite =
     params.policy === 'kb_and_board' &&

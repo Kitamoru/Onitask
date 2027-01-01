@@ -17,6 +17,12 @@ const mocks = vi.hoisted(() => ({
   getActiveSprint: vi.fn(),
   getSprintReport: vi.fn(),
   suggestSprintScope: vi.fn(),
+  listTaskTemplates: vi.fn(),
+  createTaskTemplate: vi.fn(),
+  applyTaskTemplate: vi.fn(),
+  listRecurringTasks: vi.fn(),
+  createRecurringTask: vi.fn(),
+  cancelRecurringTask: vi.fn(),
   webSearchExecute: vi.fn(async () => ({
     ok: true,
     query: 'q',
@@ -69,6 +75,16 @@ vi.mock('../../lib/domain/agent/sprintTools', () => ({
   getActiveSprint: mocks.getActiveSprint,
   getSprintReport: mocks.getSprintReport,
   suggestSprintScope: mocks.suggestSprintScope,
+}));
+vi.mock('../../lib/domain/agent/taskTemplateTools', () => ({
+  listTaskTemplates: mocks.listTaskTemplates,
+  createTaskTemplate: mocks.createTaskTemplate,
+  applyTaskTemplate: mocks.applyTaskTemplate,
+}));
+vi.mock('../../lib/domain/agent/recurringTaskTools', () => ({
+  listRecurringTasks: mocks.listRecurringTasks,
+  createRecurringTask: mocks.createRecurringTask,
+  cancelRecurringTask: mocks.cancelRecurringTask,
 }));
 
 import { createAssistantToolRegistry } from '../../src/lib/server/assistant/tools';
@@ -482,5 +498,53 @@ describe('assistant tool registry limits', () => {
     expect(mocks.suggestSprintScope).toHaveBeenCalledWith(
       expect.objectContaining({ sprint_id: 'sp-1', include_blocked: false }),
     );
+  });
+  it('exposes template and recurring tools by role/access mode and maps results', async () => {
+    const adminRegistry = makeRegistry({ policy: 'kb_and_board', accessMode: 'read_only', webEnabled: false, role: 'owner' });
+    const adminNames = adminRegistry.definitions.map((tool) => tool.name);
+    expect(adminNames).toEqual(
+      expect.arrayContaining(['list_task_templates', 'list_recurring_tasks', 'create_task_template', 'create_recurring_task', 'cancel_recurring_task']),
+    );
+    expect(adminNames).not.toContain('apply_task_template');
+    const memberEdit = makeRegistry({ policy: 'kb_and_board', accessMode: 'edit', webEnabled: false, role: 'member', workerId: 'w1' });
+    const memberNames = memberEdit.definitions.map((tool) => tool.name);
+    expect(memberNames).toContain('apply_task_template');
+    expect(memberNames).toContain('list_task_templates');
+    expect(memberNames).not.toContain('create_task_template');
+
+    mocks.listTaskTemplates.mockResolvedValueOnce({ success: true, total: 1, templates: [{ id: 'tpl1', name: 'Bug' }] });
+    const listed = JSON.parse(await adminRegistry.execute('list_task_templates', {}));
+    expect(listed).toEqual({ ok: true, total: 1, templates: [{ id: 'tpl1', name: 'Bug' }] });
+    mocks.createTaskTemplate.mockResolvedValueOnce({ success: true, template: { id: 'tpl1', name: 'Bug' }, updated: false });
+    const created = JSON.parse(
+      await adminRegistry.execute('create_task_template', { name: 'Bug', title: 'Баг' }),
+    );
+    expect(created).toEqual({ ok: true, template: { id: 'tpl1', name: 'Bug' }, updated: false });
+    mocks.applyTaskTemplate.mockResolvedValueOnce({
+      success: true,
+      template_id: 'tpl1',
+      task: { id: 'task-1', full_id: 'ONIT-1' },
+      subtasks: [{ id: 'sub-1' }],
+    });
+    const applied = JSON.parse(
+      await memberEdit.execute('apply_task_template', { template_id: 'tpl1' }),
+    );
+    expect(applied.ok).toBe(true);
+    expect(applied.task.id).toBe('task-1');
+    expect(mocks.applyTaskTemplate).toHaveBeenCalledWith(
+      expect.objectContaining({ template_id: 'tpl1', actor_worker_id: 'w1' }),
+    );
+    mocks.listRecurringTasks.mockResolvedValueOnce({ success: true, recurring_tasks: [{ id: 'r1' }] });
+    const recurring = JSON.parse(await adminRegistry.execute('list_recurring_tasks', {}));
+    expect(recurring).toEqual({ ok: true, recurring_tasks: [{ id: 'r1' }] });
+    mocks.createRecurringTask.mockResolvedValueOnce({ success: true, recurring: { id: 'r1', enabled: true } });
+    const recCreated = JSON.parse(
+      await adminRegistry.execute('create_recurring_task', { template_id: 'tpl1', frequency: 'daily', time_of_day: '09:00' }),
+    );
+    expect(recCreated.ok).toBe(true);
+    expect(recCreated.recurring.id).toBe('r1');
+    mocks.cancelRecurringTask.mockResolvedValueOnce({ success: true, recurring_id: 'r1', enabled: false });
+    const cancelled = JSON.parse(await adminRegistry.execute('cancel_recurring_task', { recurring_id: 'r1' }));
+    expect(cancelled).toEqual({ ok: true, recurring_id: 'r1', enabled: false });
   });
 });

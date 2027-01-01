@@ -35,6 +35,18 @@ const mockGetSprints = vi.hoisted(() => vi.fn());
 const mockGetActiveSprint = vi.hoisted(() => vi.fn());
 const mockGetSprintReport = vi.hoisted(() => vi.fn());
 const mockSuggestSprintScope = vi.hoisted(() => vi.fn());
+const mockListCalendarEvents = vi.hoisted(() => vi.fn());
+const mockGetCalendarConnectionStatus = vi.hoisted(() => vi.fn());
+const mockCreateCalendarEvent = vi.hoisted(() => vi.fn());
+const mockUpdateCalendarEvent = vi.hoisted(() => vi.fn());
+const mockDeleteCalendarEvent = vi.hoisted(() => vi.fn());
+const mockUpdateCalendarReminder = vi.hoisted(() => vi.fn());
+const mockListTaskTemplates = vi.hoisted(() => vi.fn());
+const mockCreateTaskTemplate = vi.hoisted(() => vi.fn());
+const mockApplyTaskTemplate = vi.hoisted(() => vi.fn());
+const mockListRecurringTasks = vi.hoisted(() => vi.fn());
+const mockCreateRecurringTask = vi.hoisted(() => vi.fn());
+const mockCancelRecurringTask = vi.hoisted(() => vi.fn());
 const mockAttachTaskFile = vi.hoisted(() => vi.fn());
 const mockUpdateDocSection = vi.hoisted(() => vi.fn());
 
@@ -75,6 +87,24 @@ vi.mock('@core/domain/agent/sprintTools', () => ({
   getActiveSprint: mockGetActiveSprint,
   getSprintReport: mockGetSprintReport,
   suggestSprintScope: mockSuggestSprintScope,
+}));
+vi.mock('@core/domain/agent/calendarTools', () => ({
+  listCalendarEvents: mockListCalendarEvents,
+  getCalendarConnectionStatus: mockGetCalendarConnectionStatus,
+  createCalendarEvent: mockCreateCalendarEvent,
+  updateCalendarEvent: mockUpdateCalendarEvent,
+  deleteCalendarEvent: mockDeleteCalendarEvent,
+  updateCalendarReminder: mockUpdateCalendarReminder,
+}));
+vi.mock('@core/domain/agent/taskTemplateTools', () => ({
+  listTaskTemplates: mockListTaskTemplates,
+  createTaskTemplate: mockCreateTaskTemplate,
+  applyTaskTemplate: mockApplyTaskTemplate,
+}));
+vi.mock('@core/domain/agent/recurringTaskTools', () => ({
+  listRecurringTasks: mockListRecurringTasks,
+  createRecurringTask: mockCreateRecurringTask,
+  cancelRecurringTask: mockCancelRecurringTask,
 }));
 vi.mock('@core/domain/agent/attachTaskFile', () => ({ attachTaskFile: mockAttachTaskFile }));
 vi.mock('@core/domain/agent/updateDocSection', () => ({ updateDocSection: mockUpdateDocSection }));
@@ -285,6 +315,10 @@ describe('MCP: аннотации инструментов', () => {
       'get_active_sprint',
       'get_sprint_report',
       'suggest_sprint_scope',
+      'list_calendar_events',
+      'get_calendar_connection_status',
+      'list_task_templates',
+      'list_recurring_tasks',
     ];
     for (const name of readOnly) {
       const tool = tools.find((item) => item.name === name);
@@ -295,7 +329,7 @@ describe('MCP: аннотации инструментов', () => {
 
   it('удаляющие инструменты помечены destructiveHint', async () => {
     const tools = await toolsList();
-    for (const name of ['delete_task', 'undo']) {
+    for (const name of ['delete_task', 'undo', 'delete_calendar_event']) {
       const tool = tools.find((item) => item.name === name);
       expect(tool?.annotations.destructiveHint, name).toBe(true);
     }
@@ -546,6 +580,45 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
       expect.objectContaining({
         key: expect.objectContaining({ workspaceId: 'ws-1' }),
         status: 'active',
+      }),
+    );
+  });
+  it('схема list_calendar_events описывает реальный ответ', async () => {
+    const tools = await toolsList();
+    const schema = tools.find((tool) => tool.name === 'list_calendar_events')?.outputSchema;
+    expect(schema, 'схема объявлена').toBeTruthy();
+    const result = {
+      success: true,
+      timezone: 'UTC',
+      from: '2027-01-15T00:00:00.000Z',
+      to: '2027-01-18T00:00:00.000Z',
+      total: 1,
+      truncated: false,
+      events: [{ id: 'ev1', title: 'Событие', provider: 'manual' }],
+    };
+    mockListCalendarEvents.mockResolvedValue(result);
+    const response = await POST(
+      rpc(
+        {
+          jsonrpc: '2.0',
+          id: 9,
+          method: 'tools/call',
+          params: {
+            name: 'list_calendar_events',
+            arguments: { from: '2027-01-15T00:00:00.000Z', to: '2027-01-18T00:00:00.000Z' },
+          },
+        },
+        { 'mcp-protocol-version': '2025-06-18' },
+      ),
+    );
+    const payload = (await response.json()) as { result?: { structuredContent?: unknown } };
+    expect(payload.result?.structuredContent).toEqual(result);
+    expect(validateAgainst(schema, payload.result?.structuredContent)).toEqual([]);
+    expect(mockListCalendarEvents).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: expect.objectContaining({ workspaceId: 'ws-1' }),
+        from: '2027-01-15T00:00:00.000Z',
+        to: '2027-01-18T00:00:00.000Z',
       }),
     );
   });

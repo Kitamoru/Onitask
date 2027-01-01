@@ -58,6 +58,24 @@ import { getTaskRelations } from '../../../../lib/domain/agent/getTaskRelations'
 import { searchWorkspace } from '../../../../lib/domain/agent/searchWorkspace';
 import { readTaskAttachment } from '../../../../lib/domain/agent/readTaskAttachment';
 import { getSprints, getActiveSprint, getSprintReport, suggestSprintScope } from '../../../../lib/domain/agent/sprintTools';
+import {
+  listCalendarEvents,
+  getCalendarConnectionStatus,
+  createCalendarEvent,
+  updateCalendarEvent,
+  deleteCalendarEvent,
+  updateCalendarReminder,
+} from '../../../../lib/domain/agent/calendarTools';
+import {
+  listTaskTemplates,
+  createTaskTemplate,
+  applyTaskTemplate,
+} from '../../../../lib/domain/agent/taskTemplateTools';
+import {
+  listRecurringTasks,
+  createRecurringTask,
+  cancelRecurringTask,
+} from '../../../../lib/domain/agent/recurringTaskTools';
 import { getWorkspaceSettings } from '../../../../lib/domain/agent/getWorkspaceSettings';
 import { createTask } from '../../../../lib/domain/agent/createTask';
 import { createTasks } from '../../../../lib/domain/agent/createTasks';
@@ -406,6 +424,182 @@ const TOOL_DEFINITIONS = [
         capacity_override: { type: 'number', minimum: 0 },
       },
       required: ['sprint_id'],
+    },
+  },
+  {
+    name: 'list_calendar_events',
+    description:
+      'List events of the API key owner personal calendar (profile-scoped, never someone else) in a UTC range [from, to) up to 90 days. ' +
+      'Includes synced external events (yandex/outlook, read-only) and local manual events. Optional query filters title/description. Times are ISO/UTC.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        from: { type: 'string', maxLength: 40 },
+        to: { type: 'string', maxLength: 40 },
+        query: { type: 'string', maxLength: 200 },
+        provider: { type: 'string', enum: ['yandex', 'outlook', 'manual'] },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
+      },
+      required: ['from', 'to'],
+    },
+  },
+  {
+    name: 'get_calendar_connection_status',
+    description: 'Return active external calendar connections of the API key owner (provider, account, last sync) without tokens or passwords. Personal calendar context only.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'create_calendar_event',
+    description:
+      'Create a local personal calendar event (provider=manual, own profile only). Title 1..200, description up to 2000, start_at/end_at ISO with timezone or UTC, end > start, duration up to 31 days, reminder_minutes_before 0..1440 or null. ' +
+      'A Telegram reminder is scheduled by the existing trigger when reminder and future start_at are set.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        title: { type: 'string', minLength: 1, maxLength: 200 },
+        description: { type: ['string', 'null'], maxLength: 2000 },
+        start_at: { type: 'string', maxLength: 40 },
+        end_at: { type: 'string', maxLength: 40 },
+        reminder_minutes_before: { type: ['integer', 'null'], minimum: 0, maximum: 1440 },
+        is_all_day: { type: 'boolean' },
+      },
+      required: ['title', 'start_at', 'end_at'],
+    },
+  },
+  {
+    name: 'update_calendar_event',
+    description: 'Update fields of a local (provider=manual) event of the API key owner. Synced external events cannot be edited. Provide at least one field.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        event_id: { type: 'string' },
+        title: { type: 'string', minLength: 1, maxLength: 200 },
+        description: { type: ['string', 'null'], maxLength: 2000 },
+        start_at: { type: 'string', maxLength: 40 },
+        end_at: { type: 'string', maxLength: 40 },
+        reminder_minutes_before: { type: ['integer', 'null'], minimum: 0, maximum: 1440 },
+        is_all_day: { type: 'boolean' },
+      },
+      required: ['event_id'],
+    },
+  },
+  {
+    name: 'delete_calendar_event',
+    description: 'Delete a local (provider=manual) event of the API key owner; pending Telegram reminder is cancelled by the existing trigger. Synced external events cannot be deleted.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { event_id: { type: 'string' } },
+      required: ['event_id'],
+    },
+  },
+  {
+    name: 'update_calendar_reminder',
+    description: 'Set or clear (null) the Telegram reminder for a local (provider=manual) event of the API key owner. reminder_minutes_before 0..1440.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        event_id: { type: 'string' },
+        reminder_minutes_before: { type: ['integer', 'null'], minimum: 0, maximum: 1440 },
+      },
+      required: ['event_id', 'reminder_minutes_before'],
+    },
+  },
+  {
+    name: 'list_task_templates',
+    description: 'List active task templates of this workspace (name, title, priority, tags, checklist_count). Read-only, no quota. Templates create a task with checklist subtasks (SUB-01, max 10).',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'create_task_template',
+    description:
+      'Create or update a task template (owner/admin only). Provide template_id to update an existing template; otherwise name and title are required. ' +
+      'checklist is an array of up to 10 items {title, description?} (SUB-01 limit). Template metadata: priority low|medium|high|critical, tags[], complexity 1..3|null, cognitive_weight 0..3.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        template_id: { type: 'string' },
+        name: { type: 'string', maxLength: 120 },
+        description: { type: ['string', 'null'], maxLength: 500 },
+        title: { type: 'string', maxLength: 500 },
+        description_template: { type: ['string', 'null'], maxLength: 20000 },
+        priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+        tags: { type: 'array', maxItems: 50, items: { type: 'string', maxLength: 100 } },
+        complexity: { type: ['integer', 'null'], minimum: 1, maximum: 3 },
+        cognitive_weight: { type: 'integer', minimum: 0, maximum: 3 },
+        checklist: {
+          type: 'array',
+          maxItems: 10,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              title: { type: 'string', maxLength: 500 },
+              description: { type: ['string', 'null'], maxLength: 5000 },
+            },
+            required: ['title'],
+          },
+        },
+      },
+    },
+  },
+  {
+    name: 'apply_task_template',
+    description:
+      'Create a task with subtasks from a task template (atomic RPC; no partial success). Participants with task-create rights in assistant; MCP mutation quota applies. ' +
+      'Optional title override, assignee (worker source_id), ISO deadline, sprint_id and column backlog|in_progress|review (default backlog). Subtasks follow SUB-01 (≤10, no assignee).',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        template_id: { type: 'string' },
+        title: { type: 'string', maxLength: 500 },
+        assignee: { type: 'string' },
+        deadline: { type: 'string' },
+        sprint_id: { type: 'string' },
+        column: { type: 'string', enum: ['backlog', 'in_progress', 'review'] },
+      },
+      required: ['template_id'],
+    },
+  },
+  {
+    name: 'list_recurring_tasks',
+    description: 'List recurring task schedules of this workspace (template name, frequency, time, timezone, next_run_at, last_status). Read-only.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'create_recurring_task',
+    description:
+      'Create a recurring task from a saved template (owner/admin only). frequency daily | weekly (day_of_week 1=Mon..7=Sun) | monthly (day_of_month 1..31, clamped to month end); time_of_day HH:MM in IANA timezone. ' +
+      'Each occurrence creates a task with the template checklist atomically; max 50 active recurring tasks per workspace.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        template_id: { type: 'string' },
+        name: { type: 'string', maxLength: 120 },
+        frequency: { type: 'string', enum: ['daily', 'weekly', 'monthly'] },
+        day_of_week: { type: 'integer', minimum: 1, maximum: 7 },
+        day_of_month: { type: 'integer', minimum: 1, maximum: 31 },
+        time_of_day: { type: 'string', maxLength: 5 },
+        timezone: { type: 'string', maxLength: 64 },
+      },
+      required: ['template_id', 'frequency', 'time_of_day'],
+    },
+  },
+  {
+    name: 'cancel_recurring_task',
+    description: 'Disable a recurring task schedule (sets enabled=false; idempotent). Owner/admin only.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: { recurring_id: { type: 'string' } },
+      required: ['recurring_id'],
     },
   },
   {
@@ -1270,6 +1464,87 @@ async function dispatchTool(
         include_blocked: args.include_blocked,
         capacity_override: args.capacity_override,
       });
+    case 'list_calendar_events':
+      return listCalendarEvents({
+        ...base,
+        from: args.from,
+        to: args.to,
+        query: args.query,
+        provider: args.provider,
+        limit: args.limit,
+      });
+    case 'get_calendar_connection_status':
+      return getCalendarConnectionStatus({ ...base });
+    case 'create_calendar_event':
+      return createCalendarEvent({
+        ...base,
+        title: args.title,
+        description: args.description,
+        start_at: args.start_at,
+        end_at: args.end_at,
+        reminder_minutes_before: args.reminder_minutes_before,
+        is_all_day: args.is_all_day,
+      });
+    case 'update_calendar_event':
+      return updateCalendarEvent({
+        ...base,
+        event_id: args.event_id,
+        title: args.title,
+        description: args.description,
+        start_at: args.start_at,
+        end_at: args.end_at,
+        reminder_minutes_before: args.reminder_minutes_before,
+        is_all_day: args.is_all_day,
+      });
+    case 'delete_calendar_event':
+      return deleteCalendarEvent({ ...base, event_id: args.event_id });
+    case 'update_calendar_reminder':
+      return updateCalendarReminder({
+        ...base,
+        event_id: args.event_id,
+        reminder_minutes_before: args.reminder_minutes_before,
+      });
+    case 'list_task_templates':
+      return listTaskTemplates({ ...base });
+    case 'create_task_template':
+      return createTaskTemplate({
+        ...base,
+        template_id: args.template_id,
+        name: args.name,
+        description: args.description,
+        title: args.title,
+        description_template: args.description_template,
+        priority: args.priority,
+        tags: args.tags,
+        complexity: args.complexity,
+        cognitive_weight: args.cognitive_weight,
+        checklist: args.checklist,
+      });
+    case 'apply_task_template':
+      return applyTaskTemplate({
+        ...base,
+        template_id: args.template_id,
+        title: args.title,
+        assignee: args.assignee,
+        deadline: args.deadline,
+        sprint_id: args.sprint_id,
+        column: args.column,
+      });
+    case 'list_recurring_tasks':
+      return listRecurringTasks({ ...base });
+    case 'create_recurring_task':
+      return createRecurringTask({
+        ...base,
+        template_id: args.template_id,
+        name: args.name,
+        frequency: args.frequency,
+        day_of_week: args.day_of_week,
+        day_of_month: args.day_of_month,
+        time_of_day: args.time_of_day,
+        timezone: args.timezone,
+      });
+    case 'cancel_recurring_task':
+      return cancelRecurringTask({ ...base, recurring_id: args.recurring_id });
     case 'get_workspace_settings':
       return getWorkspaceSettings(base);
     case 'create_task':

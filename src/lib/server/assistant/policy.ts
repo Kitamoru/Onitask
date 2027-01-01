@@ -69,6 +69,12 @@ export const ASSISTANT_TOOL_NAMES = [
   'get_active_sprint',
   'get_sprint_report',
   'suggest_sprint_scope',
+  'list_task_templates',
+  'create_task_template',
+  'apply_task_template',
+  'list_recurring_tasks',
+  'create_recurring_task',
+  'cancel_recurring_task',
   'query_board_analytics',
   'create_report',
   'save_report',
@@ -95,13 +101,17 @@ export function getAssistantToolAllowlist(params: {
   webEnabled: boolean;
   filesEnabled: boolean;
   accessMode?: AssistantAccessMode;
+  role?: AssistantRole;
 }): AssistantToolName[] {
   const names: AssistantToolName[] = ['search_docs', 'get_doc'];
   const accessMode = params.accessMode ?? 'read_only';
   if (params.policy === 'kb_and_board') {
-    names.push('find_tasks', 'get_tasks_by_column', 'get_task_context', 'get_task_comments', 'get_subtasks', 'get_task_relations', 'search_workspace', 'read_task_attachment', 'get_sprints', 'get_active_sprint', 'get_sprint_report', 'suggest_sprint_scope', 'query_board_analytics', 'create_report', 'save_report', 'list_reports', 'schedule_report', 'list_report_schedules', 'cancel_report_schedule');
+    names.push('find_tasks', 'get_tasks_by_column', 'get_task_context', 'get_task_comments', 'get_subtasks', 'get_task_relations', 'search_workspace', 'read_task_attachment', 'get_sprints', 'get_active_sprint', 'get_sprint_report', 'suggest_sprint_scope', 'list_task_templates', 'list_recurring_tasks', 'query_board_analytics', 'create_report', 'save_report', 'list_reports', 'schedule_report', 'list_report_schedules', 'cancel_report_schedule');
+    if (params.role === 'owner' || params.role === 'admin') {
+      names.push('create_task_template', 'create_recurring_task', 'cancel_recurring_task');
+    }
     if (accessMode === 'edit' || accessMode === 'edit_delete') {
-      names.push('create_task', 'update_task', 'add_comment');
+      names.push('create_task', 'update_task', 'add_comment', 'apply_task_template');
     }
     if (accessMode === 'edit_delete') {
       names.push('delete_task');

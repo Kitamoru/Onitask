@@ -41,6 +41,43 @@ describe('assistant policy', () => {
     expect(board).toContain('get_active_sprint');
     expect(board).toContain('get_sprint_report');
     expect(board).toContain('suggest_sprint_scope');
+    // Календарь — только MCP/личный контекст (Q1), в ассистенте его нет.
+    expect(board).not.toContain('list_calendar_events');
+    expect(board).not.toContain('create_calendar_event');
+    expect(board).not.toContain('update_calendar_event');
+    expect(board).not.toContain('delete_calendar_event');
+    expect(board).toContain('list_task_templates');
+    expect(board).toContain('list_recurring_tasks');
+    // owner/admin-инструменты без роли не выдаются (fail-closed)
+    expect(board).not.toContain('create_task_template');
+    expect(board).not.toContain('create_recurring_task');
+    expect(board).not.toContain('cancel_recurring_task');
+    const owner = getAssistantToolAllowlist({
+      policy: 'kb_and_board',
+      webEnabled: false,
+      filesEnabled: false,
+      role: 'owner',
+    });
+    expect(owner).toEqual(
+      expect.arrayContaining(['create_task_template', 'create_recurring_task', 'cancel_recurring_task']),
+    );
+    const member = getAssistantToolAllowlist({
+      policy: 'kb_and_board',
+      webEnabled: false,
+      filesEnabled: false,
+      role: 'member',
+    });
+    expect(member).not.toContain('create_task_template');
+    expect(member).not.toContain('create_recurring_task');
+    expect(member).not.toContain('cancel_recurring_task');
+    const kbOwner = getAssistantToolAllowlist({
+      policy: 'kb_only',
+      webEnabled: false,
+      filesEnabled: false,
+      role: 'owner',
+    });
+    expect(kbOwner).not.toContain('create_task_template');
+    expect(kbOwner).not.toContain('list_task_templates');
     expect(board).toContain('query_board_analytics');
     expect(board).toContain('create_report');
     expect(board).toContain('save_report');
@@ -87,6 +124,7 @@ describe('assistant policy', () => {
     expect(readOnly).toContain('schedule_report');
     expect(readOnly).toContain('list_report_schedules');
     expect(readOnly).toContain('cancel_report_schedule');
+    expect(readOnly).not.toContain('apply_task_template');
 
     const edit = getAssistantToolAllowlist({
       policy: 'kb_and_board',
@@ -96,6 +134,7 @@ describe('assistant policy', () => {
     });
     expect(edit).toEqual(expect.arrayContaining(['create_task', 'update_task', 'add_comment']));
     expect(edit).not.toContain('delete_task');
+    expect(edit).toContain('apply_task_template');
 
     const editDelete = getAssistantToolAllowlist({
       policy: 'kb_and_board',
