@@ -30,6 +30,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { z } from 'https://esm.sh/zod@3';
 import { buildStoryPointCalibrationBlock } from './storyPointCalibration.ts';
 import { buildEnrichmentSystemPrompt, createDataWrapper } from './prompt.ts';
+import { MAX_EMBEDDING_CHARS, truncateForEmbedding } from '../_shared/embeddingInput.ts';
 
 /**
  * P1-6: Bearer-аутентификация фонового воркера по секрету из Vault
@@ -256,7 +257,7 @@ async function generateEmbedding(
     },
     body: JSON.stringify({
       model: EMBEDDING_MODEL,
-      input: `${prefix}${text}`,
+      input: truncateForEmbedding(`${prefix}${text}`, MAX_EMBEDDING_CHARS),
     }),
   });
 

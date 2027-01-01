@@ -83,6 +83,16 @@ describe('Контракт модели эмбеддингов', () => {
     expect(files['task-search']).toContain(`QUERY_PREFIX = '${QUERY_PREFIX}'`);
   });
 
+  it('task-embed и enrich-task обрезают вход под окно e5-large (512 токенов)', () => {
+    // Детектор наличия вызова, не доказательство поведения: саму обрезку
+    // исполняет tests/lib/embeddingInput.test.ts, а сквозную работу — свип.
+    for (const slug of ['task-embed', 'enrich-task'] as const) {
+      expect(files[slug], `${slug}: должен использовать truncateForEmbedding`).toMatch(
+        /^\s*input:.*\btruncateForEmbedding\(/m,
+      );
+    }
+  });
+
   it('enrich-task пишет вектор с passage-префиксом и ищет с query-префиксом', () => {
     // Запись вектора задачи — сторона документа.
     expect(files['enrich-task']).toContain(

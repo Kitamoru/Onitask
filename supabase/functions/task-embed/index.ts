@@ -33,6 +33,7 @@
 // @ts-nocheck
 import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { MAX_EMBEDDING_CHARS, truncateForEmbedding } from '../_shared/embeddingInput.ts';
 
 /**
  * P1-6: Bearer-аутентификация фонового воркера по секрету из Vault
@@ -79,6 +80,9 @@ const MAX_TASKS_PER_RUN = 100;
 const EMBEDDING_TIMEOUT_MS = 60_000;
 const RATE_LIMIT_DELAY_MS = 400;
 const SOFT_TIMEOUT_MS = 90_000;
+// При 400 от NeuralDeep (текст не влез в окно 512 токенов) считаем батч по
+// одному, уменьшая символьный лимит до тех пор, пока запрос не пройдёт.
+const EMBEDDING_FALLBACK_LIMITS = [MAX_EMBEDDING_CHARS, 600, 400, 250, 120];
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -105,6 +109,7 @@ async function computeContentHash(title: string, description: string | null): Pr
 async function generateEmbeddingsBatch(
   texts: string[],
   apiKey: string,
+  maxInputChars: number = MAX_EMBEDDING_CHARS,
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
 
@@ -120,14 +125,18 @@ async function generateEmbeddingsBatch(
       },
       body: JSON.stringify({
         model: EMBEDDING_MODEL,
-        input: texts.map((t) => `${PASSAGE_PREFIX}${t}`),
+        input: texts.map((t) => truncateForEmbedding(`${PASSAGE_PREFIX}${t}`, maxInputChars)),
       }),
       signal: controller.signal,
     });
 
     if (!res.ok) {
       const errorText = await res.text().catch(() => '');
-      throw new Error(`NeuralDeep batch embedding failed: ${res.status} ${errorText}`);
+      const err = new Error(`NeuralDeep batch embedding failed: ${res.status} ${errorText}`) as Error & {
+        status?: number;
+      };
+      err.status = res.status;
+      throw err;
     }
 
     const data = await res.json();
@@ -235,23 +244,60 @@ serve(async (req: Request) => {
 
       const texts = usable.map((t: any) => `${t.title} ${t.description ?? ''}`.trim());
 
-      let embeddings: number[][];
+      // По одному элементу батча; null — элемент не удалось посчитать (учтён в failed).
+      let embeddings: Array<number[] | null> | null = null;
+      let usedPerItemFallback = false;
       try {
         embeddings = await generateEmbeddingsBatch(texts, neuralDeepKey);
       } catch (err) {
-        // Батч не удался — задачи остаются NULL и возьмутся в следующем прогоне.
-        // Частичная запись дала бы вектор без хеша, и cache-hit в F-03 вёл бы
-        // себя непредсказуемо.
-        console.error(`task_embed: batch ${i} failed`, err);
-        failed += usable.length;
-        errors.push(`batch_${i}: ${err instanceof Error ? err.message : 'unknown'}`);
-        break;
+        if ((err as { status?: number } | null)?.status === 400) {
+          // Один текст, не влезший в окно e5-large (512 токенов), валит весь
+          // батч. Раньше sweep обрывался на нём и навсегда застревал на первых
+          // 10 задачах. Теперь считаем элементы по одному и уменьшаем лимит,
+          // пока запрос не пройдёт; остальные батчи продолжают обрабатываться.
+          console.warn(`task_embed: batch ${i} got 400, falling back to per-item`);
+          usedPerItemFallback = true;
+          embeddings = [];
+          for (let j = 0; j < texts.length; j++) {
+            let vector: number[] | null = null;
+            let lastStatus: number | undefined;
+            for (const limit of EMBEDDING_FALLBACK_LIMITS) {
+              try {
+                [vector] = await generateEmbeddingsBatch([texts[j]], neuralDeepKey, limit);
+                break;
+              } catch (itemErr) {
+                lastStatus = (itemErr as { status?: number } | null)?.status;
+                if (lastStatus !== 400) break;
+              } finally {
+                await sleep(RATE_LIMIT_DELAY_MS);
+              }
+            }
+            if (!vector) {
+              failed++;
+              errors.push(
+                `task_${usable[j].id}: embedding_failed${lastStatus ? ` (${lastStatus})` : ''}`,
+              );
+            }
+            embeddings.push(vector);
+          }
+        } else {
+          // Временная ошибка (сеть/429/5xx): задачи остаются NULL и возьмутся
+          // в следующем прогоне. Частичная запись дала бы вектор без хеша, и
+          // cache-hit в F-03 вёл бы себя непредсказуемо.
+          console.error(`task_embed: batch ${i} failed`, err);
+          failed += usable.length;
+          errors.push(`batch_${i}: ${err instanceof Error ? err.message : 'unknown'}`);
+          break;
+        }
       }
 
-      await sleep(RATE_LIMIT_DELAY_MS);
+      if (!embeddings) break;
+      if (!usedPerItemFallback) await sleep(RATE_LIMIT_DELAY_MS);
 
       for (let j = 0; j < usable.length; j++) {
         const task = usable[j];
+        const embedding = embeddings[j];
+        if (!embedding) continue; // ошибка уже учтена в failed выше
         const contentHash = await computeContentHash(task.title, task.description);
         // 210: version-neutral запись embedding* через service RPC с проверкой
         // версии: если title/description изменили, пока считался вектор,
@@ -261,7 +307,7 @@ serve(async (req: Request) => {
         const { data: applyData, error: updateError } = await supabase.rpc('apply_task_embedding', {
           p_task_id: task.id,
           p_expected_version: task.version,
-          p_embedding: embeddings[j],
+          p_embedding: embedding,
           p_embedding_hash: contentHash,
           p_embedding_updated_at: new Date().toISOString(),
         });
