@@ -188,6 +188,11 @@ export interface CreateTaskParams extends DomainContext {
   priority?: 'low' | 'medium' | 'high' | 'critical';
   complexity?: 1 | 2 | 3;
   blocked_by?: string; // UUID of blocker
+  /**
+   * Явный override политики обогащения (по умолчанию: одиночная agent-задача
+   * вне inbox — light, батч/inbox/agent-assignee — skip, человеку — standard).
+   */
+  enrichment?: 'standard' | 'light' | 'skip';
   /** Валидация и предпросмотр без записи. */
   dry_run?: boolean;
 }

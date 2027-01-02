@@ -100,7 +100,7 @@ function calcCognitiveBudget(
 **Актуально с 2027-01-02 (ai_hint v2, миграция 226):**
 - SQL-триггеры ставят card-job через `enqueue_task_enrichment`: INSERT parent-задачи вне inbox (light и standard); UPDATE title/description/is_inbox=false/needs_human/enrichment_strategy→standard; reopen done→active; INSERT живого комментария (`task_comments`, source не result/subtask/cron/system, std/full, дебаунс 30с/cooldown 300с); INSERT `task_column_history` review→in_progress (std/full, 30с/300с). Guard'ы: done, подзадача (`parent_task_id IS NOT NULL`), inbox, `enrichment_strategy='skip'`, исполнитель-агент (ADR-2026-09-29); light не обогащается фоновыми событиями; dedup pending-джобов по (workspace, task) + хвостовой дебаунс (cooldown откладывает scheduled_at, не теряет событие).
 - Фоновый воркер (с 2027-01-02, §3.13): cron `enrich-task-worker` раз в 30 секунд (`pg_cron 1.6.4`, `'30 seconds'`, pg_net `timeout_milliseconds := 60000`) вызывает `enrich-task`; функция атомарно клеймит до 5 card-jobs через RPC `claim_next_card_jobs` (`FOR UPDATE SKIP LOCKED`, priority DESC: fresh=100 / backfill=10, round-robin по workspace через `ws_rank`, lease 600с), обрабатывает пачку в бюджете 45с, незапущенные возвращает через `release_card_jobs`, зависшие processing возвращаются по lease (`attempts+1`; 3 → failed). Cron `enrichment-queue-monitor` раз в 5 мин проверяет health и пишет `bot_notify enrichment_degraded` (due>20 / oldest>10 мин / stale processing >10 мин, подавление 1 час). Цепочка: миграция 226 → 227 → enrich-task v2 → API/доставка.
-- Ручной INSERT card-job в `create-task` удалён (джоб создаёт триггер). Для `strategy='skip'` и задач с исполнителем-агентом пишется deterministic-строка `task_enrichments` с `hint_null_reason='skip'`, `prompt_version=NULL`.
+- Ручной INSERT card-job в `create-task` удалён (джоб создаёт триггер). Для `strategy='skip'` и задач с исполнителем-агентом пишется deterministic-строка `task_enrichments` с `hint_null_reason='skip'`, `prompt_version=NULL`. **Политика agent-created (миграция 228, 2027-01-02):** MCP-агент `create_task` одиночный вне inbox без исполнителя → `light` (в `enrich-task` без task/query embeddings), `create_tasks` N>1 / inbox / агент-исполнитель / явный `skip` → `skip` + deterministic-строка, человек-исполнитель → `standard`; при назначении человека-исполнителя `light`/`skip` agent-created задача апгрейдится до `standard` BEFORE-триггером `trg_tasks_upgrade_agent_enrichment`, job ставит расширенный AFTER-триггер (priority 100; для inbox — после выхода из inbox).
 - Массовый импорт (`POST /api/tasks/import`) создаёт задачи с `enrichment_strategy='skip'` по умолчанию (LLM-очередь не плодится).
 
 ### 2.2 RAG Pipeline (v2 — ai_hint, 2027-01-02)
@@ -1029,14 +1029,25 @@ function inferComplexity(description?: string): 1 | 2 | 3 {
   return 1;
 }
 
+// Политика agent-created (миграция 228): агент-исполнитель→skip; explicit override;
+// человек-исполнитель→standard; inbox→skip; батч N>1→skip; иначе light.
+const enrichmentStrategy = resolveAgentTaskEnrichment({
+  explicit: params.enrichment,
+  isInbox,
+  assignedWorkerType,
+  batchSize,
+});
+
 const mcpFields = {
   raw_input:           params.title + (params.description ? '\n' + params.description : ''),
   clarity_score:       null,        // не применимо для агентских задач
   complexity:          params.complexity ?? inferComplexity(params.description),
-  enrichment_strategy: 'standard',
+  enrichment_strategy: enrichmentStrategy,
   cognitive_weight:    1,
 };
 ```
+
+> **Политика обогащения agent-created (2027-01-02, миграция 228):** skip-исходы (батч `create_tasks` N>1, inbox без `column`, агент-исполнитель, явный `enrichment: 'skip'`) получают deterministic-строку `task_enrichments` (`model_used='deterministic'`, `hint_null_reason='skip'`); ошибка записи строки откатывает задачу. `light` в `enrich-task` не считает и не сохраняет embeddings (`contentHash` остаётся для state guard, `model_used=MODEL`). Апгрейд `light`/`skip` → `standard` — только при назначении человека-исполнителя (BEFORE UPDATE OF assigned_to; не для подзадач и done); job ставит существующий AFTER-триггер с `assigned_to` в списке колонок.
 
 ### 3.10 Latency
 
@@ -1055,7 +1066,7 @@ const mcpFields = {
 
 | Tool | Input | Output |
 |---|---|---|
-| `create_task` | `{ title, column?, priority?, tags?, assignee?, blocked_by? }` | `{ success, task: { task_id, full_id, task_number, title, column, created_at, version } }` |
+| `create_task` | `{ title, column?, priority?, tags?, assignee?, blocked_by?, enrichment?, dry_run? }` | `{ success, task: { task_id, full_id, task_number, title, column, created_at, version } }` |
 | `get_tasks_by_column` | `{ column }` | `{ success, tasks: Task[] }` |
 | `move_task` | `{ task_id, target_column }` | `{ success, task_id, new_column, version, moved_at }` |
 | `escalate_task` | `{ task_id, reason, suggested_action? }` | `{ success, task_id }` |
@@ -1234,6 +1245,8 @@ if (succeeded.length > 0) {
 ---
 
 ## Changelog (кратко)
+
+- **2027-01-02 · политика agent-created (миграция 228):** MCP `create_task` одиночный вне inbox unassigned → `light` (в `enrich-task` без embeddings/RAG), `create_tasks` N>1 / inbox / агент-исполнитель / явный `skip` → `skip` + deterministic-строка `task_enrichments`; человек-исполнитель → `standard`; апгрейд `light`/`skip` → `standard` при назначении человека (BEFORE UPDATE OF assigned_to + AFTER-триггер с `assigned_to`); параметр `enrichment?: 'standard'|'light'|'skip'` в `create_task`/`create_tasks`; встроенный ассистент без изменений.
 
 - **2027-01-02 · масштабирование воркера (§3.13, миграция 227):** batch-claim `claim_next_card_jobs` (FOR UPDATE SKIP LOCKED, до K=5, priority 100/10, round-robin по workspace, lease/reclaim), `release_card_jobs`, `enrichment_queue_health()` + cron-алерт `enrichment-queue-monitor`, cron `enrich-task-worker` каждые 30с с pg_net timeout 60с; `enrich-task` обрабатывает пачку в бюджете 45с и агрегирует метрики.
 

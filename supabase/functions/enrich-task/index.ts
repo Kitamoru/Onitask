@@ -1013,33 +1013,37 @@ async function processCardJob(
     const taskFullId = task.task_number != null ? `${taskPrefix}-${task.task_number}` : null;
 
     // ── 5. Embedding с кэшированием (F03-03, ai_.md §2.2 шаг 2) ──
+    // light (политика agent-created, миграция 228): RAG/hint/SP не нужны —
+    // embedding не считаем и не сохраняем; contentHash остаётся для guard шага 9.
     const contentHash = await computeContentHash(task.title, task.description);
     let embedding: number[] | null = null;
     let cacheHit = false;
 
-    if (task.embedding_hash === contentHash && task.embedding) {
-      embedding = task.embedding;
-      cacheHit = true;
-    } else {
-      const queryText = `${task.title} ${task.description ?? ''}`.trim();
-      try {
-        embedding = await generateEmbedding(queryText, neuralDeepKey, PASSAGE_PREFIX);
-      } catch (err) {
-        console.error('enrich-task: embedding failed (degraded)', err);
-        embedding = null;
-      }
-      if (embedding) {
-        const embApply = await supabase.rpc('apply_task_embedding', {
-          p_task_id: task.id,
-          p_expected_version: task.version,
-          p_embedding: embedding,
-          p_embedding_hash: contentHash,
-          p_embedding_updated_at: new Date().toISOString(),
-        });
-        if (embApply.error) {
-          console.error('enrich-task: apply_task_embedding failed', embApply.error);
-        } else if ((embApply.data as { applied?: boolean } | null)?.applied !== true) {
-          console.warn('enrich-task: embedding not applied (stale)', JSON.stringify(embApply.data));
+    if (mode === 'standard') {
+      if (task.embedding_hash === contentHash && task.embedding) {
+        embedding = task.embedding;
+        cacheHit = true;
+      } else {
+        const queryText = `${task.title} ${task.description ?? ''}`.trim();
+        try {
+          embedding = await generateEmbedding(queryText, neuralDeepKey, PASSAGE_PREFIX);
+        } catch (err) {
+          console.error('enrich-task: embedding failed (degraded)', err);
+          embedding = null;
+        }
+        if (embedding) {
+          const embApply = await supabase.rpc('apply_task_embedding', {
+            p_task_id: task.id,
+            p_expected_version: task.version,
+            p_embedding: embedding,
+            p_embedding_hash: contentHash,
+            p_embedding_updated_at: new Date().toISOString(),
+          });
+          if (embApply.error) {
+            console.error('enrich-task: apply_task_embedding failed', embApply.error);
+          } else if ((embApply.data as { applied?: boolean } | null)?.applied !== true) {
+            console.warn('enrich-task: embedding not applied (stale)', JSON.stringify(embApply.data));
+          }
         }
       }
     }

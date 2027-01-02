@@ -219,6 +219,17 @@ Hosted-runtime при `version_conflict` делает один guarded retry, з
 
 При этом доставка подсказки починена для задач, которые обогащаются (назначены человеку/без исполнителя): agent-runtime читает `task_enrichments.ai_hint` (fallback `metadata.ai_hint`), `get_task_context` возвращает `task.ai_hint / hint_sources / enriched_at`. Упоминания `provider.ts:263` и `getTaskContext.ts:213` в тексте выше — исторические (до 2027-01-02).
 
+### Обновление 2027-01-02: узкое исключение для agent-created light/skip (миграция 228)
+
+По ТР `docs/tech-solutions/2027-01-02-agent-created-enrichment-policy.md` (решения пользователя 1А/2А/3Б/4А) политика создания MCP-агентом изменена:
+
+- одиночный `create_task` вне inbox без исполнителя → `light` (CW/tags, без RAG/hint/SP);
+- батч `create_tasks` (N>1), inbox без явного `column`, агент-исполнитель и явный `skip` → `skip` + deterministic-строка `task_enrichments` (`enrichment_status='done'`, `model_used='deterministic'`, `hint_null_reason='skip'`); ошибка записи строки откатывает задачу;
+- человек-исполнитель при создании → `standard`; встроенный ассистент (`created_by` человек) — без изменений;
+- `enrich-task` в `light` не считает и не сохраняет task embedding (и не вызывает query embedding/RAG): `contentHash` остаётся для state guard, `model_used=MODEL`.
+
+**Узкое исключение из «отдельный триггер на assigned_to не добавляется»:** миграция 228 добавляет `BEFORE UPDATE OF assigned_to` триггер `trg_tasks_upgrade_agent_enrichment`: agent-created (`created_by → workers.type='agent'`) задача в `light`/`skip` при назначении человека-исполнителя (старый исполнитель NULL или не human) получает `enrichment_strategy='standard'` в рамках того же UPDATE. Не срабатывает для подзадач (`parent_task_id IS NOT NULL`), `column='done'` и при смене стратегии в том же UPDATE. Существующий `AFTER UPDATE` триггер `trg_tasks_enqueue_enrichment_update` расширен колонкой `assigned_to`: он видит `NEW.enrichment_strategy='standard'` и ставит card-job (priority 100, debounce 30с; для inbox job отсекается guard'ом до выхода из inbox). Обычное переназначение standard/человеческих задач job не создаёт. Ручной `skip`, выставленный человеком на agent-created задаче, при назначении человека тоже апгрейдится — осознанный трейд-офф (маркера политики нет). Guard агентского исполнителя сохранён: explicit override не включает обогащение задачи, назначенной агенту.
+
 ---
 
 ## ADR-2026-09-25: Атрибуция rework по текущему assignee

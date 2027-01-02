@@ -203,6 +203,7 @@ function isToolAllowed(toolName: string, permissions: KeyConfig): boolean {
                               // Если blocked_by не существует → 404 blocker_not_found
                               // v0.7.0: перед INSERT выполняется DFS-проверка на цикл.
                               // Если blocked_by → ... → новая задача → цикл → 409 circular_dependency
+  enrichment?:  "standard" | "light" | "skip"  // 2027-01-02: явный override политики обогащения
 }
 ```
 
@@ -210,6 +211,7 @@ function isToolAllowed(toolName: string, permissions: KeyConfig): boolean {
 - Без явного `column` → `column = 'backlog'`, `is_inbox = true`.
 - С явным `column` → `is_inbox = false`.
 - `blocked_by` + явный `column` — допустимо.
+- `enrichment` (2027-01-02, миграция 228): явный override стратегии обогащения. По умолчанию для MCP-агента: одиночная `create_task` вне inbox без исполнителя → `light`; батч `create_tasks` (N>1), inbox без `column`, исполнитель-агент и явный `skip` → `skip` (+ deterministic-строка `task_enrichments`); человек-исполнитель → `standard`. Задача с исполнителем-агентом всегда `skip` (ADR-2026-09-29), даже при `enrichment: 'standard'`. При назначении человека-исполнителя agent-created задача `light`/`skip` апгрейдится до `standard`.
 
 **Rate Limit (v0.7.0):** максимум **50 задач/минуту** per agent per workspace (rolling window 60s).
 Порог настраивается через `workspace_settings.mcp_api_keys[key].max_tasks_per_minute` (default 50).
@@ -226,7 +228,8 @@ job» устарело: enrichment больше не запускается на
 - `raw_input = title + '\n' + description`
 - `clarity_score = null`
 - `complexity = params.complexity ?? inferComplexity(params.description)`
-- `enrichment_strategy = 'standard'`
+- `enrichment_strategy = resolveAgentTaskEnrichment({ explicit, isInbox, assignedWorkerType, batchSize })`: агент-исполнитель → `skip`; explicit override; человек-исполнитель → `standard`; inbox → `skip`; батч `create_tasks` N>1 → `skip`; иначе `light`
+- для `skip`-исходов — deterministic-строка `task_enrichments` (`enrichment_status='done'`, `model_used='deterministic'`, `hint_null_reason='skip'`)
 - `cognitive_weight = 1` (обновится F-03)
 
 **Ответ:**

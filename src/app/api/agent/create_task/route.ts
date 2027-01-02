@@ -22,6 +22,7 @@ export async function POST(req: Request) {
         | undefined,
       complexity: body.complexity as 1 | 2 | 3 | undefined,
       blocked_by: body.blocked_by as string | undefined,
+      enrichment: body.enrichment as 'standard' | 'light' | 'skip' | undefined,
     })
   );
 }

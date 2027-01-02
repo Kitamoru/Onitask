@@ -132,6 +132,54 @@ describe('AST: enrich-task v2 использует hintOrchestrator/новые �
     // старого одиночного claim через select('*') больше нет
     expect(text).not.toMatch(/\.from\('enrichment_queue'\)\s*\.select\('\*'\)/);
   });
+
+  it('light: task embedding и RAG-контекст выполняются только под guard mode === standard', () => {
+    const rel = 'supabase/functions/enrich-task/index.ts';
+    const source = parse(rel);
+    const isModeStandardIf = (node: ts.Node): node is ts.IfStatement =>
+      ts.isIfStatement(node) &&
+      node.expression.getText(source).replace(/\s+/g, ' ').trim() === "mode === 'standard'";
+    const insideStandardGuard = (node: ts.Node) => {
+      let cur: ts.Node | undefined = node.parent;
+      while (cur) {
+        if (isModeStandardIf(cur)) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+    const passageCalls: ts.CallExpression[] = [];
+    const applyCalls: ts.CallExpression[] = [];
+    const loadCtxCalls: ts.CallExpression[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node)) {
+        const callee = node.expression;
+        if (ts.isIdentifier(callee) && callee.text === 'generateEmbedding') {
+          const args = node.arguments;
+          if (args.length === 3 && args[2].getText(source) === 'PASSAGE_PREFIX') {
+            passageCalls.push(node);
+          }
+        }
+        if (
+          ts.isPropertyAccessExpression(callee) &&
+          callee.name.text === 'rpc' &&
+          node.arguments[0]?.getText(source)?.includes('apply_task_embedding')
+        ) {
+          applyCalls.push(node);
+        }
+        if (ts.isIdentifier(callee) && callee.text === 'loadHintContext') {
+          loadCtxCalls.push(node);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(passageCalls).toHaveLength(1);
+    expect(applyCalls).toHaveLength(1);
+    expect(loadCtxCalls.length).toBeGreaterThanOrEqual(1);
+    expect(insideStandardGuard(passageCalls[0])).toBe(true);
+    expect(insideStandardGuard(applyCalls[0])).toBe(true);
+    for (const call of loadCtxCalls) expect(insideStandardGuard(call)).toBe(true);
+  });
 });
 
 describe('AST: доставка ai_hint v2 агентам, MCP и UI', () => {

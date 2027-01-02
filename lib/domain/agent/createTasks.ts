@@ -228,6 +228,7 @@ export async function createTasks(
           skipQuota: true,
           skipAudit: true,
           tempBlockerKey,
+          batchSize: tasks.length,
         });
         if (!res.success) {
           fail(index, item, res.error);
@@ -252,6 +253,7 @@ export async function createTasks(
           skipRateLimit: true,
           skipQuota: true,
           skipAudit: true,
+          batchSize: tasks.length,
         });
         if (!res.success) {
           fail(index, item, res.error);

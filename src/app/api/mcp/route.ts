@@ -622,6 +622,11 @@ const TOOL_DEFINITIONS = [
         priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
         complexity: { type: 'number', enum: [1, 2, 3] },
         blocked_by: { type: 'string', description: 'UUID of blocker task' },
+        enrichment: {
+          type: 'string',
+          enum: ['standard', 'light', 'skip'],
+          description: 'Optional enrichment strategy override. Default for agent-created tasks: light for single outside inbox, skip for batch/inbox/agent-assignee, standard for human assignee.',
+        },
       },
       required: ['title'],
     },
@@ -650,6 +655,11 @@ const TOOL_DEFINITIONS = [
               deadline: { type: 'string', description: 'ISO 8601' },
               priority: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
               complexity: { type: 'number', enum: [1, 2, 3] },
+              enrichment: {
+                type: 'string',
+                enum: ['standard', 'light', 'skip'],
+                description: 'Optional enrichment strategy override. Default for agent-created tasks: light for single outside inbox, skip for batch/inbox/agent-assignee, standard for human assignee.',
+              },
               blocked_by: {
                 type: 'string',
                 description: 'Blocker task UUID or temp_key of another item in this batch',
@@ -1559,6 +1569,7 @@ async function dispatchTool(
         priority: args.priority as never,
         complexity: args.complexity as 1 | 2 | 3 | undefined,
         blocked_by: args.blocked_by as string | undefined,
+        enrichment: args.enrichment as 'standard' | 'light' | 'skip' | undefined,
         dry_run: args.dry_run as boolean | undefined,
       });
     case 'create_tasks':

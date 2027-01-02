@@ -13,6 +13,11 @@ import {
 import { requireAgentWorkerId } from '../../shared/agentTaskAccess';
 import { mapCreateRelationError } from '../../shared/taskRelations';
 import {
+  VALID_AGENT_ENRICHMENT,
+  resolveAgentTaskEnrichment,
+  type AgentEnrichmentStrategy,
+} from './enrichmentPolicy';
+import {
   invalidParams,
   blockerNotFound,
   workerNotFound,
@@ -38,6 +43,8 @@ export interface CreateTaskOptions {
   skipAudit?: boolean;
   /** Пакетный dry_run: blocked_by — temp_key другого элемента, без проверки в БД. */
   tempBlockerKey?: string | null;
+  /** Размер пакета create_tasks (по умолчанию 1): >1 переводит unassigned в skip. */
+  batchSize?: number;
 }
 
 export async function createTask(
@@ -78,6 +85,14 @@ export async function createTask(
   }
   if (params.deadline && isNaN(Date.parse(params.deadline))) {
     throw invalidParams('Invalid deadline format. Use ISO 8601.');
+  }
+  if (
+    params.enrichment !== undefined &&
+    !(VALID_AGENT_ENRICHMENT as readonly unknown[]).includes(params.enrichment)
+  ) {
+    throw invalidParams(
+      `Invalid enrichment value. Must be one of: ${VALID_AGENT_ENRICHMENT.join(', ')}`
+    );
   }
 
   // --- Rate limit (Postgres count over agent_events, 60s rolling window) ----
@@ -120,16 +135,18 @@ export async function createTask(
 
   // --- Resolve assignee -------------------------------------------------------
   let assignedTo: string | null = null;
+  let assignedWorkerType: string | null = null;
   if (params.assignee) {
     const { data: worker } = await supabase
       .from('workers')
-      .select('id')
+      .select('id, type')
       .eq('source_id', params.assignee)
       .eq('workspace_id', workspaceId)
       .eq('is_active', true)
       .maybeSingle();
     if (!worker) throw workerNotFound(params.assignee);
     assignedTo = worker.id as string;
+    assignedWorkerType = (worker.type as string | null) ?? null;
   }
 
   // --- Author attribution (tasks.created_by → workers.id) --------------------
@@ -151,6 +168,12 @@ export async function createTask(
   // --- Insert task -------------------------------------------------------------
   const resolvedColumn = params.column ?? 'backlog';
   const isInbox = !params.column; // no explicit column → inbox
+  const enrichmentStrategy: AgentEnrichmentStrategy = resolveAgentTaskEnrichment({
+    explicit: params.enrichment ?? null,
+    isInbox,
+    assignedWorkerType,
+    batchSize: options.batchSize ?? 1,
+  });
   const resolvedComplexity =
     params.complexity ?? inferComplexity(params.description);
   const resolvedPriority = params.priority ?? 'medium';
@@ -176,6 +199,7 @@ export async function createTask(
           is_inbox: isInbox,
           is_blocked: !!effectiveBlockedBy,
           source: 'mcp',
+          enrichment_strategy: enrichmentStrategy,
           version: 1,
         },
         blocked_by: effectiveBlockedBy,
@@ -210,7 +234,7 @@ ${params.description ?? ''}`,
       is_inbox: isInbox,
       is_blocked: !!effectiveBlockedBy,
       source: 'mcp',
-      enrichment_strategy: 'standard',
+      enrichment_strategy: enrichmentStrategy,
       cognitive_weight: 1, // updated later by F-03
       clarity_score: null,
       version: 1,
@@ -221,6 +245,33 @@ ${params.description ?? ''}`,
   if (insertError || !newTask) {
     console.error('Task insert error:', insertError);
     throw internalError('Failed to create task.');
+  }
+
+  // --- Deterministic skip row (политика agent-created, миграция 228) --------
+  // skip-исходы (batch/inbox/агент-исполнитель/явный skip) не ставят job в
+  // enrichment_queue; строка task_enrichments нужна доске, чтобы карточка не
+  // оставалась pending и знала причину (hint_null_reason='skip').
+  if (enrichmentStrategy === 'skip') {
+    const { error: skipRowError } = await supabase.from('task_enrichments').insert({
+      task_id: newTask.id as string,
+      workspace_id: workspaceId,
+      cognitive_weight: null,
+      story_points: null,
+      enrichment_status: 'done',
+      model_used: 'deterministic',
+      hint_null_reason: 'skip',
+    });
+    if (skipRowError) {
+      console.error('create_task deterministic enrichment insert failed:', skipRowError);
+      const { error: rollbackError } = await supabase
+        .from('tasks')
+        .delete()
+        .eq('id', newTask.id as string);
+      if (rollbackError) {
+        console.error('create_task deterministic rollback failed:', rollbackError);
+      }
+      throw internalError('Failed to record enrichment skip state.');
+    }
   }
 
   // --- Optional blocks edge -----------------------------------------------------
@@ -276,6 +327,7 @@ ${params.description ?? ''}`,
         complexity: resolvedComplexity,
         blocked_by: params.blocked_by ?? null,
         relation_created: relationCreated,
+        enrichment_strategy: enrichmentStrategy,
       },
       null
     );
