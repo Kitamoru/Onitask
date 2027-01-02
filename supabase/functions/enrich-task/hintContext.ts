@@ -157,7 +157,7 @@ export function buildRelatedCards(
       full_id: base.full_id,
       title: base.title,
       column: base.column,
-      similarity: minimal ? (cosine ?? titleSim) : cosine,
+      similarity: cosine,
       title_similarity: titleSim,
       title_overlap: Number(overlap.toFixed(3)),
       dup_candidate: dupCandidate,

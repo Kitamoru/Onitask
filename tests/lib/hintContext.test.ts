@@ -66,6 +66,7 @@ describe('hintContext: топикальный гейт и minimal', () => {
       { taskTitle: 'Сформировать график дежурств', taskDescription: null, minimal: true, includeSnippet: false },
     );
     expect(cards[0].facts.snippet).toBeUndefined();
+    expect(cards[0].facts.similarity).toBe(0.92);
     expect(cards[0].facts.origin).toBe('lexical');
     expect(cards[0].facts.title_similarity).toBe(0.81);
     expect(cards[0].facts.title_overlap).toBeCloseTo(1, 2);
