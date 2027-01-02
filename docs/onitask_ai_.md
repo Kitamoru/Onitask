@@ -97,17 +97,29 @@ function calcCognitiveBudget(
 
 ### 2.1 Trigger & Flow
 
-- **Автоматически:** INSERT/UPDATE в tasks → DB Webhook → Supabase Edge Function
-- **Вручную:** Vercel API → INSERT enrichment_queue `{ type: "card" }` → 202 Accepted → Edge Function
+**Актуально с 2027-01-02 (ai_hint v2, миграция 226):**
+- SQL-триггеры ставят card-job через `enqueue_task_enrichment`: INSERT parent-задачи вне inbox (light и standard); UPDATE title/description/is_inbox=false/needs_human/enrichment_strategy→standard; reopen done→active; INSERT живого комментария (`task_comments`, source не result/subtask/cron/system, std/full, дебаунс 30с/cooldown 300с); INSERT `task_column_history` review→in_progress (std/full, 30с/300с). Guard'ы: done, подзадача (`parent_task_id IS NOT NULL`), inbox, `enrichment_strategy='skip'`, исполнитель-агент (ADR-2026-09-29); light не обогащается фоновыми событиями; dedup pending-джобов по (workspace, task) + хвостовой дебаунс (cooldown откладывает scheduled_at, не теряет событие).
+- Фоновый воркер: cron раз в минуту вызывает Edge Function `enrich-task`; функция забирает 1 pending card-job с `scheduled_at <= now()` (CAS: `status pending → processing` с проверкой rowcount). Цепочка деплоя: миграция 226 → enrich-task v2 → API/доставка.
+- Ручной INSERT card-job в `create-task` удалён (джоб создаёт триггер). Для `strategy='skip'` и задач с исполнителем-агентом пишется deterministic-строка `task_enrichments` с `hint_null_reason='skip'`, `prompt_version=NULL`.
+- Массовый импорт (`POST /api/tasks/import`) создаёт задачи с `enrichment_strategy='skip'` по умолчанию (LLM-очередь не плодится).
 
-### 2.2 RAG Pipeline (v0.10.0 — Security Layer + Relational Context Layer + Semantic)
+### 2.2 RAG Pipeline (v2 — ai_hint, 2027-01-02)
 
-Retrieval-контекст формируется из трёх источников в порядке приоритета:
+> **Актуальная версия (ai_hint v2, миграция 226; полный контракт — `docs/tech-solutions/2027-01-02-ai-hint-refactor.md`):**
+> - **Контекст и evidence-карточки:** task core (full_id, title, description ≤1000, column, is_overscoped_heuristic, needs_human-модификатор), audience (`assignee_type: human|agent|unknown`), workspace_context (≤1000), sprint `{name, goal}` (std/full), related top-3 (merge semantic `match_tasks` min_similarity 0.82, match_count 10/6 + lexical `find_duplicate_tasks(>0.7)`; фильтры подзадач/inbox/skip/связанных; snippet ≤100 только std/full; сервер считает title_overlap, `dup_candidate = lexical || (cosine≥0.90 && title_overlap≥0.55)`), comments 3 по приоритету (review→человек→агент→свежесть; без result/subtask/cron; system fallback), subtasks open ≤5, history (`returns_from_review` + `metadata.last_fix_reason`), doc-чанки через `search_doc_chunks` (гибрид, при `doc_kb_config.enabled`, НЕ `match_doc_chunks`), memory `match_agent_memory` (≥500 done, std/full).
+> - **В промпт НЕ передаются:** дедлайн/даты/stale/priority/tags/assignee/reviewer, structural graph (`task_relations` используется только сервером для фильтра related), оперативный хвост (перегрузка/эскалации/блокеры/active_tasks), `deadline_urgency`.
+> - **Evidence-карточки с card_id:** `related:<full_id>`, `comment:<n>`, `history`, `subtasks`, `doc:<chunk_id>`; sprint/workspace_context/needs_human — контекст, evidence не являются. Пустой пул карточек → hard override `ai_hint=null`, `hint_null_reason='no_evidence'` (LLM всё равно вызывается ради CW/SP/tags).
+> - **Селектор:** LLM возвращает `ai_hint` (зеркало) + `hint_options` (≤2 `{text, evidence}`); сервер использует ТОЛЬКО `hint_options` и проверяет по порядку: evidence-карточка → normalizeHint (мягкий лимит: ≤160 не трогать, 161–200 допустимо, hard cap 200 с безопасной обрезкой; `hint_truncated=true` только >200) → standalone-lint → анти-эхо → grounding; первый валидный принимается (`option_fallback`). `hint_sources` выводятся из выбранной карточки; в `task_enrichments` пишутся `prompt_version='hint-v2'`, `task_version`, `hint_evidence_card`, `hint_options_count`, `option_fallback`, `hint_null_reason`, `hint_truncated`, `evidence_hash`.
+> - **data_sharing_level:** minimal — task, audience, workspace_context, needs_human, related top-3 без snippet (duplicate_candidates влиты в related), story_point_calibration; standard/full добавляют sprint, history, comments, subtasks, doc/memory.
+> - **Доставка:** UI (my-data → TaskHintSource: related_task/comment/doc legacy); агент-исполнитель получает `task_ai_hint` из `task_enrichments.ai_hint` (fallback `metadata.ai_hint`); `get_task_context` возвращает `task.ai_hint / hint_sources / enriched_at`.
+> - Блоки ниже (§2.2–§2.9) сохранены как историческое описание ранних версий; при расхождении приоритет у этого блока и ТР.
+
+Retrieval-контекст (историческое описание v0.10.0) формировался из трёх источников в порядке приоритета:
 1. **Структурный граф** (`get_task_subgraph`) — реальные зависимости задачи
-2. **Семантический поиск** (`match_tasks`, `match_doc_chunks`, `match_agent_memory`) — похожие по содержанию
-3. **Исторические данные** (implicit calibration из `assignment_history`) — фактическое время выполнения
+2. **Семантический поиск** (`match_tasks`, `search_doc_chunks`, `match_agent_memory`) — похожие по содержанию
+3. **Исторические данные** (implicit calibration из `assignment_history`; удалено миграцией 185) — фактическое время выполнения
 
-`match_tasks()`, `match_doc_chunks()`, `match_agent_memory()`, `get_task_subgraph()` — RPC для retrieval.
+`match_tasks()`, `search_doc_chunks()`, `match_agent_memory()`, `get_task_subgraph()` — RPC для retrieval.
 DDL — см. [Master Spec §6.1, §6.8, §6.13, §6.16](onitask_Architecture_Master_.md#6-полная-схема-бд).
 
 ```typescript
@@ -321,6 +333,8 @@ if (mode === 'standard' && sharingLevel !== 'minimal') {
 
 ### 2.3 System Prompt Template (F-03)
 
+> **Prompt v2 (2027-01-02):** `buildEnrichmentMessages` возвращает `system` + `user` (оба уходят в LLM). System: роль, 8 компактных правил, JSON-схема (`ai_hint` первым, затем `hint_options [{text,evidence}]`), 5 самодостаточных примеров, safety. User: только UUID-теги данных + EVIDENCE-КАРТОЧКИ с card_id + «Верни JSON по схеме». Формат подсказки: `[субъект/тема] — [факт/якорь] — [действие]`, ориентир ~120 (121–160 валидны, 161–200 допустимо, hard cap 200). Ниже — исторический шаблон v1.
+
 ```typescript
 // supabase/functions/enrich-task/index.ts
 
@@ -481,40 +495,40 @@ ${JSON.stringify(relatedWithHistory)}
 
 ```json
 {
-  "anomaly":          null,
   "ai_hint":          null,
+  "hint_options":     [{ "text": "…", "evidence": "related:ONIT-57" }],
+  "anomaly":          null,
   "cognitive_weight": 1,
   "story_points":     null,
   "suggested_tags":   []
 }
 ```
 
-> **Удалено:** `enrichment`, `progress_estimate`, `sp_raw_estimate`, `suggested_column` (см. v0.7.3 changelog).
+> **ai_hint v2 (2027-01-02):** `ai_hint` — необязательное зеркало `text` первого варианта `hint_options`; селектор читает только `hint_options` (0–2 варианта `{text, evidence}`, `evidence` — обязательный `card_id` переданной evidence-карточки). Zod: `ai_hint: string().nullish()`, `hint_options: unknown().nullish()` с нормализацией в коде. Если вернулся только `ai_hint` без `hint_options` — подсказка не принимается (`model_null`).
 
 Полные типы полей:
 
 ```typescript
+ai_hint:      null | string   // Russian; мягкий ориентир ~120 (121–160 валидны, 161–200 допустимо), hard cap 200
+hint_options: Array<{ text: string; evidence: string }> // ≤2 в порядке предпочтения; [] → model_null
 anomaly: null | {
-  type: 'duplicate' | 'stale' | 'overscoped';
-  description: string; // Russian, max 100 chars
+  type: 'duplicate';          // stale в v1 запрещён (детерминированный слой stuck_tasks)
+  description: string;
   severity: 'high' | 'medium';
 }
-// 'overscoped' вычисляется эвристикой бэкенда ДО вызова LLM:
-//   description.split('\n').length > 8 OR description.length > 800
-// LLM получает флаг is_overscoped_heuristic, но не возвращает 'overscoped' самостоятельно.
-
-ai_hint:          null | string  // Russian, max 120 chars
-cognitive_weight: 1 | 2 | 3     // 0 проставляет Route Handler при skip
+// duplicate разрешён только при related-карточке с dup_candidate=true;
+// сервер обнуляет anomaly.duplicate, если такой карточки нет.
+cognitive_weight: 1 | 2 | 3   // 0 проставляет Route Handler при skip
 story_points:     null | 1 | 2 | 3 | 5 | 8
 suggested_tags:   string[]
 ```
 
-Контекст задачи, передаваемый в промпт:
-- `deadline_urgency: 'critical' | 'normal' | null`
-- `related_tasks`: top-5 из pgvector (cosine ≥ 0.75) + `avg_completion_days` из `assignment_history`
-- `subgraph`: рёбра `task_relations` глубиной 2 (только при mode=standard, только если непустые)
-- `workspace_context`: ручной текст Admin
-- оперативный контекст: `get_workspace_operational_context()` — спринт, перегруженные, эскалации, блокеры (§2.9)
+Контекст задачи, передаваемый в промпт (v2, см. §2.2 и ТР §3.2/§3.7):
+- `task` (full_id, title, description ≤1000, column, is_overscoped_heuristic, needs_human-модификатор), `audience` (`assignee_type: human|agent|unknown`), `workspace_context` (≤1000);
+- std/full: `sprint {name, goal}`, `history`, `related` top-3 (+snippet ≤100), `comments` 3 по приоритету, `subtasks` open ≤5, `doc`-карточки, `memory`;
+- minimal: без sprint/history/comments/subtasks/doc/memory и без snippet related;
+- `story_point_calibration` (как раньше); EVIDENCE-КАРТОЧКИ с `card_id` в UUID-теге;
+- в промпт не входят: дедлайн/даты/stale/priority/tags/assignee, structural graph, оперативный хвост (перегрузка/эскалации/блокеры), `deadline_urgency`.
 
 Шкала `cognitive_weight` — структурные критерии (домен-нейтральные, см. полное описание ниже).
 
@@ -531,121 +545,21 @@ suggested_tags:   string[]
 
 ### 2.6 Retry Strategy (Exponential Backoff)
 
-```typescript
-const BACKOFF = [0, 5 * 60, 30 * 60]; // сразу, +5мин, +30мин
+Актуально (enrich-task v2): backoff 0s → 60s → 5m → 30m с ±10% jitter; `MAX_RETRIES=3` повторов, после 4-й неудачи job → `failed`, строка `task_enrichments` → `enrichment_status='failed'`, `failed_at`, `enrichment_notes`, realtime `enrichment_failed`. Успешный upsert сбрасывает `attempts=0`, `failed_at=null`, `enrichment_notes=null`.
 
-async function scheduleEnrichment(taskId: string, attempt: number, workspaceId: string) {
-  const delaySeconds = BACKOFF[attempt] ?? 30 * 60;
-  await supabase.from('enrichment_queue').insert({
-    workspace_id: workspaceId,
-    type: 'card',
-    payload: { task_id: taskId, mode: 'standard' },
-    status: 'pending',
-    scheduled_at: new Date(Date.now() + delaySeconds * 1000).toISOString()
-  });
-}
-
-const { attempts } = await getEnrichmentRecord(taskId);
-
-if (attempts >= 3) {
-  await markFailed(taskId);
-  await realtimePush(workspaceId, { type: 'enrichment_failed', task_id: taskId });
-  return;
-}
-
-try {
-  await upsertEnrichment(taskId, { attempts: attempts + 1, last_attempt_at: new Date() });
-  const result = await callNeuralDeep(prompt, { model: 'gpt-oss-120b' });
-  await upsertEnrichment(taskId, { ...result, enrichment_status: 'done' });
-  await realtimePush(workspaceId, { type: 'enrichment_done', task_id: taskId });
-} catch (err) {
-  await scheduleEnrichment(taskId, attempts + 1);
-  if (attempts + 1 >= 3) {
-    await markFailed(taskId);
-  }
-}
-```
+Повтор job'а учитывает unique-индекс pending card-job (миграция 226): если другой pending уже есть (или UPDATE падает 23505), текущий job закрывается `done` с `processed_at` и не остаётся в `processing`. Claim — CAS: `UPDATE ... SET status='processing' WHERE id=? AND status='pending'` с проверкой rowcount/error; выборка pending — с фильтром `scheduled_at <= now()`. Ошибки всех update проверяются.
 
 ### 2.7 Idempotency
 
-Полный контракт — см. [Master Spec раздел 7.2](onitask_Architecture_Master_.md#72-идемпотентность-обогащения-f-03).
+Актуально (v2): перед записью enrich-task перечитывает task и сверяет SHA-256 содержимого `title + '\\0' + description` (content-hash, НЕ `updated_at` — PATCH его не выставляет) и состояние (`column != 'done'`, `parent_task_id IS NULL`, `is_inbox=false`, strategy совпадает с mode). При расхождении/невалидности результат не пишется (прежний сохраняется), job помечается `done`; новый pending уже поставлен триггером.
 
-```typescript
-const { data: currentTask } = await supabase
-  .from('tasks')
-  .select('version, updated_at, sprint_id, task_number')
-  .eq('id', task_id)
-  .single();
+Анти-чарн: `evidence_hash = sha256(canonical JSON переданных evidence-карточек)`; если нормализованный hint совпадает с текущим `ai_hint` и `evidence_hash` совпадает — подсказка не меняется. Upsert `task_enrichments` всегда с `onConflict: 'task_id'`; `prompt_version='hint-v2'`, `task_version`, `hint_options_count`, `hint_evidence_card`, `option_fallback`, `hint_null_reason`, `evidence_hash` пишутся всегда (light → `hint_null_reason='light'`; deterministic skip в create-task → `hint_null_reason='skip'`, `prompt_version=NULL`).
 
-const { data: prevEnrichment } = await supabase
-  .from('task_enrichments')
-  .select('story_points')
-  .eq('task_id', task_id)
-  .single();
-const prevStoryPoints = prevEnrichment?.story_points ?? null;
-
-if (currentTask.updated_at > requestedAt) {
-  await supabase.from('task_enrichments').upsert({
-    task_id,
-    workspace_id,
-    enrichment_status: 'stale',
-    enrichment_notes:  'version conflict: task updated during enrichment'
-  });
-  return;
-}
-
-await supabase.from('tasks')
-  .update({ cognitive_weight: result.cognitive_weight })
-  .eq('id', task_id)
-  .eq('version', currentTask.version);
-
-await supabase.from('task_enrichments').upsert({
-  task_id,
-  workspace_id,
-  cognitive_weight:  result.cognitive_weight,
-  story_points:      mode === 'light' ? null : result.story_points,
-  ai_hint:           mode === 'light' ? null : result.ai_hint,
-  anomaly:           result.anomaly,
-  suggested_tags:    result.suggested_tags,
-  enrichment_status: 'done',
-  model_used:        cacheHit ? 'cached' : 'gpt-oss-120b',  // 'cached' обязателен при hit
-  enriched_at:       new Date().toISOString()
-});
-
-const sprintId  = currentTask.sprint_id ?? null;
-const spChanged = sprintId !== null && prevStoryPoints !== (result.story_points ?? null);
-const workspace = await supabase.from('workspaces').select('task_prefix').eq('id', workspace_id).single();
-const fullId    = workspace.data?.task_prefix && currentTask.task_number
-  ? `${workspace.data.task_prefix}-${currentTask.task_number}`
-  : task_id;
-
-await realtimePush(workspace_id, {
-  type:                 'enrichment_done',
-  task_id,
-  full_id:              fullId,
-  sprint_id:            sprintId,
-  story_points_changed: spChanged,
-});
-```
+Исторический контракт v1 (`updated_at`/`requested_at`) см. [Master Spec раздел 7.2](onitask_Architecture_Master_.md#72-идемпотентность-обогащения-f-03).
 
 ### 2.8 Error Handling (A-6)
 
-```typescript
-try {
-  const result = await callNeuralDeep(prompt, { model: 'gpt-oss-120b' });
-  await upsertEnrichment(task_id, { ...result, enrichment_status: 'done' });
-  await realtimePush(workspace_id, { type: 'enrichment_done', task_id });
-} catch (err) {
-  await supabase.from('task_enrichments').upsert({
-    task_id, workspace_id,
-    enrichment_status: 'failed',
-    failed_at: new Date().toISOString()
-  });
-  await realtimePush(workspace_id, { type: 'enrichment_failed', task_id });
-  // UI показывает тихий toast: "⚠ AI анализ временно недоступен"
-  // UX не блокируется — задача доступна без обогащения
-}
-```
+Один LLM-вызов на джоб (без fallback chain). Сбой эмбеддинга не роняет джоб — semantic related пропускается, lexical-канал остаётся. Ошибки LLM/RPC/upsert → `handleFailure`: attempts+1, backoff (§2.6), при исчерпании — `failed`, `failed_at`, `enrichment_notes`, realtime `enrichment_failed`; ошибки всех записей проверяются. Невалидные варианты `hint_options` не роняют enrichment: селектор отбрасывает вариант и пишет `hint_null_reason` (`model_null` / `rejected_evidence` / `rejected_standalone` / `rejected_echo` / `rejected_grounding` / `rejected_length` / `rejected_empty` / `rejected_all`), CW/SP/tags сохраняются. Откат промпта — откатить только prompt/селектор, оставив инфраструктуру v2 (claim/handleFailure/23505, фильтр scheduled_at, триггеры, колонки).
 
 ### 2.9 Оперативный контекст workspace (v0.14.4)
 
@@ -662,11 +576,11 @@ SELECT public.get_workspace_operational_context('<workspace_id>');
 Полный контракт (состав полей, SECURITY INVOKER, ACL) — [Architecture Master §6.4a](onitask_Architecture_Master_.md).
 
 **Потребители:**
-- `supabase/functions/enrich-task/index.ts` → `buildOperationalContextBlock()`
-- `src/lib/ai/operationalContext.ts` → `getOperationalContext()` (F-04, draft-фаза)
+- `supabase/functions/enrich-task/index.ts` → `loadSprintContext()`: берёт только `data.sprint` → `{name, goal}` (std/full); перегрузка/эскалации/блокеры/active_tasks в промпт v2 не идут
+- `src/lib/ai/operationalContext.ts` → `getOperationalContext()` (F-04, draft-фаза — без изменений)
 
 **Guard по `data_sharing_level`:** при `'minimal'` блок не формируется — он содержит
-`display_name` участников (INV-15). При `'standard'`/`'full'` передаётся полностью.
+`display_name` участников (INV-15). При `'standard'`/`'full'` в F-03 передаётся только подмножество `{name, goal}` (§2.2 v2).
 
 **Отказоустойчивость:** ошибка RPC не пробрасывается — блок опускается, обогащение
 продолжается (A-6: UX не блокируется). Пустой контекст тоже не раздувает промпт
@@ -1320,6 +1234,8 @@ if (succeeded.length > 0) {
 ---
 
 ## Changelog (кратко)
+
+- **2027-01-02 · ai_hint v2 (миграция 226):** evidence-карточки (related/comment/history/subtasks/doc), LLM возвращает `hint_options` (≤2 `{text,evidence}`) и зеркало `ai_hint`; селектор с мягким лимитом длины (ориентир ~120, 161–200 допустимо, hard cap 200), standalone-lint, анти-эхо, grounding, server anomaly-гейт; lifecycle-триггеры (insert/update/comments/review-return/reopen), dedup pending card-job, cooldown/дебаунс, `scheduled_at <= now()`, content-hash guard, сброс attempts; доставка `task_ai_hint` агенту и `ai_hint/hint_sources/enriched_at` в `get_task_context`; импорт по умолчанию `skip`.
 
 **v0.11.0 — август 2026**
 

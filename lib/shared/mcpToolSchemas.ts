@@ -188,6 +188,13 @@ const TASK_CONTEXT_SCHEMA: McpJsonSchema = {
     version: { type: 'number' },
     metadata: { type: 'object' },
     moved_to_column_at: { type: ['string', 'null'] },
+    ai_hint: { type: ['string', 'null'], description: 'AI-подсказка задачи из task_enrichments (null, если нет)' },
+    hint_sources: {
+      type: 'array',
+      description: 'Детерминированные источники ai_hint (related_task/comment/doc legacy)',
+      items: { type: 'object' },
+    },
+    enriched_at: { type: ['string', 'null'], description: 'Когда выполнялось обогащение (ISO) или null' },
   },
   required: [
     'id',
@@ -197,6 +204,9 @@ const TASK_CONTEXT_SCHEMA: McpJsonSchema = {
     'column',
     'version',
     'metadata',
+    'ai_hint',
+    'hint_sources',
+    'enriched_at',
   ],
 };
 

@@ -2775,15 +2775,23 @@ export type Database = {
           enriched_at: string | null
           enrichment_notes: string | null
           enrichment_status: string
+          evidence_hash: string | null
           failed_at: string | null
+          hint_evidence_card: string | null
+          hint_null_reason: string | null
+          hint_options_count: number | null
           hint_sources: NonNullable<Json>
+          hint_truncated: boolean
           id: string
           last_attempt_at: string | null
           model_used: string | null
+          option_fallback: boolean
+          prompt_version: string | null
           sp_estimation_type: string | null
           story_points: number | null
           suggested_tags: string[] | null
           task_id: string
+          task_version: number | null
           workspace_id: string
         }
         ComputedFields: never
@@ -2795,15 +2803,23 @@ export type Database = {
           enriched_at?: string | null
           enrichment_notes?: string | null
           enrichment_status?: string
+          evidence_hash?: string | null
           failed_at?: string | null
+          hint_evidence_card?: string | null
+          hint_null_reason?: string | null
+          hint_options_count?: number | null
           hint_sources?: NonNullable<Json>
+          hint_truncated?: boolean
           id?: string
           last_attempt_at?: string | null
           model_used?: string | null
+          option_fallback?: boolean
+          prompt_version?: string | null
           sp_estimation_type?: string | null
           story_points?: number | null
           suggested_tags?: string[] | null
           task_id: string
+          task_version?: number | null
           workspace_id: string
         }
         Update: {
@@ -2814,15 +2830,23 @@ export type Database = {
           enriched_at?: string | null
           enrichment_notes?: string | null
           enrichment_status?: string
+          evidence_hash?: string | null
           failed_at?: string | null
+          hint_evidence_card?: string | null
+          hint_null_reason?: string | null
+          hint_options_count?: number | null
           hint_sources?: NonNullable<Json>
+          hint_truncated?: boolean
           id?: string
           last_attempt_at?: string | null
           model_used?: string | null
+          option_fallback?: boolean
+          prompt_version?: string | null
           sp_estimation_type?: string | null
           story_points?: number | null
           suggested_tags?: string[] | null
           task_id?: string
+          task_version?: number | null
           workspace_id?: string
         }
         Relationships: [

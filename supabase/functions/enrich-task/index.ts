@@ -1,26 +1,20 @@
 ﻿/**
  * Supabase Edge Function: enrich_task
  *
- * F-03 Card Enrichment Pipeline (onitask_ai_.md §2).
+ * F-03 Card Enrichment Pipeline (onitask_ai_.md §2, ai_hint v2 ТР 2027-01-02).
  *
  * Triggered by enrichment_queue entries with type='card'.
- * Reads task + workspace settings, builds RAG context (structural graph,
- * semantic search, historical calibration), calls NeuralDeep qwen3.6-35b-a3b-noreason
- * in JSON mode, and writes cognitive_weight / ai_hint / story_points /
- * suggested_tags / anomaly into task_enrichments + tasks.
+ * Reads task + workspace settings, builds evidence cards (related/comments/
+ * subtasks/history/doc + contextual sprint/workspace_context), calls NeuralDeep
+ * qwen3.6-35b-a3b-noreason in JSON mode (system+user), selects hint_options via
+ * deterministic selector and writes cognitive_weight / ai_hint / hint_sources /
+ * story_points / suggested_tags / anomaly into task_enrichments + tasks.
  *
  * Master Spec §6.5 (enrichment_queue), §6.6 (task_enrichments), §6.16 (task_relations)
  * A-1: Vercel не участвует (Async Cold Path)
  * A-6: один вызов модели на задачу (без fallback chain)
  * INV-05: workspace_id передаётся явно
  * INV-14: workspace_context (Admin, manual) никогда не пишется системой
- *
- * Behavior:
- * - Fetches pending card jobs from enrichment_queue
- * - mode: 'light' → cognitive_weight + suggested_tags (без RAG, без story_points)
- * - mode: 'standard' → полный enrichment (story_points, ai_hint, anomaly, RAG)
- * - Idempotency: version check + prevStoryPoints (§2.7)
- * - Error handling: retry до 3 попыток, затем failed + realtime push (§2.8)
  */
 
 // @ts-nocheck — Supabase Edge Function uses Deno runtime, not Node.js
@@ -29,8 +23,25 @@ import { serve } from 'https://deno.land/std@0.190.0/http/server.ts';
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { z } from 'https://esm.sh/zod@3';
 import { buildStoryPointCalibrationBlock } from './storyPointCalibration.ts';
-import { buildEnrichmentSystemPrompt, createDataWrapper } from './prompt.ts';
+import { buildEnrichmentMessages, createDataWrapper } from './prompt.ts';
 import { MAX_EMBEDDING_CHARS, truncateForEmbedding } from '../_shared/embeddingInput.ts';
+import { HINT_PROMPT_VERSION } from './hintOutput.ts';
+import {
+  buildAudience,
+  buildCommentCards,
+  buildDocCards,
+  buildHistoryCard,
+  buildRelatedCards,
+  buildSubtasksCard,
+  buildTopicWords,
+  stableCardsJson,
+  type EvidenceCard,
+  type RawComment,
+  type RawDoc,
+  type RawSubtask,
+  type RelatedInput,
+} from './hintContext.ts';
+import { evaluateHintOptions, gateAnomaly } from './hintOrchestrator.ts';
 
 /**
  * P1-6: Bearer-аутентификация фонового воркера по секрету из Vault
@@ -76,9 +87,9 @@ interface EnrichmentJob {
   id: string;
   workspace_id: string;
   payload: {
-    task_id: string;
+    task_id?: string;
     mode?: 'light' | 'standard';
-  };
+  } | null;
 }
 
 interface TaskRow {
@@ -86,7 +97,12 @@ interface TaskRow {
   workspace_id: string;
   title: string;
   description: string | null;
-  deadline_urgency: string | null;
+  column: string;
+  is_inbox: boolean | null;
+  parent_task_id: string | null;
+  enrichment_strategy: string | null;
+  needs_human: boolean | null;
+  assigned_to: string | null;
   sprint_id: string | null;
   task_number: number | null;
   version: number;
@@ -94,6 +110,19 @@ interface TaskRow {
   cognitive_weight: number | null;
   embedding: number[] | null;
   embedding_hash: string | null;
+  metadata: Record<string, unknown> | null;
+}
+
+interface CurrentTaskState {
+  title: string;
+  description: string | null;
+  column: string;
+  is_inbox: boolean | null;
+  parent_task_id: string | null;
+  enrichment_strategy: string | null;
+  version: number;
+  sprint_id: string | null;
+  task_number: number | null;
 }
 
 interface WorkspaceSettings {
@@ -110,8 +139,9 @@ interface WorkspaceSettings {
 }
 
 interface EnrichmentResult {
+  ai_hint?: string | null;
+  hint_options?: unknown;
   anomaly: { type: 'duplicate' | 'stale'; description: string; severity: 'high' | 'medium' } | null;
-  ai_hint: string | null;
   cognitive_weight: 1 | 2 | 3;
   story_points: 1 | 2 | 3 | 5 | 8 | null;
   suggested_tags: string[];
@@ -126,48 +156,39 @@ const MODEL = 'qwen3.6-35b-a3b-noreason';
 
 /**
  * МОДЕЛЬ ЭМБЕДДИНГОВ (2026-09-27, решение владельца).
- *
- * Раньше здесь стоял `bge-m3`, а `doc-process` индексировал документы через
- * `e5-large`. Запрос и документ считались в разных пространствах: `match_doc_chunks`
- * сравнивал вектор bge-m3 с векторами e5-large. Ошибка молчаливая — RPC отрабатывал
- * и возвращал шум, поэтому оставалась незамеченной.
- *
- * Теперь единая модель `e5-large` для обоих корпусов. Она требует асимметричные
- * префиксы, и это не косметика:
- *   - `passage: ` — при ЗАПИСИ вектора (задача, чанк документа);
- *   - `query: `   — при ПОИСКЕ (match_tasks, match_doc_chunks).
- * Путь задачи в коде: enrich-task читает embedding_hash → cache-hit → вектор
- * сохранён с passage-префиксом, и он же уходит в match_tasks как passage. Если
- * вставить query-префикс сюда, косинус между разными пространствами вернётся.
- * Не менять без нового замера качества.
+ * Единая модель e5-large для задач и документов; асимметричные префиксы
+ * обязательны: passage: при записи, query: при поиске.
  */
 const EMBEDDING_MODEL = 'e5-large';
 const PASSAGE_PREFIX = 'passage: ';
 const QUERY_PREFIX = 'query: ';
 
 const MAX_RETRIES = 3;
-const RAG_MATCH_COUNT = 5;
-const RAG_MIN_SIMILARITY = 0.75;
+const RELATED_MATCH_COUNT = 10;
+const RELATED_MATCH_COUNT_MINIMAL = 6;
+const RELATED_MIN_SIMILARITY = 0.82;
+const DUP_THRESHOLD = 0.7;
+const DUP_LIMIT = 5;
+const MEMORY_MATCH_COUNT = 5;
+const MEMORY_MIN_SIMILARITY = 0.75;
 
-// Пороги Doc RAG по data_sharing_level (onitask_ai_.md §2.2 шаг 2.5, INV-15).
-// 'minimal' — документы провайдеру не уходят вовсе; 'full' требует DPA и снимает
-// порог similarity. Раньше здесь стояли константы задач (0.75 / 5) для обоих
-// вызовов, то есть документы уезжали провайдеру даже при выключенном KB.
+// Пороги Doc RAG по data_sharing_level (onitask_ai_.md §2.2, INV-15).
 const DOC_RAG_MIN_SIMILARITY_STANDARD = 0.68;
 const DOC_RAG_MATCH_COUNT_STANDARD = 3;
 const DOC_RAG_MATCH_COUNT_FULL = 10;
 
 // ═══════════════════════════════════════════════════════
-// Zod schema (onitask_ai_.md §2.5)
+// Zod schema
 // ═══════════════════════════════════════════════════════
 
 const enrichmentResponseSchema = z.object({
+  ai_hint: z.string().nullish(),
+  hint_options: z.unknown().nullish(),
   anomaly: z.object({
     type: z.enum(['duplicate', 'stale']),
     description: z.string(),
     severity: z.enum(['high', 'medium']),
   }).nullable(),
-  ai_hint: z.string().nullable(),
   cognitive_weight: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   story_points: z.union([
     z.literal(1), z.literal(2), z.literal(3), z.literal(5), z.literal(8), z.null(),
@@ -179,51 +200,12 @@ const enrichmentResponseSchema = z.object({
 // Helpers
 // ═══════════════════════════════════════════════════════
 
-/**
- * Operational context block for the F-03 prompt.
- *
- * Replaces the LLM-generated `workspace_context_cache` (F03-16, migrations 114/115).
- * The cache was never deployed and was NULL in every workspace; the LLM was being
- * used as a JSON compressor for data that already lives in the database.
- * Now computed deterministically in SQL via `get_workspace_operational_context`.
- *
- * No cache, no cron, no staleness flag — the data is read at enrichment time.
- * `sharingLevel === 'minimal'` suppresses the block entirely: it contains
- * participant display names (INV-15).
- *
- * Failure is non-fatal: on RPC error we omit the block and let enrichment
- * proceed (A-6 — no fallback chain, UX must not block).
- */
-async function loadOperationalContextData(
-  supabase: any,
-  workspaceId: string,
-  sharingLevel: string,
-): Promise<unknown | null> {
-  if (sharingLevel === 'minimal') return null;
-
-  try {
-    const { data, error } = await supabase.rpc('get_workspace_operational_context', {
-      p_workspace_id: workspaceId,
-    });
-
-    if (error || !data) {
-      console.error('enrich-task: operational context RPC failed', error);
-      return null;
-    }
-
-    // Nothing worth telling the model about (empty workspace / no activity).
-    const isEmpty =
-      !data.sprint &&
-      (data.overloaded_workers?.length ?? 0) === 0 &&
-      (data.escalations ?? 0) === 0 &&
-      (data.blockers ?? 0) === 0;
-    if (isEmpty) return null;
-
-    return data;
-  } catch (err) {
-    console.error('enrich-task: operational context unexpected error', err);
-    return null;
-  }
+async function sha256Hex(input: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(input);
+  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 /**
@@ -231,18 +213,12 @@ async function loadOperationalContextData(
  * ai_.md §2.2 шаг 2: SHA-256 от (title + '\0' + description).
  */
 async function computeContentHash(title: string, description: string | null): Promise<string> {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(`${title}\0${description ?? ''}`);
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  return Array.from(new Uint8Array(hashBuffer))
-    .map(b => b.toString(16).padStart(2, '0')).join('');
+  return sha256Hex(`${title}\0${description ?? ''}`);
 }
 
 /**
  * Generate embedding via NeuralDeep (e5-large) for RAG semantic search.
- *
- * `prefix` обязателен: e5-large различает стороны корпуса, и вектор, записанный
- * с `passage: `, нельзя сравнивать с вектором, посчитанным с `query: `.
+ * `prefix` обязателен: e5-large различает стороны корпуса.
  */
 async function generateEmbedding(
   text: string,
@@ -271,9 +247,12 @@ async function generateEmbedding(
 }
 
 /**
- * Call NeuralDeep qwen3.6-35b-a3b-noreason in JSON mode (onitask_ai_.md §2.3, A-6).
+ * Call NeuralDeep in JSON mode with system + user messages (A-6).
  */
-async function callNeuralDeep(prompt: string, apiKey: string): Promise<EnrichmentResult> {
+async function callNeuralDeep(
+  messages: { system: string; user: string },
+  apiKey: string,
+): Promise<EnrichmentResult> {
   const res = await fetch(`${NEURALDEEP_URL}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -282,7 +261,10 @@ async function callNeuralDeep(prompt: string, apiKey: string): Promise<Enrichmen
     },
     body: JSON.stringify({
       model: MODEL,
-      messages: [{ role: 'user', content: prompt }],
+      messages: [
+        { role: 'system', content: messages.system },
+        { role: 'user', content: messages.user },
+      ],
       response_format: { type: 'json_object' },
       temperature: 0.2,
     }),
@@ -297,7 +279,6 @@ async function callNeuralDeep(prompt: string, apiKey: string): Promise<Enrichmen
   const raw = data.choices?.[0]?.message?.content;
   if (!raw) throw new Error('NeuralDeep returned empty content');
 
-  // Zod validation — second line of defense after JSON mode (§2.5)
   return enrichmentResponseSchema.parse(JSON.parse(raw));
 }
 
@@ -323,231 +304,609 @@ async function realtimePush(
 function isOverscoped(task: TaskRow): boolean {
   const text = `${task.title} ${task.description ?? ''}`.trim();
   if (text.length > 500) return true;
-  // Multiple action verbs / conjunctions suggesting several tasks
   const actionVerbs = (text.match(/\b(создать|сделать|написать|подготовить|проверить|исправить|добавить|удалить|настроить|разработать|протестировать|задеплоить|собрать|оптимизировать|реализовать)\b/gi) ?? []).length;
   return actionVerbs >= 3;
 }
 
-interface RagDocSource {
-  document_id: string;
-  chunk_id: string;
-  filename: string;
-  title: string;
-  section: string;
-  score: number;
+/** Ошибки всех update очереди проверяются. */
+async function setJobStatus(
+  supabase: ReturnType<typeof createClient>,
+  jobId: string,
+  patch: Record<string, unknown>,
+  expectStatus?: string,
+): Promise<boolean> {
+  let query = supabase.from('enrichment_queue').update(patch).eq('id', jobId);
+  if (expectStatus) query = query.eq('status', expectStatus);
+  const { error } = await query;
+  if (error) {
+    console.error('enrich-task: queue update failed', error);
+    return false;
+  }
+  return true;
 }
 
-/**
- * Build RAG context for standard mode (onitask_ai_.md §2.2).
- * Graceful fallback: if RPC fails or no data → empty context (degraded mode).
- * Doc RAG идёт через search_doc_chunks (семантика + FTS/trigram, RRF); если
- * эмбеддинг запроса недоступен — остаётся лексический поиск.
- */
-async function buildRagContext(
+async function markJobDone(supabase: ReturnType<typeof createClient>, jobId: string): Promise<void> {
+  await setJobStatus(supabase, jobId, { status: 'done', processed_at: new Date().toISOString() });
+}
+
+interface AudienceInfo {
+  audience: 'human' | 'agent' | 'unknown';
+  workerType: string | null;
+}
+
+async function loadAudience(
   supabase: ReturnType<typeof createClient>,
   task: TaskRow,
-  apiKey: string,
-  sharingLevel: string = 'standard',
-  taskPrefix: string = '???',
-  docKbEnabled: boolean = false,
-  wrapData: (label: string, content: string) => string,
-): Promise<{ structural: string; doc: string; memory: string; related: string; docSources: RagDocSource[] }> {
-  const ctx: { structural: string; doc: string; memory: string; related: string; docSources: RagDocSource[] } = {
-    structural: '',
-    doc: '',
-    memory: '',
-    related: '',
-    docSources: [],
-  };
+): Promise<AudienceInfo> {
+  if (!task.assigned_to) return { audience: 'unknown', workerType: null };
+  const { data, error } = await supabase
+    .from('workers')
+    .select('type')
+    .eq('id', task.assigned_to)
+    .eq('workspace_id', task.workspace_id)
+    .maybeSingle();
+  if (error) {
+    console.error('enrich-task: audience lookup failed', error);
+    return { audience: 'unknown', workerType: null };
+  }
+  const workerType = typeof data?.type === 'string' ? data.type : null;
+  return { audience: buildAudience(workerType), workerType };
+}
 
+async function loadLinkedTaskIds(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+): Promise<Set<string>> {
+  const ids = new Set<string>();
   try {
-    // 1. Structural graph (task_relations) — v0.11.0: резолюция full_id + title
-    const { data: subgraph } = await supabase.rpc('get_task_subgraph', {
-      p_task_id: task.id,
-      p_workspace_id: task.workspace_id,
-    });
-
-    if (subgraph && subgraph.length > 0) {
-      // Собираем все task_ids задействованных задач из графа
-      const subgraphTaskIds = (subgraph as any[])
-        .map((e: any) => e.from_task_id === task.id ? e.to_task_id : e.from_task_id)
-        .filter((id: string) => id && id !== task.id);
-
-      // Резолюция UUID → { title, full_id }
-      const refMap = new Map();
-      if (subgraphTaskIds.length > 0) {
-        const { data: refs } = await supabase
-          .from('tasks')
-          .select('id, title, task_number')
-          .in('id', subgraphTaskIds)
-          .eq('workspace_id', task.workspace_id); // tenant isolation (A-7)
-        for (const r of refs ?? []) {
-          refMap.set(r.id, {
-            title: r.title,
-            full_id: `${taskPrefix}-${r.task_number}`,
-          });
-        }
+    const { data, error } = await supabase
+      .from('task_relations')
+      .select('from_task_id, to_task_id')
+      .eq('workspace_id', task.workspace_id)
+      .or(`from_task_id.eq.${task.id},to_task_id.eq.${task.id}`);
+    if (error) {
+      console.error('enrich-task: task_relations lookup failed', error);
+      return ids;
+    }
+    for (const row of data ?? []) {
+      if (row.from_task_id === task.id) {
+        if (row.to_task_id) ids.add(row.to_task_id);
+      } else if (row.to_task_id === task.id) {
+        if (row.from_task_id) ids.add(row.from_task_id);
       }
-
-      ctx.structural = (subgraph as any[]).map((edge: any) => {
-        const otherId   = edge.from_task_id === task.id ? edge.to_task_id : edge.from_task_id;
-        const ref       = refMap.get(otherId);
-        const label     = ref ? `${ref.full_id} «${ref.title}»` : otherId;
-        const direction = edge.from_task_id === task.id ? '→' : '←';
-        return `${direction} ${edge.relation_type} (вес ${edge.weight}, глубина ${edge.depth}): ${label}`;
-      }).join('\n');
     }
+  } catch (err) {
+    console.error('enrich-task: task_relations unexpected error', err);
+  }
+  return ids;
+}
 
-    // 2. Semantic search — requires embedding
-    // v0.11.0: match_count зависит от sharingLevel (security_.md §2.1)
-    // 'minimal': top-3 без детализации — меньше данных провайдеру
-    // 'standard'/'full': top-5 (текущее поведение)
-    const matchCount = sharingLevel === 'minimal' ? 3 : RAG_MATCH_COUNT;
-    const queryText = `${task.title} ${task.description ?? ''}`.trim();
-    // Сторона запроса: e5-large требует `query: `. Вектор задачи в tasks.embedding
-    // сохранён с `passage: ` — смешивать нельзя.
-    // Ошибка эмбеддинга не роняет весь RAG: Doc RAG переходит на лексический
-    // поиск (p_query_embedding = null), семантические блоки остаются пустыми.
-    let embedding: number[] | null = null;
-    try {
-      embedding = await generateEmbedding(queryText, apiKey, QUERY_PREFIX);
-    } catch (err) {
-      console.error('enrich-task: query embedding failed (lexical fallback)', err);
-    }
+interface RelatedLoadResult {
+  cards: EvidenceCard[];
+  evidence: EvidenceCard[];
+}
 
-    // Doc RAG (INV-15, onitask_ai_.md §2.2 шаг 2.5).
-    // Гейт по doc_kb_config.enabled и data_sharing_level: при minimal контент
-    // документов наружу не уходит; hybrid-поиск объединяет семантику (если
-    // embedding есть) и FTS/trigram через RRF.
-    const docKbActive = docKbEnabled && sharingLevel !== 'minimal';
-    const isFullLevel = sharingLevel === 'full';
+async function loadRelatedCards(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  opts: { queryEmbedding: number[] | null; sharingLevel: string; taskPrefix: string; linkedIds: Set<string> },
+): Promise<RelatedLoadResult> {
+  const empty: RelatedLoadResult = { cards: [], evidence: [] };
+  const queryEmbedding = opts.queryEmbedding;
 
-    const [tasksRes, docRes] = await Promise.all([
-      embedding
+  const matchCount = opts.sharingLevel === 'minimal'
+    ? RELATED_MATCH_COUNT_MINIMAL
+    : RELATED_MATCH_COUNT;
+  let semanticRes: any = { data: [], error: null };
+  let dupRes: any = { data: [], error: null };
+  try {
+    const [sRes, dRes] = await Promise.all([
+      queryEmbedding
         ? supabase.rpc('match_tasks', {
-            query_embedding: embedding,
+            query_embedding: queryEmbedding,
             match_count: matchCount,
-            min_similarity: RAG_MIN_SIMILARITY,
+            min_similarity: RELATED_MIN_SIMILARITY,
             exclude_task_id: task.id,
             p_workspace_id: task.workspace_id,
           })
         : Promise.resolve({ data: [], error: null }),
-      docKbActive
-        ? supabase.rpc('search_doc_chunks', {
-            p_workspace_id: task.workspace_id,
-            p_query: queryText,
-            p_match_count: isFullLevel
-              ? DOC_RAG_MATCH_COUNT_FULL
-              : DOC_RAG_MATCH_COUNT_STANDARD,
-            p_query_embedding: embedding,
-            p_min_similarity: isFullLevel ? 0 : DOC_RAG_MIN_SIMILARITY_STANDARD,
-            p_document_id: null,
-          })
-        : Promise.resolve({ data: [], error: null }),
+      supabase.rpc('find_duplicate_tasks', {
+        p_task_id: task.id,
+        p_title: task.title,
+        p_workspace_id: task.workspace_id,
+        p_threshold: DUP_THRESHOLD,
+      }),
     ]);
-
-    // ─── Semantic related (top-K из pgvector) ─────────────────────────────
-    // F03-05 (implicit calibration через assignment_history) выпилен вместе с
-    // таблицей (миграция 185): писателей не осталось, поля avg_completion_days
-    // в related-задачах больше нет.
-    const relatedTasks = tasksRes.data ?? [];
-
-    if (relatedTasks.length > 0) {
-      // v0.11.0: резолюция UUID → full_id + title для semantic related.
-      const relatedIds = relatedTasks.map((t: any) => t.task_id).filter(Boolean);
-      const taskRefMap = new Map();
-      if (relatedIds.length > 0) {
-        const { data: refs } = await supabase
-          .from('tasks')
-          .select('id, title, task_number')
-          .in('id', relatedIds)
-          .eq('workspace_id', task.workspace_id); // tenant isolation (A-7)
-        for (const r of refs ?? []) {
-          taskRefMap.set(r.id, { title: r.title, full_id: `${taskPrefix}-${r.task_number}` });
-        }
-      }
-
-      ctx.related = JSON.stringify(
-        relatedTasks.map((t: any) => ({
-          ...t,
-          full_id: taskRefMap.get(t.task_id)?.full_id ?? t.task_id,
-          title: taskRefMap.get(t.task_id)?.title ?? null,
-        }))
-      );
-    }
-
-    if (docRes.data && docRes.data.length > 0) {
-      const docRows = docRes.data as any[];
-      ctx.doc = docRows.map((c: any) => {
-        const section = c.section ?? c.meta_headers?.h2 ?? c.meta_headers?.h1 ?? '';
-        return wrapData('doc',
-          `<project_context file="${c.filename ?? ''}" section="${section}">\n${c.content ?? ''}\n</project_context>`
-        );
-      }).join('\n\n');
-
-      // Детерминированные источники AI-подсказки (не из ответа LLM):
-      // сохраняем в task_enrichments.hint_sources для UI/агента.
-      ctx.docSources = docRows
-        .slice(0, 3)
-        .map((c: any) => ({
-          document_id: String(c.document_id ?? ''),
-          chunk_id: String(c.chunk_id ?? ''),
-          filename: String(c.filename ?? ''),
-          title: String(c.doc_title ?? c.filename ?? ''),
-          section: String(c.section ?? c.meta_headers?.h2 ?? c.meta_headers?.h1 ?? ''),
-          score: typeof c.score === 'number' ? c.score : 0,
-        }))
-        .filter((source: RagDocSource) => source.document_id && source.chunk_id);
-    }
-
-    // ─── F03-07: LTM RAG threshold ≥500 done tasks ───────────────────────
-    // 'minimal': LTM пропускается
-    // 'standard'/'full': порог ≥500 done задач
-    if (sharingLevel !== 'minimal' && embedding) {
-      const { count } = await supabase
-        .from('tasks')
-        .select('id', { count: 'exact', head: true })
-        .eq('workspace_id', task.workspace_id)
-        .eq('column', 'done');
-
-      if ((count ?? 0) >= 500) {
-        const { data: memories } = await supabase.rpc('match_agent_memory', {
-          query_embedding: embedding,
-          match_count: RAG_MATCH_COUNT,
-          min_similarity: RAG_MIN_SIMILARITY,
-          p_workspace_id: task.workspace_id,
-        });
-
-        if (memories && memories.length > 0) {
-          // v0.11.0: резолюция task_id → full_id в LTM memoryContext.
-          const memIds = memories.map((m: any) => m.task_id).filter(Boolean);
-          const memRefMap = new Map();
-          if (memIds.length > 0) {
-            const { data: refs } = await supabase
-              .from('tasks')
-              .select('id, title, task_number')
-              .in('id', memIds)
-              .eq('workspace_id', task.workspace_id);
-            for (const r of refs ?? []) {
-              memRefMap.set(r.id, { title: r.title, full_id: `${taskPrefix}-${r.task_number}` });
-            }
-          }
-
-          ctx.memory = memories.map((m: any) => {
-            const ref = memRefMap.get(m.task_id);
-            const label = ref?.full_id ?? m.task_id;
-            return wrapData('memory',
-              `<past_experience task_id="${label}" period="${m.period_start?.slice(0, 10) ?? ''}">\n${m.summary_text ?? ''}\n</past_experience>`
-            );
-          }).join('\n\n');
-        }
-      }
-    }
+    semanticRes = sRes;
+    dupRes = dRes;
   } catch (err) {
-    console.error('enrich-task: RAG context build failed (degraded mode)', err);
+    console.error('enrich-task: related RPC failed (degraded mode)', err);
+    return empty;
   }
+  if (semanticRes.error) console.error('enrich-task: match_tasks failed', semanticRes.error);
+  if (dupRes.error) console.error('enrich-task: find_duplicate_tasks failed', dupRes.error);
 
-  return ctx;
+  const semanticRaw: any[] = Array.isArray(semanticRes.data) ? semanticRes.data : [];
+  const lexicalRaw: any[] = (Array.isArray(dupRes.data) ? dupRes.data : []).slice(0, DUP_LIMIT);
+  const candidateIds: string[] = Array.from(new Set([
+    ...semanticRaw.map((r: any) => r?.task_id).filter(Boolean),
+    ...lexicalRaw.map((r: any) => r?.id).filter(Boolean),
+  ]));
+  if (candidateIds.length === 0) return empty;
+
+  const { data: rows, error: rowsError } = await supabase
+    .from('tasks')
+    .select('id, title, description, column, task_number, parent_task_id, is_inbox, enrichment_strategy')
+    .in('id', candidateIds)
+    .eq('workspace_id', task.workspace_id);
+  if (rowsError) {
+    console.error('enrich-task: related candidate lookup failed', rowsError);
+    return empty;
+  }
+  const rowById = new Map<string, any>();
+  for (const row of rows ?? []) rowById.set(row.id, row);
+
+  const eligible = (row: any): boolean => Boolean(
+    row &&
+    row.id !== task.id &&
+    !row.parent_task_id &&
+    row.is_inbox !== true &&
+    row.enrichment_strategy !== 'skip' &&
+    !opts.linkedIds.has(row.id) &&
+    row.task_number != null &&
+    row.title,
+  );
+
+  const semantic: RelatedInput[] = [];
+  for (const r of semanticRaw) {
+    const row = rowById.get(r?.task_id);
+    if (!eligible(row)) continue;
+    semantic.push({
+      task_id: row.id,
+      full_id: `${opts.taskPrefix}-${row.task_number}`,
+      title: row.title,
+      description: row.description ?? null,
+      column: row.column,
+      similarity: typeof r.similarity === 'number' ? r.similarity : null,
+      origin: 'semantic',
+    });
+  }
+  const lexical: RelatedInput[] = [];
+  for (const r of lexicalRaw) {
+    const row = rowById.get(r?.id);
+    if (!eligible(row)) continue;
+    lexical.push({
+      task_id: row.id,
+      full_id: `${opts.taskPrefix}-${row.task_number}`,
+      title: row.title,
+      description: row.description ?? null,
+      column: row.column,
+      similarity: typeof r.similarity === 'number' ? r.similarity : null,
+      origin: 'lexical',
+    });
+  }
+  if (semantic.length === 0 && lexical.length === 0) return empty;
+
+  const cards = buildRelatedCards(semantic, lexical, {
+    max: 3,
+    includeSnippet: opts.sharingLevel !== 'minimal',
+    minimal: opts.sharingLevel === 'minimal',
+    taskTitle: task.title,
+    taskDescription: task.description,
+  });
+  return { cards, evidence: cards.filter((c) => c.evidence === true) };
+}
+
+async function loadCommentCards(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  sharingLevel: string,
+): Promise<EvidenceCard[]> {
+  if (sharingLevel === 'minimal') return [];
+  const select = 'id, body, created_at, author_type, author_name, source';
+  const { data: live, error: liveError } = await supabase
+    .from('task_comments')
+    .select(select)
+    .eq('task_id', task.id)
+    .eq('workspace_id', task.workspace_id)
+    .is('deleted_at', null)
+    .not('source', 'in', '(result,subtask,cron,system)')
+    .order('created_at', { ascending: false })
+    .limit(20);
+  if (liveError) {
+    console.error('enrich-task: comments query failed', liveError);
+    return [];
+  }
+  let all: any[] = Array.isArray(live) ? [...live] : [];
+  if (all.length < 3) {
+    const { data: sys, error: sysError } = await supabase
+      .from('task_comments')
+      .select(select)
+      .eq('task_id', task.id)
+      .eq('workspace_id', task.workspace_id)
+      .is('deleted_at', null)
+      .eq('source', 'system')
+      .order('created_at', { ascending: false })
+      .limit(3);
+    if (sysError) console.error('enrich-task: system comments query failed', sysError);
+    else if (Array.isArray(sys)) all = all.concat(sys);
+  }
+  return buildCommentCards(all as RawComment[], 3);
+}
+
+async function loadSubtasks(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  sharingLevel: string,
+  taskPrefix: string,
+): Promise<{ card: EvidenceCard | null; items: any[] }> {
+  const none = { card: null, items: [] };
+  if (sharingLevel === 'minimal') return none;
+  const { data, error } = await supabase
+    .from('tasks')
+    .select('id, title, column, task_number, subtask_index')
+    .eq('workspace_id', task.workspace_id)
+    .eq('parent_task_id', task.id)
+    .neq('column', 'done')
+    .order('subtask_index', { ascending: true })
+    .limit(5);
+  if (error) {
+    console.error('enrich-task: subtasks query failed', error);
+    return none;
+  }
+  const items: RawSubtask[] = [];
+  for (const row of data ?? []) {
+    const fullId = task.task_number != null && row.subtask_index != null
+      ? `${taskPrefix}-${task.task_number}-SUB-${row.subtask_index}`
+      : (row.task_number != null ? `${taskPrefix}-${row.task_number}` : null);
+    if (!fullId || !row.title) continue;
+    items.push({
+      id: row.id,
+      full_id: fullId,
+      title: row.title,
+      column: row.column,
+      subtask_index: row.subtask_index,
+    });
+  }
+  const card = buildSubtasksCard(items);
+  const facts = items.map((s) => ({ full_id: s.full_id, title: s.title, column: s.column }));
+  return { card, items: facts };
+}
+
+async function loadHistoryCard(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  sharingLevel: string,
+): Promise<EvidenceCard | null> {
+  if (sharingLevel === 'minimal') return null;
+  const { count, error } = await supabase
+    .from('task_column_history')
+    .select('id', { count: 'exact', head: true })
+    .eq('task_id', task.id)
+    .eq('from_column', 'review')
+    .eq('to_column', 'in_progress');
+  if (error) console.error('enrich-task: history count failed', error);
+  const meta = task.metadata && typeof task.metadata === 'object' ? task.metadata : null;
+  const rawReason = meta && typeof (meta as any).last_fix_reason === 'string'
+    ? (meta as any).last_fix_reason
+    : null;
+  return buildHistoryCard(error ? 0 : (count ?? 0), rawReason);
+}
+
+async function loadSprintContext(
+  supabase: ReturnType<typeof createClient>,
+  workspaceId: string,
+  sharingLevel: string,
+): Promise<{ name: string; goal: string | null } | null> {
+  if (sharingLevel === 'minimal') return null;
+  try {
+    const { data, error } = await supabase.rpc('get_workspace_operational_context', {
+      p_workspace_id: workspaceId,
+    });
+    if (error || !data) {
+      if (error) console.error('enrich-task: operational context RPC failed', error);
+      return null;
+    }
+    const sprint = (data as any).sprint;
+    if (!sprint) return null;
+    const name = typeof sprint.name === 'string' ? sprint.name : '';
+    const goal = typeof sprint.goal === 'string' ? sprint.goal : null;
+    if (!name && !goal) return null;
+    return { name, goal };
+  } catch (err) {
+    console.error('enrich-task: sprint context unexpected error', err);
+    return null;
+  }
+}
+
+async function loadDocCards(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  opts: { queryText: string; queryEmbedding: number[] | null; sharingLevel: string; docKbEnabled: boolean },
+): Promise<EvidenceCard[]> {
+  if (opts.sharingLevel === 'minimal' || !opts.docKbEnabled) return [];
+  const isFullLevel = opts.sharingLevel === 'full';
+  try {
+    const { data, error } = await supabase.rpc('search_doc_chunks', {
+      p_workspace_id: task.workspace_id,
+      p_query: opts.queryText,
+      p_match_count: isFullLevel ? DOC_RAG_MATCH_COUNT_FULL : DOC_RAG_MATCH_COUNT_STANDARD,
+      p_query_embedding: opts.queryEmbedding,
+      p_min_similarity: isFullLevel ? 0 : DOC_RAG_MIN_SIMILARITY_STANDARD,
+      p_document_id: null,
+    });
+    if (error) {
+      console.error('enrich-task: search_doc_chunks failed', error);
+      return [];
+    }
+    if (!Array.isArray(data) || data.length === 0) return [];
+    const docs: RawDoc[] = data.map((c: any) => ({
+      chunk_id: String(c.chunk_id ?? ''),
+      document_id: String(c.document_id ?? ''),
+      filename: String(c.filename ?? ''),
+      title: String(c.doc_title ?? c.filename ?? ''),
+      section: String(c.section ?? c.meta_headers?.h2 ?? c.meta_headers?.h1 ?? ''),
+      content: String(c.content ?? ''),
+      score: typeof c.score === 'number' ? c.score : 0,
+    })).filter((d: RawDoc) => d.document_id && d.chunk_id);
+    return buildDocCards(docs);
+  } catch (err) {
+    console.error('enrich-task: doc cards failed (degraded mode)', err);
+    return [];
+  }
+}
+
+async function loadMemoryContext(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  embedding: number[] | null,
+  sharingLevel: string,
+  taskPrefix: string,
+): Promise<string | null> {
+  if (sharingLevel === 'minimal' || !embedding) return null;
+  try {
+    const { count, error: countError } = await supabase
+      .from('tasks')
+      .select('id', { count: 'exact', head: true })
+      .eq('workspace_id', task.workspace_id)
+      .eq('column', 'done');
+    if (countError) {
+      console.error('enrich-task: done count failed', countError);
+      return null;
+    }
+    if ((count ?? 0) < 500) return null;
+    const { data: memories, error: memError } = await supabase.rpc('match_agent_memory', {
+      query_embedding: embedding,
+      match_count: MEMORY_MATCH_COUNT,
+      min_similarity: MEMORY_MIN_SIMILARITY,
+      p_workspace_id: task.workspace_id,
+    });
+    if (memError) {
+      console.error('enrich-task: match_agent_memory failed', memError);
+      return null;
+    }
+    if (!Array.isArray(memories) || memories.length === 0) return null;
+    const memIds = memories.map((m: any) => m.task_id).filter(Boolean);
+    const refMap = new Map<string, string>();
+    if (memIds.length > 0) {
+      const { data: refs, error: refsError } = await supabase
+        .from('tasks')
+        .select('id, task_number')
+        .in('id', memIds)
+        .eq('workspace_id', task.workspace_id);
+      if (refsError) console.error('enrich-task: memory refs failed', refsError);
+      for (const r of refs ?? []) {
+        if (r.task_number != null) refMap.set(r.id, `${taskPrefix}-${r.task_number}`);
+      }
+    }
+    const entries = memories.map((m: any) => ({
+      task_id: refMap.get(m.task_id) ?? m.task_id,
+      period: typeof m.period_start === 'string' ? m.period_start.slice(0, 10) : '',
+      summary: typeof m.summary_text === 'string' ? m.summary_text : '',
+    }));
+    return JSON.stringify(entries);
+  } catch (err) {
+    console.error('enrich-task: memory context failed (degraded mode)', err);
+    return null;
+  }
+}
+
+interface HintContextResult {
+  relatedCards: EvidenceCard[];
+  relatedFacts: unknown[];
+  evidenceCards: EvidenceCard[];
+  commentFacts: unknown[] | null;
+  subtaskFacts: unknown[] | null;
+  historyFacts: Record<string, unknown> | null;
+  sprint: { name: string; goal: string | null } | null;
+  memoryContext: string | null;
+  topicWords: Set<string>;
+}
+
+async function loadHintContext(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  opts: {
+    apiKey: string;
+    sharingLevel: string;
+    taskPrefix: string;
+    docKbEnabled: boolean;
+    embedding: number[] | null;
+    linkedIds: Set<string>;
+  },
+): Promise<HintContextResult> {
+  const queryText = `${task.title} ${task.description ?? ''}`.trim();
+  const apiKey = opts.apiKey;
+  let queryEmbedding: number[] | null = null;
+  try {
+    queryEmbedding = await generateEmbedding(queryText, apiKey, QUERY_PREFIX);
+  } catch (err) {
+    console.error('enrich-task: query embedding failed (lexical fallback)', err);
+  }
+  const [related, comments, subtasks, historyCard, sprint, docCards, memoryContext] = await Promise.all([
+    loadRelatedCards(supabase, task, {
+      queryEmbedding,
+      sharingLevel: opts.sharingLevel,
+      taskPrefix: opts.taskPrefix,
+      linkedIds: opts.linkedIds,
+    }),
+    loadCommentCards(supabase, task, opts.sharingLevel),
+    loadSubtasks(supabase, task, opts.sharingLevel, opts.taskPrefix),
+    loadHistoryCard(supabase, task, opts.sharingLevel),
+    loadSprintContext(supabase, task.workspace_id, opts.sharingLevel),
+    loadDocCards(supabase, task, {
+      queryText,
+      queryEmbedding,
+      sharingLevel: opts.sharingLevel,
+      docKbEnabled: opts.docKbEnabled,
+    }),
+    loadMemoryContext(supabase, task, opts.embedding, opts.sharingLevel, opts.taskPrefix),
+  ]);
+
+  const evidenceCards: EvidenceCard[] = [];
+  for (const c of related.evidence) evidenceCards.push(c);
+  for (const c of comments) evidenceCards.push(c);
+  if (historyCard) evidenceCards.push(historyCard);
+  if (subtasks.card) evidenceCards.push(subtasks.card);
+  for (const c of docCards) evidenceCards.push(c);
+
+  const commentFacts = comments.map((c) => ({ card_id: c.card_id, ...c.facts }));
+  const subtaskFacts = subtasks.items.length > 0 ? subtasks.items : null;
+  const historyFacts = historyCard ? (historyCard.facts as Record<string, unknown>) : null;
+  const relatedFacts = related.cards.map((c) => c.facts);
+  const topicWords = buildTopicWords({
+    title: task.title,
+    description: task.description,
+    relatedTitles: related.cards.map((c) => String(c.facts.title ?? '')),
+    subtaskTitles: subtasks.items.map((s: any) => String(s.title ?? '')),
+    sprintName: sprint?.name ?? null,
+  });
+
+  return {
+    relatedCards: related.cards,
+    relatedFacts,
+    evidenceCards,
+    commentFacts: commentFacts.length > 0 ? commentFacts : null,
+    subtaskFacts,
+    historyFacts,
+    sprint,
+    memoryContext,
+    topicWords,
+  };
+}
+
+// ═══════════════════════════════════════════════════════
+// F03-10: Retry backoff helpers
+// ═══════════════════════════════════════════════════════
+
+function getBackoffDelay(attempts: number): number {
+  if (attempts === 1) return 0;
+  if (attempts === 2) return 60_000;          // 60 s
+  if (attempts === 3) return 5 * 60_000;     // 5 min
+  return 30 * 60_000;                         // 30 min (четвёртая попытка)
+}
+
+function applyJitter(ms: number): number {
+  const jitter = Math.floor(Math.random() * ms * 0.1); // ±10%
+  return ms + jitter;
+}
+
+async function hasOtherPendingCardJob(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  jobId: string,
+): Promise<boolean> {
+  const { data, error } = await supabase
+    .from('enrichment_queue')
+    .select('id, payload')
+    .eq('workspace_id', task.workspace_id)
+    .eq('type', 'card')
+    .eq('status', 'pending');
+  if (error) {
+    console.error('enrich-task: pending check failed', error);
+    return false;
+  }
+  return (data ?? []).some((r: any) => r.id !== jobId && r?.payload?.task_id === task.id);
+}
+
+/**
+ * Error handling (onitask_ai_.md §2.8): retry до 3 попыток с backoff, затем failed.
+ * Учитывает unique-индекс pending card-job: если другой pending уже есть,
+ * текущий job закрывается (done) и не остаётся в processing.
+ */
+async function handleFailure(
+  supabase: ReturnType<typeof createClient>,
+  task: TaskRow,
+  jobId: string,
+  err: unknown,
+): Promise<void> {
+  const { data: existing, error: existingError } = await supabase
+    .from('task_enrichments')
+    .select('attempts')
+    .eq('task_id', task.id)
+    .maybeSingle();
+  if (existingError) console.error('enrich-task: attempts lookup failed', existingError);
+  const attempts = (existing?.attempts ?? 0) + 1;
+
+  if (attempts <= MAX_RETRIES) {
+    const finalDelay = applyJitter(getBackoffDelay(attempts));
+    console.warn(
+      `enrich-task: attempt ${attempts}/${MAX_RETRIES} failed, scheduling retry in ${finalDelay / 1000}s`,
+    );
+
+    const { error: attemptsError } = await supabase.from('task_enrichments').upsert({
+      task_id: task.id,
+      workspace_id: task.workspace_id,
+      enrichment_status: 'pending',
+      attempts,
+      last_attempt_at: new Date().toISOString(),
+    }, { onConflict: 'task_id' });
+    if (attemptsError) console.error('enrich-task: attempts upsert failed', attemptsError);
+
+    if (await hasOtherPendingCardJob(supabase, task, jobId)) {
+      console.warn('enrich-task: retry superseded by existing pending job');
+      await markJobDone(supabase, jobId);
+      return;
+    }
+
+    const { data: requeued, error: requeueError } = await supabase
+      .from('enrichment_queue')
+      .update({
+        status: 'pending',
+        locked_at: null,
+        scheduled_at: new Date(Date.now() + finalDelay).toISOString(),
+      })
+      .eq('id', jobId)
+      .eq('status', 'processing')
+      .select('id');
+    if (requeueError) {
+      console.error('enrich-task: requeue failed', requeueError);
+      if (requeueError.code === '23505') {
+        await markJobDone(supabase, jobId);
+      } else {
+        await setJobStatus(supabase, jobId, { status: 'failed', processed_at: new Date().toISOString() });
+      }
+    } else if (!requeued || requeued.length === 0) {
+      console.warn('enrich-task: requeue affected 0 rows (job no longer processing)');
+    }
+  } else {
+    console.error(`enrich-task: all ${MAX_RETRIES} attempts exhausted for task ${task.id}`);
+    const { error: failUpsertError } = await supabase.from('task_enrichments').upsert({
+      task_id: task.id,
+      workspace_id: task.workspace_id,
+      enrichment_status: 'failed',
+      enrichment_notes: err instanceof Error ? err.message : 'LLM call failed',
+      failed_at: new Date().toISOString(),
+      attempts,
+      last_attempt_at: new Date().toISOString(),
+    }, { onConflict: 'task_id' });
+    if (failUpsertError) console.error('enrich-task: failed upsert failed', failUpsertError);
+    await setJobStatus(supabase, jobId, { status: 'failed', processed_at: new Date().toISOString() });
+    await realtimePush(supabase, task.workspace_id, {
+      type: 'enrichment_failed',
+      task_id: task.id,
+    });
+  }
 }
 
 // ═══════════════════════════════════════════════════════
@@ -565,7 +924,6 @@ serve(async (req: Request) => {
     // Per-request UUID для изоляции динамических данных в промпте (LLM-1).
     const { dataUuid, wrapData } = createDataWrapper();
 
-    // ── 1. Initialize Supabase client (service role) ────────
     const supabaseUrl = Deno.env.get('SB_URL') || '';
     const supabaseKey = Deno.env.get('SB_SERVICE_ROLE_KEY') || '';
     const neuralDeepKey = Deno.env.get('NEURALDEEP_KEY') || '';
@@ -579,64 +937,115 @@ serve(async (req: Request) => {
 
     const supabase = createClient(supabaseUrl, supabaseKey);
 
-    // ── 2. Fetch pending card job ───────────────────────────
+    // ── 2. Claim pending card job: scheduled_at <= now + CAS по status ──
     const { data: job, error: jobError } = await supabase
       .from('enrichment_queue')
       .select('*')
       .eq('type', 'card')
       .eq('status', 'pending')
+      .lte('scheduled_at', new Date().toISOString())
       .order('scheduled_at', { ascending: true })
       .limit(1)
-      .maybeSingle() as { data: EnrichmentJob | null; error: unknown };
+      .maybeSingle() as { data: EnrichmentJob | null; error: any };
 
-    if (jobError || !job) {
+    if (jobError) {
+      console.error('enrich-task: dequeue select failed', jobError);
+      return new Response(
+        JSON.stringify({ error: 'queue_error' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (!job) {
       return new Response(
         JSON.stringify({ message: 'No pending card jobs' }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
 
-    // Lock the job
-    await supabase
+    const { data: claimed, error: claimError } = await supabase
       .from('enrichment_queue')
       .update({ status: 'processing', locked_at: new Date().toISOString() })
-      .eq('id', job.id);
+      .eq('id', job.id)
+      .eq('status', 'pending')
+      .select('id');
+    if (claimError) {
+      console.error('enrich-task: claim failed', claimError);
+      return new Response(
+        JSON.stringify({ error: 'claim_failed' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (!claimed || claimed.length === 0) {
+      console.warn('enrich-task: claim lost (job already taken)', job.id);
+      return new Response(
+        JSON.stringify({ message: 'claim_not_acquired', job_id: job.id }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
 
-    const taskId = job.payload.task_id;
-    const mode = job.payload.mode ?? 'standard';
+    const taskId = job.payload?.task_id;
+    if (!taskId) {
+      await setJobStatus(supabase, job.id, { status: 'failed', processed_at: new Date().toISOString() });
+      return new Response(
+        JSON.stringify({ error: 'missing_task_id' }),
+        { status: 400, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
 
     // ── 3. Load task ────────────────────────────────────────
     const { data: task, error: taskError } = await supabase
       .from('tasks')
-      .select('id, workspace_id, title, description, deadline_urgency, sprint_id, task_number, version, updated_at, cognitive_weight, embedding, embedding_hash')
+      .select('id, workspace_id, title, description, column, is_inbox, parent_task_id, enrichment_strategy, needs_human, assigned_to, sprint_id, task_number, version, updated_at, cognitive_weight, embedding, embedding_hash, metadata')
       .eq('id', taskId)
-      .single() as { data: TaskRow | null; error: unknown };
+      .single() as { data: TaskRow | null; error: any };
 
     if (taskError || !task) {
       console.error('enrich-task: task not found', taskError);
-      await supabase
-        .from('enrichment_queue')
-        .update({ status: 'failed', processed_at: new Date().toISOString() })
-        .eq('id', job.id);
+      await setJobStatus(supabase, job.id, { status: 'failed', processed_at: new Date().toISOString() });
       return new Response(
         JSON.stringify({ error: 'task_not_found' }),
         { status: 404, headers: { 'Content-Type': 'application/json' } },
       );
     }
 
+    // ── 3a. Guards: ineligible state / strategy / agent assignee ──
+    const strategy = task.enrichment_strategy === 'light'
+      ? 'light'
+      : (task.enrichment_strategy === 'skip' ? 'skip' : 'standard');
+    if (task.column === 'done' || task.parent_task_id || task.is_inbox === true) {
+      await markJobDone(supabase, job.id);
+      return new Response(
+        JSON.stringify({ message: 'skipped: ineligible', task_id: taskId }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    if (strategy === 'skip') {
+      await markJobDone(supabase, job.id);
+      return new Response(
+        JSON.stringify({ message: 'skipped: enrichment_strategy=skip', task_id: taskId }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    const audienceInfo = await loadAudience(supabase, task);
+    if (audienceInfo.workerType === 'agent') {
+      await markJobDone(supabase, job.id);
+      return new Response(
+        JSON.stringify({ message: 'skipped: assignee_agent', task_id: taskId }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    const mode: 'light' | 'standard' = strategy === 'light' ? 'light' : 'standard';
+
     // ── 4. Load workspace settings ──────────────────────────
     const { data: settings, error: settingsError } = await supabase
       .from('workspace_settings')
       .select('workspace_context, data_sharing_level, story_points_config, doc_kb_config')
       .eq('workspace_id', task.workspace_id)
-      .single() as { data: WorkspaceSettings | null; error: unknown };
+      .single() as { data: WorkspaceSettings | null; error: any };
 
     if (settingsError) {
       console.error('enrich-task: settings not found', settingsError);
-      await supabase
-        .from('enrichment_queue')
-        .update({ status: 'failed', processed_at: new Date().toISOString() })
-        .eq('id', job.id);
+      await setJobStatus(supabase, job.id, { status: 'failed', processed_at: new Date().toISOString() });
       return new Response(
         JSON.stringify({ error: 'settings_not_found' }),
         { status: 500, headers: { 'Content-Type': 'application/json' } },
@@ -645,108 +1054,97 @@ serve(async (req: Request) => {
 
     const sharingLevel = settings?.data_sharing_level ?? 'standard';
     const storyPointCalibration = buildStoryPointCalibrationBlock(settings?.story_points_config);
+    const docKbEnabled = settings?.doc_kb_config?.enabled === true;
 
-    // ── 4a. Load task_prefix for full_id resolution (v0.11.0) ──
-    // RAG-контексты возвращают UUID; anchor-примеры промпта требуют ALPHA-N.
-    const { data: workspaceRow } = await supabase
+    // ── 4a. task_prefix for full_id resolution ──
+    const { data: workspaceRow, error: workspaceError } = await supabase
       .from('workspaces')
       .select('task_prefix')
       .eq('id', task.workspace_id)
       .single();
+    if (workspaceError) console.error('enrich-task: workspace prefix lookup failed', workspaceError);
     const taskPrefix = workspaceRow?.task_prefix ?? '???';
+    const taskFullId = task.task_number != null ? `${taskPrefix}-${task.task_number}` : null;
 
     // ── 5. Embedding с кэшированием (F03-03, ai_.md §2.2 шаг 2) ──
-    // SHA-256 от (title + '\0' + description) — Web Crypto API (доступен в Deno).
-    // Кэш бессрочен, инвалидируется только при изменении title/description.
-    let embedding: number[];
+    const contentHash = await computeContentHash(task.title, task.description);
+    let embedding: number[] | null = null;
     let cacheHit = false;
 
-    const contentHash = await computeContentHash(task.title, task.description);
-
     if (task.embedding_hash === contentHash && task.embedding) {
-      // Cache-hit: пропускаем вызов NeuralDeep
       embedding = task.embedding;
       cacheHit = true;
     } else {
-      // Cache-miss: вызываем NeuralDeep Hub.
-      // Сторона документа: этот вектор ПИШЕТСЯ в tasks.embedding и позже
-      // участвует в match_tasks как passage, поэтому префикс `passage: `.
       const queryText = `${task.title} ${task.description ?? ''}`.trim();
-      embedding = await generateEmbedding(queryText, neuralDeepKey, PASSAGE_PREFIX);
-
-      // Сохраняем эмбеддинг и хэш через version-neutral RPC (210): прямой
-      // UPDATE tasks поднимал trg_bump_task_version и ронял CAS активного
-      // агентского прогона (обнаружено E2E ONIT-128: terminal retry).
-      const embApply = await supabase.rpc('apply_task_embedding', {
-        p_task_id: task.id,
-        p_expected_version: task.version,
-        p_embedding: embedding,
-        p_embedding_hash: contentHash,
-        p_embedding_updated_at: new Date().toISOString(),
-      });
-      if (embApply.error) {
-        console.error('enrich-task: apply_task_embedding failed', embApply.error);
-      } else if ((embApply.data as { applied?: boolean } | null)?.applied !== true) {
-        console.warn('enrich-task: embedding not applied (stale)', JSON.stringify(embApply.data));
+      try {
+        embedding = await generateEmbedding(queryText, neuralDeepKey, PASSAGE_PREFIX);
+      } catch (err) {
+        console.error('enrich-task: embedding failed (degraded)', err);
+        embedding = null;
+      }
+      if (embedding) {
+        const embApply = await supabase.rpc('apply_task_embedding', {
+          p_task_id: task.id,
+          p_expected_version: task.version,
+          p_embedding: embedding,
+          p_embedding_hash: contentHash,
+          p_embedding_updated_at: new Date().toISOString(),
+        });
+        if (embApply.error) {
+          console.error('enrich-task: apply_task_embedding failed', embApply.error);
+        } else if ((embApply.data as { applied?: boolean } | null)?.applied !== true) {
+          console.warn('enrich-task: embedding not applied (stale)', JSON.stringify(embApply.data));
+        }
       }
     }
-    // model_used при cache-hit = 'cached' (обязательно, не опционально)
 
-    // ── 6. Build RAG context (standard only) ────────────────
-    let rag: {
-      structural: string;
-      doc: string;
-      memory: string;
-      related: string;
-      docSources: RagDocSource[];
-    } = { structural: '', doc: '', memory: '', related: '', docSources: [] };
+    // ── 6. Hint context (standard) / light без RAG и карточек ──
+    let ctx: HintContextResult | null = null;
     if (mode === 'standard') {
-      // Гейт Doc RAG: при выключенном KB документы провайдеру не уходят (INV-15).
-      const docKbEnabled = (settings as WorkspaceSettings | null)?.doc_kb_config?.enabled === true;
-      rag = await buildRagContext(
-        supabase,
-        task,
-        neuralDeepKey,
+      const linkedIds = await loadLinkedTaskIds(supabase, task);
+      ctx = await loadHintContext(supabase, task, {
+        apiKey: neuralDeepKey,
         sharingLevel,
         taskPrefix,
         docKbEnabled,
-        wrapData,
-      );
+        embedding,
+        linkedIds,
+      });
     }
-
-    // ── 7. Build system prompt (onitask_ai_.md §2.3) ────────
-    // Оперативный контекст: детерминированный расчёт в SQL (F03-16, 114/115).
-    // Guard по sharingLevel сохранён: контекст содержит display_name участников,
-    // поэтому при 'minimal' наружу не уходит (INV-15 / CTX-гигиена).
-    const operationalContext = await loadOperationalContextData(
-      supabase,
-      task.workspace_id,
-      sharingLevel,
-    );
+    const evidenceCards: EvidenceCard[] = ctx?.evidenceCards ?? [];
+    const evidenceHash = await sha256Hex(stableCardsJson(evidenceCards));
+    const topicWords = ctx?.topicWords ?? buildTopicWords({ title: task.title, description: task.description });
     const overscoped = isOverscoped(task);
 
-    const systemPrompt = buildEnrichmentSystemPrompt({
+    // ── 7. Build messages v2 ────────────────────────────────
+    const messages = buildEnrichmentMessages({
       dataUuid,
       wrapData,
       task: {
+        full_id: taskFullId,
         title: task.title,
         description: task.description,
-        deadline_urgency: task.deadline_urgency,
+        column: task.column,
+        needs_human: task.needs_human === true,
+        is_overscoped_heuristic: overscoped,
       },
-      isOverscoped: overscoped,
+      audience: audienceInfo.audience,
       workspaceContext: settings?.workspace_context ?? null,
-      operationalContext,
-      structuralContext: rag.structural,
-      docContext: rag.doc,
-      memoryContext: rag.memory,
-      relatedTasks: rag.related,
+      sprint: ctx?.sprint ?? null,
+      related: ctx?.relatedFacts ?? null,
+      comments: ctx?.commentFacts ?? null,
+      subtasks: ctx?.subtaskFacts ?? null,
+      history: ctx?.historyFacts ?? null,
+      evidenceCards: evidenceCards.map((c) => ({ card_id: c.card_id, facts: c.facts })),
       storyPointCalibration,
+      memoryContext: ctx?.memoryContext ?? null,
+      allowHint: mode === 'standard' && evidenceCards.length > 0,
     });
 
     // ── 8. Call NeuralDeep (JSON mode) ──────────────────────
     let result: EnrichmentResult;
     try {
-      result = await callNeuralDeep(systemPrompt, neuralDeepKey);
+      result = await callNeuralDeep(messages, neuralDeepKey);
     } catch (err) {
       console.error('enrich-task: LLM call failed', err);
       await handleFailure(supabase, task, job.id, err);
@@ -756,52 +1154,68 @@ serve(async (req: Request) => {
       );
     }
 
-    // ── 9. Idempotency (onitask_ai_.md §2.7) ────────────────
-    const { data: currentTask } = await supabase
+    // ── 9. Content-hash + state guard (вместо updated_at) ───
+    const { data: current, error: currentError } = await supabase
       .from('tasks')
-      .select('version, updated_at, sprint_id, task_number')
+      .select('title, description, column, is_inbox, parent_task_id, enrichment_strategy, version, sprint_id, task_number')
       .eq('id', taskId)
-      .single();
+      .single() as { data: CurrentTaskState | null; error: any };
 
-    const { data: prevEnrichment } = await supabase
-      .from('task_enrichments')
-      .select('story_points')
-      .eq('task_id', taskId)
-      .single();
-    const prevStoryPoints = prevEnrichment?.story_points ?? null;
-
-    if (currentTask && currentTask.updated_at > task.updated_at) {
-      await supabase.from('task_enrichments').upsert({
-        task_id: taskId,
-        workspace_id: task.workspace_id,
-        enrichment_status: 'stale',
-        enrichment_notes: 'version conflict: task updated during enrichment',
-      }, { onConflict: 'task_id' });
-      await supabase
-        .from('enrichment_queue')
-        .update({ status: 'done', processed_at: new Date().toISOString() })
-        .eq('id', job.id);
+    if (currentError || !current) {
+      console.warn('enrich-task: task disappeared during enrichment', currentError);
+      await markJobDone(supabase, job.id);
       return new Response(
-        JSON.stringify({ message: 'stale: task updated during enrichment' }),
+        JSON.stringify({ message: 'skipped: task_missing' }),
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
 
-    // ── 10. Update tasks.cognitive_weight + upsert task_enrichments ──
-    // Ошибки записи ОБЯЗАТЕЛЬНО проверяются. Раньше здесь стоял голый `await`
-    // без деструктуризации `error`: при отказе PostgREST функция продолжала
-    // путь, помечала джоб `done` и отвечала "Task enriched successfully",
-    // хотя в task_enrichments ничего не попало. Пользователь и оператор видели
-    // успех при полном отсутствии обогащения — ровно тот класс отказов, который
-    // мы уже дважды находили в этом контуре.
-    // 210: version-neutral запись cognitive_weight через service RPC.
-    // Прямой UPDATE tasks поднимал trg_bump_task_version и ронял CAS активного
-    // агентского прогона (ONIT-124). RPC пишет только cognitive_weight, не
-    // трогает version и не перезаписывает значение при смене версии.
-    const expectedVersion = currentTask?.version ?? task.version;
+    const currentHash = await computeContentHash(current.title, current.description);
+    const currentStrategy = current.enrichment_strategy === 'light'
+      ? 'light'
+      : (current.enrichment_strategy === 'skip' ? 'skip' : 'standard');
+    if (
+      currentHash !== contentHash ||
+      current.column === 'done' ||
+      current.parent_task_id ||
+      current.is_inbox === true ||
+      currentStrategy !== mode
+    ) {
+      await markJobDone(supabase, job.id);
+      return new Response(
+        JSON.stringify({ message: 'stale: task changed during enrichment' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    // ── 10. Hint selector + anomaly gate ────────────────────
+    const { data: prevEnrichment, error: prevError } = await supabase
+      .from('task_enrichments')
+      .select('story_points, ai_hint, evidence_hash')
+      .eq('task_id', taskId)
+      .maybeSingle();
+    if (prevError) console.error('enrich-task: previous enrichment lookup failed', prevError);
+    const prevStoryPoints = prevEnrichment?.story_points ?? null;
+
+    const selection = evaluateHintOptions({
+      strategy: mode,
+      cards: evidenceCards,
+      rawOptions: result.hint_options,
+      title: task.title,
+      description: task.description,
+      topicWords,
+      contextText: messages.user,
+      currentHint: prevEnrichment?.ai_hint ?? null,
+      currentEvidenceHash: prevEnrichment?.evidence_hash ?? null,
+      evidenceHash,
+    });
+
+    const anomaly = gateAnomaly(result.anomaly ?? null, evidenceCards);
+
+    // ── 11. Update tasks.cognitive_weight (version-neutral RPC) ──
     const { data: applyData, error: taskUpdateError } = await supabase.rpc('apply_task_enrichment', {
       p_task_id: taskId,
-      p_expected_version: expectedVersion,
+      p_expected_version: current.version,
       p_cognitive_weight: result.cognitive_weight,
     });
     if (taskUpdateError) {
@@ -822,31 +1236,39 @@ serve(async (req: Request) => {
       );
     }
     if (!applyResult?.applied) {
-      // Задачу изменили между чтением и записью (stale) — значение не
-      // перезаписано. Обогащение при этом валидно: task_enrichments сохраняем.
       console.warn('enrich-task: cognitive_weight not applied (stale)', JSON.stringify(applyData));
     }
 
-    // onConflict ОБЯЗАТЕЛЕН. Без него PostgREST считает конфликтным столбцом
-    // первичный ключ (`id`), которого в payload нет: генерируется новый uuid,
-    // конфликта по `id` не происходит, идёт INSERT и он падает на
-    // UNIQUE(task_id) — 23505. Именно так F-03 терял результат при любом
-    // повторном обогащении (retry по F03-10 после handleFailure, который сам
-    // создаёт строку), а ошибка проглатывалась.
-    const { error: upsertError } = await supabase.from('task_enrichments').upsert({
+    // ── 12. Upsert task_enrichments (onConflict обязателен) ──
+    const writtenStoryPoints = mode === 'light' ? null : (result.story_points ?? null);
+    const upsertPayload = {
       task_id: taskId,
       workspace_id: task.workspace_id,
       cognitive_weight: result.cognitive_weight,
-      story_points: mode === 'light' ? null : result.story_points,
+      story_points: writtenStoryPoints,
       sp_estimation_type: mode === 'light' ? null : (settings?.story_points_config?.estimation_type ?? null),
-      ai_hint: mode === 'light' ? null : result.ai_hint,
-      hint_sources: mode === 'light' ? [] : rag.docSources,
-      anomaly: result.anomaly,
+      ai_hint: selection.ai_hint,
+      hint_sources: selection.hint_sources,
+      hint_evidence_card: selection.hint_evidence_card,
+      hint_truncated: selection.hint_truncated,
+      hint_null_reason: selection.hint_null_reason,
+      hint_options_count: selection.hint_options_count,
+      option_fallback: selection.option_fallback,
+      prompt_version: HINT_PROMPT_VERSION,
+      task_version: current.version,
+      evidence_hash: evidenceHash,
+      anomaly,
       suggested_tags: result.suggested_tags,
       enrichment_status: 'done',
       model_used: cacheHit ? 'cached' : MODEL,
       enriched_at: new Date().toISOString(),
-    }, { onConflict: 'task_id' });
+      attempts: 0,
+      failed_at: null,
+      enrichment_notes: null,
+    };
+    const { error: upsertError } = await supabase
+      .from('task_enrichments')
+      .upsert(upsertPayload, { onConflict: 'task_id' });
 
     if (upsertError) {
       console.error('enrich-task: task_enrichments upsert failed', upsertError);
@@ -857,12 +1279,11 @@ serve(async (req: Request) => {
       );
     }
 
-    // ── 11. Realtime push (enrichment_done) ─────────────────
-    const sprintId = currentTask?.sprint_id ?? null;
-    const spChanged = sprintId !== null && prevStoryPoints !== (result.story_points ?? null);
-    const workspace = await supabase.from('workspaces').select('task_prefix').eq('id', task.workspace_id).single();
-    const fullId = workspace.data?.task_prefix && currentTask?.task_number
-      ? `${workspace.data.task_prefix}-${currentTask.task_number}`
+    // ── 13. Realtime push + job done + metrics ──────────────
+    const sprintId = current.sprint_id ?? null;
+    const spChanged = sprintId !== null && prevStoryPoints !== writtenStoryPoints;
+    const fullId = taskPrefix && current.task_number != null
+      ? `${taskPrefix}-${current.task_number}`
       : taskId;
 
     await realtimePush(supabase, task.workspace_id, {
@@ -873,11 +1294,24 @@ serve(async (req: Request) => {
       story_points_changed: spChanged,
     });
 
-    // ── 12. Mark job done ───────────────────────────────────
-    await supabase
-      .from('enrichment_queue')
-      .update({ status: 'done', processed_at: new Date().toISOString() })
-      .eq('id', job.id);
+    await markJobDone(supabase, job.id);
+
+    const hintMetrics = {
+      hint_len: selection.ai_hint ? selection.ai_hint.length : null,
+      hint_null: selection.ai_hint === null,
+      hint_null_reason: selection.hint_null_reason,
+      hint_truncated: selection.hint_truncated,
+      hint_evidence_card: selection.hint_evidence_card,
+      hint_options_count: selection.hint_options_count,
+      option_fallback: selection.option_fallback,
+      grounding_fail: selection.metrics.grounding_fail,
+      echo_reject: selection.metrics.echo_reject,
+      standalone_fail: selection.metrics.standalone_fail,
+      rejected_evidence: selection.metrics.rejected_evidence,
+      rejected_length: selection.metrics.rejected_length,
+      rejected_empty: selection.metrics.rejected_empty,
+    };
+    console.log('enrich-task: hint metrics', JSON.stringify({ task_id: taskId, mode, ...hintMetrics }));
 
     return new Response(
       JSON.stringify({
@@ -886,6 +1320,8 @@ serve(async (req: Request) => {
         mode,
         cognitive_weight: result.cognitive_weight,
         cache_hit: cacheHit,
+        prompt_version: HINT_PROMPT_VERSION,
+        ...hintMetrics,
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     );
@@ -898,95 +1334,4 @@ serve(async (req: Request) => {
   }
 });
 
-// ═══════════════════════════════════════════════════════
-// F03-10: Retry backoff helpers
-// ═══════════════════════════════════════════════════════
 
-/**
- * Calculate backoff delay in milliseconds based on attempt number.
- * Schedule: attempt 1 → 0s, attempt 2 → 60s, attempt 3 → 5min, attempt 4 → 30min.
- * After 4 attempts the job is marked as failed.
- * ai_.md §2.8, F03-10.
- */
-function getBackoffDelay(attempts: number): number {
-  if (attempts === 1) return 0;
-  if (attempts === 2) return 60_000;          // 60 s
-  if (attempts === 3) return 5 * 60_000;     // 5 min
-  return 30 * 60_000;                         // 30 min (четвёртая попытка)
-}
-
-/**
- * Apply ±10% jitter to prevent thundering-herd effect when multiple jobs retry simultaneously.
- */
-function applyJitter(ms: number): number {
-  const jitter = Math.floor(Math.random() * ms * 0.1); // ±10%
-  return ms + jitter;
-}
-
-/**
- * Error handling (onitask_ai_.md §2.8): retry до 4 попыток с экспоненциальным backoff, затем failed + realtime push.
- * Backoff schedule: 0s → 60s → 5min → 30min (F03-10).
- * После 4-й неудачной попытки задача помечается как failed.
- */
-async function handleFailure(
-  supabase: ReturnType<typeof createClient>,
-  task: TaskRow,
-  jobId: string,
-  err: unknown,
-): Promise<void> {
-  const { data: existing } = await supabase
-    .from('task_enrichments')
-    .select('attempts')
-    .eq('task_id', task.id)
-    .single();
-  const attempts = (existing?.attempts ?? 0) + 1;
-
-  if (attempts <= MAX_RETRIES) {
-    // Re-queue for retry with exponential backoff + jitter (F03-10)
-    const baseDelay = getBackoffDelay(attempts);
-    const finalDelay = applyJitter(baseDelay);
-    console.warn(
-      `enrich-task: attempt ${attempts}/${MAX_RETRIES} failed, scheduling retry in ${finalDelay / 1000}s`,
-    );
-
-    // Обновляем запись в task_enrichments (attempts, last_attempt_at)
-    // onConflict: task_id — см. комментарий в основном пути записи.
-    await supabase.from('task_enrichments').upsert({
-      task_id: task.id,
-      workspace_id: task.workspace_id,
-      enrichment_status: 'pending',
-      attempts,
-      last_attempt_at: new Date().toISOString(),
-    }, { onConflict: 'task_id' });
-
-    // Переназначаем задачу в очереди enrichment_queue с новым scheduled_at
-    await supabase
-      .from('enrichment_queue')
-      .update({
-        status: 'pending',
-        locked_at: null,
-        scheduled_at: new Date(Date.now() + finalDelay).toISOString(),
-      })
-      .eq('id', jobId);
-  } else {
-    // После 4-й неудачи — помечаем как failed
-    console.error(`enrich-task: all ${MAX_RETRIES} attempts exhausted for task ${task.id}`);
-    await supabase.from('task_enrichments').upsert({
-      task_id: task.id,
-      workspace_id: task.workspace_id,
-      enrichment_status: 'failed',
-      enrichment_notes: err instanceof Error ? err.message : 'LLM call failed',
-      failed_at: new Date().toISOString(),
-      attempts,
-      last_attempt_at: new Date().toISOString(),
-    }, { onConflict: 'task_id' });
-    await supabase
-      .from('enrichment_queue')
-      .update({ status: 'failed', processed_at: new Date().toISOString() })
-      .eq('id', jobId);
-    await realtimePush(supabase, task.workspace_id, {
-      type: 'enrichment_failed',
-      task_id: task.id,
-    });
-  }
-}

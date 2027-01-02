@@ -157,19 +157,28 @@ if (hasInjection) {
 объёмом данных, передаваемых провайдерам при каждом вызове F-03 и F-04.
 Default `'standard'` = текущее поведение системы (backward compatible).
 
-| Что уходит провайдеру | `minimal` | `standard` | `full` |
+**F-03 ai_hint v2 (2027-01-02, миграция 226):**
+
+| Что уходит провайдеру (F-03) | `minimal` | `standard` | `full` |
 |---|---|---|---|
-| task.title + description | ✅ | ✅ | ✅ |
-| workspace_context (Admin) | ✅ | ✅ | ✅ |
-| subgraph task_relations | ✅ | ✅ | ✅ |
-| worker display_names (F-04) | ✅ функц. | ✅ | ✅ |
-| оперативный контекст (спринт/перегрузка/блокеры) | Агрегаты без имён | ✅ полный | ✅ |
-| related tasks + avg_completion_days | top-3, без avg | ✅ top-5 + avg | ✅ |
-| assignment_history (псевдоним. UUID) | ❌ | ✅ | ✅ |
-| doc_chunks content (sim ≥ 0.68) | ❌ | ✅ | ✅ |
-| agent_memory summaries | ❌ | ✅ | ✅ |
+| task: full_id, title, description (≤1000), column, is_overscoped_heuristic | ✅ | ✅ | ✅ |
+| audience (`assignee_type: human\|agent\|unknown`) | ✅ | ✅ | ✅ |
+| workspace_context (Admin, ≤1000) | ✅ | ✅ | ✅ |
+| needs_human (boolean-модификатор) | ✅ | ✅ | ✅ |
+| related top-3 (merge semantic+lexical; duplicate_candidates влиты в related): full_id/title/column/similarity/is_done/dup_candidate | ✅ без snippet | ✅ + snippet ≤100 | ✅ + snippet ≤100 |
+| story_point_calibration | ✅ | ✅ | ✅ |
+| sprint {name, goal} | ❌ | ✅ | ✅ |
+| history (returns_from_review + last_fix_reason ≤200) | ❌ | ✅ | ✅ |
+| comments (3×200; приоритет review→человек→агент→свежесть; без result/subtask/cron; system fallback) | ❌ | ✅ | ✅ |
+| subtasks (open ≤5: full_id/title/column) | ❌ | ✅ | ✅ |
+| doc_chunks content (`search_doc_chunks`, sim ≥ 0.68) | ❌ | ✅ | ✅ |
+| agent_memory summaries (≥500 done) | ❌ | ✅ | ✅ |
 | doc RAG без порога similarity | ❌ | ❌ | ✅ |
+| task_relations subgraph как текст промпта | ❌ | ❌ | ❌ (v2: только серверный фильтр кандидатов related, в LLM не уходит) |
+| worker display_names (F-04) | ✅ функц. | ✅ | ✅ |
 | DPA required | ❌ | ❌ | ✅ (IP) |
+
+В `minimal` для F-03 НЕ передаются comments, subtasks, history, sprint, snippet related и doc/memory; остаются task, audience, workspace_context, needs_human, related top-3 без snippet (+duplicate_candidates), story_point_calibration. Evidence-карточки и все динамические блоки — в UUID-тегах; `evidence` варианта валидируется по списку переданных карточек; grounding/анти-эхо/standalone-lint снижают риск «отмывания» инъекции.
 
 **Семантика уровней:**
 
@@ -186,8 +195,7 @@ story_points без исторической калибровки, assignee matc
 (архитектура, контракты, спецификации) уходит NeuralDeep Hub без ограничений.
 Требует подписанного DPA с NeuralDeep Hub в части обработки IP-контента (INV-15).
 
-**Branching в коде:** ai_.md §2.2 (F-03 Doc RAG и LTM), ai_.md §2.3 (operational context block F-03),
-ai_.md §3.4 (operational context block F-04).
+**Branching в коде:** `supabase/functions/enrich-task/hintContext.ts` (минимальная фильтрация блоков и related без snippet), `hintOrchestrator.ts`, `prompt.ts` (F-03 v2), ai_.md §3.4 (operational context block F-04).
 
 ### 2.2 Reversible Tokenization (minimal)
 

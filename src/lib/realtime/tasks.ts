@@ -127,13 +127,14 @@ export function useTasksRealtime(
               raw.subtask_index,
               resolveParentTaskNumberRef.current?.(raw),
             );
+            // ai_hint намеренно не выставляем: UPDATE tasks не несёт подсказку
+            // (она в task_enrichments), а null затирал бы её при merge в UI.
             taskEntity = {
               ...raw,
               full_id: fullId,
               workspace_prefix: prefix,
-              ai_hint: null,
               story_points: null,
-            } as TaskEntity;
+            } as unknown as TaskEntity;
           }
 
           if (payload.old && eventType !== 'INSERT') {
@@ -149,9 +150,8 @@ export function useTasksRealtime(
               ...raw,
               full_id: fullId,
               workspace_prefix: prefix,
-              ai_hint: null,
               story_points: null,
-            } as TaskEntity;
+            } as unknown as TaskEntity;
           }
 
           callbackRef.current({

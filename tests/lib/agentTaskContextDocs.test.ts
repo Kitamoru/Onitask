@@ -22,7 +22,13 @@ import { getSupabaseClient } from '@core/shared/mcpAuth';
 
 type Row = Record<string, unknown>;
 
-function buildClient() {
+function buildClient(enrichmentRow: Row | null = {
+  workspace_id: WS,
+  task_id: 'task-1',
+  ai_hint: 'График дежурств: ревьюер вернул из-за формата — исправь до сдачи',
+  hint_sources: [{ kind: 'comment', comment_id: 'c1', source: 'review' }],
+  enriched_at: '2027-01-01T10:00:00Z',
+}) {
   const rpcCalls: string[] = [];
   const client = {
     from: (table: string) => {
@@ -40,6 +46,9 @@ function buildClient() {
               version: 1,
             },
           ];
+        }
+        if (table === 'task_enrichments') {
+          return enrichmentRow ? [enrichmentRow] : [];
         }
         if (table === 'workspace_settings') {
           return [
@@ -211,6 +220,32 @@ describe('get_task_context — include_docs', () => {
     expect(result.success).toBe(true);
     expect(result.relevant_docs).toBeNull();
     fetchSpy.mockRestore();
+  });
+});
+
+describe('get_task_context — ai_hint (v2)', () => {
+  it('возвращает ai_hint, hint_sources и enriched_at из task_enrichments', async () => {
+    const { client } = buildClient();
+    vi.mocked(getSupabaseClient).mockReturnValue(client as never);
+
+    const result = await call();
+
+    expect(result.task.ai_hint).toContain('График дежурств');
+    expect(result.task.hint_sources).toEqual([
+      { kind: 'comment', comment_id: 'c1', source: 'review' },
+    ]);
+    expect(result.task.enriched_at).toBe('2027-01-01T10:00:00Z');
+  });
+
+  it('при отсутствии строки task_enrichments — ai_hint=null, hint_sources=[], enriched_at=null', async () => {
+    const { client } = buildClient(null);
+    vi.mocked(getSupabaseClient).mockReturnValue(client as never);
+
+    const result = await call();
+
+    expect(result.task.ai_hint).toBeNull();
+    expect(result.task.hint_sources).toEqual([]);
+    expect(result.task.enriched_at).toBeNull();
   });
 });
 

@@ -685,3 +685,41 @@ describe('ONIT-62: chatCompletionRound — запрос с tools и разбор
     expect(outcome.toolsUnsupported).toBe(true);
   });
 });
+
+
+// ============================================================================
+// ai_hint v2: доставка task_ai_hint в обоих сборщиках промпта
+// ============================================================================
+
+describe('ai_hint v2: task_ai_hint в промптах агента', () => {
+  const hint = 'График дежурств: ревьюер вернул из-за формата ответа API — исправь до сдачи';
+
+  it('task.ai_hint рендерится в legacy и tool-loop сборщиках', () => {
+    const base = makeRequest();
+    const request = { ...base, task: { ...base.task, ai_hint: hint } };
+    const legacy = buildLegacyMessages(request)[1].content;
+    const tools = buildToolLoopMessages(request)[1].content;
+    for (const user of [legacy, tools]) {
+      expect(user).toMatch(/<task_ai_hint id="[0-9a-f-]{36}">/);
+      expect(user).toContain(hint);
+    }
+  });
+
+  it('fallback на metadata.ai_hint, если task.ai_hint не задан', () => {
+    const base = makeRequest();
+    const request = {
+      ...base,
+      task: { ...base.task, ai_hint: null, metadata: { ai_hint: hint } },
+    };
+    expect(buildLegacyMessages(request)[1].content).toContain(hint);
+    expect(buildToolLoopMessages(request)[1].content).toContain(hint);
+  });
+
+  it('без подсказки task_ai_hint не добавляется', () => {
+    const base = makeRequest();
+    const legacy = buildLegacyMessages({ ...base, task: { ...base.task, ai_hint: null } })[1].content;
+    const tools = buildToolLoopMessages({ ...base, task: { ...base.task, ai_hint: null } })[1].content;
+    expect(legacy).not.toMatch(/<task_ai_hint id=/);
+    expect(tools).not.toMatch(/<task_ai_hint id=/);
+  });
+});

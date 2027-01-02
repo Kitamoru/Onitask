@@ -108,6 +108,8 @@ export interface RunRequest {
     deadline: string | null;
     is_blocked: boolean;
     metadata: Record<string, unknown>;
+    /** ai_hint v2: подсказка из task_enrichments (fallback — metadata.ai_hint). */
+    ai_hint?: string | null;
   };
   comments: { author: string; body: string; created_at: string }[];
   subgraph: Record<string, unknown>[];
@@ -409,7 +411,7 @@ export function buildLegacyMessages(request: RunRequest): { role: string; conten
     lines.push('', wrapUntrusted('task_description', request.task.description));
   }
 
-  const aiHint = request.task.metadata?.ai_hint;
+  const aiHint = request.task.ai_hint ?? request.task.metadata?.ai_hint;
   if (typeof aiHint === 'string' && aiHint.trim()) {
     lines.push('', wrapUntrusted('task_ai_hint', aiHint));
   }
@@ -526,7 +528,7 @@ export function buildToolLoopMessages(
     lines.push('', wrapUntrusted('task_description', request.task.description));
   }
 
-  const aiHint = request.task.metadata?.ai_hint;
+  const aiHint = request.task.ai_hint ?? request.task.metadata?.ai_hint;
   if (typeof aiHint === 'string' && aiHint.trim()) {
     lines.push('', wrapUntrusted('task_ai_hint', aiHint));
   }

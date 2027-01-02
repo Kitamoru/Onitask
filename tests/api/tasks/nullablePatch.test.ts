@@ -45,6 +45,7 @@ type TaskPick = {
 
 /** Пayload, реально ушедший в supabase `.update(...)`. */
 let capturedUpdate: Record<string, unknown> | null = null;
+let capturedEnrichmentUpdate: Record<string, unknown> | null = null;
 
 const makeTask = (over: Partial<TaskPick> = {}): TaskPick => ({
   workspace_id: 'ws-1',
@@ -70,6 +71,7 @@ function buildSupabase(taskRow: TaskPick) {
       // Простановка актора перемещения (HIST-ACTOR) пишет в
       // task_column_history и сюда не относится.
       if (table === 'tasks') capturedUpdate = payload;
+      if (table === 'task_enrichments') capturedEnrichmentUpdate = payload;
       return chain;
     };
     chain.single = () => Promise.resolve({ data: taskRow, error: null });
@@ -137,6 +139,7 @@ async function patchWith(
 beforeEach(() => {
   vi.clearAllMocks();
   capturedUpdate = null;
+  capturedEnrichmentUpdate = null;
 });
 
 describe('PATCH: явный null снимает nullable-поле', () => {
@@ -205,5 +208,42 @@ describe('PATCH: обычные значения не сломаны', () => {
   it('version инкрементируется поверх любых правок', async () => {
     const update = await patchWith({ assigned_to: null });
     expect(update.version).toBe(2);
+  });
+});
+
+describe('PATCH: ai_hint v2 lifecycle', () => {
+  it('явный column выводит задачу из inbox (is_inbox=false)', async () => {
+    const update = await patchWith({ column: 'in_progress' });
+    expect(update.column).toBe('in_progress');
+    expect(update.is_inbox).toBe(false);
+  });
+
+  it('enrichment_strategy=light/skip очищает старый ai_hint и hint_sources', async () => {
+    await patchWith({ enrichment_strategy: 'light' });
+    expect(capturedEnrichmentUpdate).toMatchObject({
+      ai_hint: null,
+      hint_sources: [],
+      hint_evidence_card: null,
+      hint_truncated: false,
+      hint_null_reason: 'light',
+      hint_options_count: 0,
+      option_fallback: false,
+    });
+
+    const res = await (async () => {
+      capturedEnrichmentUpdate = null;
+      setup(makeTask());
+      const r = await PATCH(mockRequest({ enrichment_strategy: 'skip' }), {
+        params: Promise.resolve({ id: 'task-1' }),
+      } as never);
+      expect(r.status).toBe(200);
+      return capturedEnrichmentUpdate;
+    })();
+    expect(res).toMatchObject({ ai_hint: null, hint_null_reason: 'skip' });
+  });
+
+  it('обычная правка enrichment_strategy=standard не чистит подсказку', async () => {
+    await patchWith({ enrichment_strategy: 'standard' });
+    expect(capturedEnrichmentUpdate).toBeNull();
   });
 });

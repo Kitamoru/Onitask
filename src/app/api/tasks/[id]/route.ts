@@ -125,6 +125,13 @@ export async function PATCH(
       update.moved_to_column_at = new Date().toISOString();
     }
 
+    // B4 (ai_hint v2): явный column выводит задачу из inbox. Раньше PATCH не
+    // трогал is_inbox, и задача, перемещённая из inbox, так и оставалась
+    // inbox=true — триггер обогащения её не видел.
+    if ('column' in body && update.column !== undefined) {
+      update.is_inbox = false;
+    }
+
     // Fetch task + version, then verify membership in the task's own workspace
     // (resource-scoped tenancy — PATCH was previously missing any tenancy check).
     const supabase = createServerClient();
@@ -476,6 +483,28 @@ export async function PATCH(
     }
     if (!data) {
       return await versionConflictResponse(supabase, taskId);
+    }
+
+    // Смена стратегии на light/skip: старый ai_hint не должен оставаться в
+    // UI/агенте (hint_null_reason='light'|'skip', hint_sources пуст).
+    if (update.enrichment_strategy === 'light' || update.enrichment_strategy === 'skip') {
+      const { error: hintClearError } = await supabase
+        .from('task_enrichments')
+        .update({
+          ai_hint: null,
+          hint_sources: [],
+          hint_evidence_card: null,
+          hint_truncated: false,
+          hint_null_reason: update.enrichment_strategy,
+          hint_options_count: 0,
+          option_fallback: false,
+        })
+        .eq('task_id', taskId)
+        .eq('workspace_id', taskRow.workspace_id);
+      if (hintClearError) {
+        console.error('[PATCH /api/tasks/:id] hint clear failed', hintClearError);
+        return NextResponse.json({ error: hintClearError.message }, { status: 500 });
+      }
     }
 
     // Актор перемещения (HIST-ACTOR): колонка изменилась — проставляем

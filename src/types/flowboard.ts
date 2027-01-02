@@ -327,15 +327,35 @@ export interface AlertData {
 
 // ─── Task Types ──────────────────────────────────────────────────────────────
 
-/** Источник AI-подсказки (детерминированный список документов/секций). */
-export interface TaskHintSource {
-  document_id: string;
-  chunk_id?: string;
-  filename: string;
-  title?: string | null;
-  section?: string | null;
-  score?: number;
-}
+/**
+ * Источник AI-подсказки (ai_hint v2): related_task, comment или legacy doc-чанк.
+ * Старый doc-shape без kind остаётся читаемым как doc_chunk.
+ */
+export type TaskHintSource =
+  | {
+      kind: 'related_task';
+      task_id: string;
+      full_id: string;
+      title: string;
+      similarity?: number;
+      origin?: 'semantic' | 'lexical';
+    }
+  | {
+      kind: 'comment';
+      comment_id?: string;
+      created_at?: string;
+      author_type?: string;
+      source?: string;
+    }
+  | {
+      kind?: 'doc_chunk';
+      document_id: string;
+      chunk_id?: string;
+      filename: string;
+      title?: string | null;
+      section?: string | null;
+      score?: number;
+    };
 
 /** Task entity from tasks table */
 export interface TaskEntity {

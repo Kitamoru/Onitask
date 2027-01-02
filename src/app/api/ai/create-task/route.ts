@@ -24,8 +24,8 @@
  * 9. Assignee matching: display_name → worker ID
  * 10. INSERT tasks со ВСЕМИ полями (raw_input, clarity_score, complexity,
  *     enrichment_strategy, cognitive_weight, tags, column, assignee, source, created_by)
- * 11. IF skip → INSERT task_enrichments (deterministic)
- *     IF !skip → INSERT enrichment_queue
+ * 11. IF skip (или исполнитель-агент) → INSERT task_enrichments (deterministic, hint_null_reason='skip')
+ *     Фоновый card-job создаёт триггер INSERT tasks (миграция 226).
  * 12. INSERT task_events (parse_rewrite)
  * 13. Return { task, parse, strategy, showCorrectionSheet }
  *
@@ -267,27 +267,26 @@ export async function POST(request: NextRequest) {
     const taskId = (task as { id: string }).id;
 
     // 11. Enrichment
-    // Агентские задачи не обогащаем: обогащение не доходит до агента (TaskRow
-    // в agent-runtime его не читает, ai_hint ищется в tasks.metadata, а лежит
-    // в task_enrichments), но поднимает tasks.version между lease и
-    // ops_terminal и роняет CAS — результат агента теряется.
+    // Card-job для standard/light ставит триггер INSERT tasks (миграция 226,
+    // enqueue_task_enrichment): ручной INSERT в enrichment_queue удалён, иначе
+    // получился бы дубль pending и конфликт unique-индекса.
+    // Агентские задачи не обогащаем (ADR-2026-09-29 сохранён): guard стоит и
+    // в enqueue; здесь для skip/agent пишется deterministic-строка с
+    // hint_null_reason='skip' (prompt_version NULL).
     if (strategy === 'skip' || assigneeIsAgent) {
-      await supabase.from('task_enrichments').insert({
+      const { error: deterministicError } = await supabase.from('task_enrichments').insert({
         task_id: taskId,
         workspace_id: workspaceId,
         cognitive_weight: null,
         story_points: null,
         enrichment_status: 'done',
         model_used: 'deterministic',
+        hint_null_reason: 'skip',
       });
-    } else {
-      await supabase.from('enrichment_queue').insert({
-        workspace_id: workspaceId,
-        type: 'card',
-        payload: { task_id: taskId, mode: strategy },
-        status: 'pending',
-        scheduled_at: new Date().toISOString(),
-      });
+      if (deterministicError) {
+        console.error('[F-04] deterministic enrichment insert failed', deterministicError);
+        return NextResponse.json({ error: deterministicError.message }, { status: 500 });
+      }
     }
 
     // 12. task_events (parse_rewrite) с метриками fallback-цепочки (F04-12).

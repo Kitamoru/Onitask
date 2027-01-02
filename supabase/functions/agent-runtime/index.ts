@@ -395,6 +395,7 @@ async function handleJob(
     { data: subgraphRaw },
     { data: workspaceRaw },
     attachmentQuery,
+    enrichmentQuery,
   ] = await Promise.all([
     supabase
       .from('task_comments')
@@ -411,11 +412,24 @@ async function handleJob(
       .eq('workspace_id', job.workspace_id)
       .order('created_at', { ascending: false })
       .limit(20),
+    supabase
+      .from('task_enrichments')
+      .select('ai_hint, enriched_at')
+      .eq('task_id', task.id)
+      .eq('workspace_id', job.workspace_id)
+      .maybeSingle(),
   ]);
 
   if (attachmentQuery?.error) {
     console.error('[agent-runtime] task_attachments manifest failed:', attachmentQuery.error.message);
   }
+  if (enrichmentQuery?.error) {
+    console.error('[agent-runtime] task_enrichments lookup failed:', enrichmentQuery.error.message);
+  }
+  const enrichmentRow = (enrichmentQuery?.data ?? null) as Record<string, unknown> | null;
+  const taskAiHint = typeof enrichmentRow?.ai_hint === 'string' && enrichmentRow.ai_hint.trim()
+    ? enrichmentRow.ai_hint
+    : null;
   const attachments = ((attachmentQuery?.data as Record<string, unknown>[] | null) ?? []).map(
     (row) => ({
       id: String(row.id),
@@ -469,6 +483,7 @@ async function handleJob(
       deadline: task.deadline,
       is_blocked: task.is_blocked,
       metadata: task.metadata ?? {},
+      ai_hint: taskAiHint,
     },
     comments,
     subgraph: toArray(subgraphRaw) as Record<string, unknown>[],

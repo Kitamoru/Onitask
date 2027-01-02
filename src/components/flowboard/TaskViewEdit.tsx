@@ -226,15 +226,32 @@ const AiHintSection = memo(function AiHintSection({
         </div>
         {sources.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {sources.map((source, index) => (
-              <span
-                key={`${source.document_id}-${source.chunk_id ?? index}`}
-                className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] text-text-muted"
-              >
-                {source.title || source.filename}
-                {source.section ? ` · ${source.section}` : ''}
-              </span>
-            ))}
+            {sources.map((source, index) => {
+              let key: string;
+              let label: string;
+              let tooltip: string | undefined;
+              if (source.kind === 'related_task') {
+                key = `related-${source.task_id}-${index}`;
+                label = source.full_id;
+                tooltip = source.title || undefined;
+              } else if (source.kind === 'comment') {
+                key = `comment-${source.comment_id ?? index}`;
+                label = 'Комментарий';
+                tooltip = [source.author_type, source.source].filter(Boolean).join(' · ') || undefined;
+              } else {
+                key = `doc-${source.document_id}-${source.chunk_id ?? index}`;
+                label = `${source.title || source.filename}${source.section ? ` · ${source.section}` : ''}`;
+              }
+              return (
+                <span
+                  key={key}
+                  title={tooltip}
+                  className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] text-text-muted"
+                >
+                  {label}
+                </span>
+              );
+            })}
           </div>
         )}
       </div>

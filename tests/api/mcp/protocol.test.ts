@@ -771,6 +771,9 @@ describe('MCP: outputSchema соответствует structuredContent', () =>
           version: 2,
           metadata: {},
           moved_to_column_at: null,
+          ai_hint: null,
+          hint_sources: [],
+          enriched_at: null,
         },
         column_history: [
           {

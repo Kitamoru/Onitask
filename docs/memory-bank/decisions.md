@@ -213,6 +213,12 @@ Hosted-runtime при `version_conflict` делает один guarded retry, з
 источника истины для «сколько стоит задача агента» нет, а спорить об этом
 дешевле на цифрах, чем в ADR.
 
+### Обновление 2027-01-02: пересмотр отклонён (ai_hint v2, миграция 226)
+
+В ТР `docs/tech-solutions/2027-01-02-ai-hint-refactor.md` обсуждался пересмотр ADR (доставка `ai_hint` из `task_enrichments` в agent-runtime). Решение пользователя: **ADR-2026-09-29 сохраняется** — задачи с исполнителем-агентом не обогащаются; guard `assigned_to → workers.type='agent'` реализован в `enqueue_task_enrichment` (миграция 226) для INSERT и всех триггеров; ветка `assigneeIsAgent` в `create-task` сохранена (пишет deterministic-строку с `hint_null_reason='skip'`, `prompt_version=NULL`). Отдельный триггер на `assigned_to` в v1 не добавляется.
+
+При этом доставка подсказки починена для задач, которые обогащаются (назначены человеку/без исполнителя): agent-runtime читает `task_enrichments.ai_hint` (fallback `metadata.ai_hint`), `get_task_context` возвращает `task.ai_hint / hint_sources / enriched_at`. Упоминания `provider.ts:263` и `getTaskContext.ts:213` в тексте выше — исторические (до 2027-01-02).
+
 ---
 
 ## ADR-2026-09-25: Атрибуция rework по текущему assignee

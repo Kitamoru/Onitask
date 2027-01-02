@@ -278,6 +278,9 @@ export async function POST(request: NextRequest) {
         is_blocked: false,
         needs_human: false,
         cognitive_weight: 1,
+        // Массовый импорт не обогащаем по умолчанию (решение 2027-01-02):
+        // триггер INSERT уважает enrichment_strategy='skip'.
+        enrichment_strategy: 'skip',
         source: 'manual',
         metadata: { imported: true, import_format: format },
         created_by: actor.id,

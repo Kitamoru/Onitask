@@ -472,6 +472,9 @@ export interface GetTaskContextResult {
     version: number;
     metadata: Record<string, unknown>;
     moved_to_column_at: string | null;
+    ai_hint: string | null;
+    hint_sources: Array<Record<string, unknown>>;
+    enriched_at: string | null;
   };
   column_history: Array<{
     from_column: string | null;

@@ -128,9 +128,11 @@ describe('POST /api/ai/create-task — two-phase commit (parsed present)', () =>
     expect(json.parse).toEqual(VALID_PARSE);
     // не было model call
     expect(prepareTaskDraft).not.toHaveBeenCalled();
-    // INSERT: tasks + enrichment_queue (strategy=skip → task_enrichments) + task_events
+    // INSERT: tasks + task_enrichments (strategy=skip → deterministic) + task_events
     const tables = db.inserted.map((i) => i.table).sort();
     expect(tables).toEqual(['task_enrichments', 'task_events', 'tasks']);
+    const deterministic = db.inserted.find((i) => i.table === 'task_enrichments');
+    expect((deterministic?.row as { hint_null_reason?: string }).hint_null_reason).toBe('skip');
     // маркер two-phase в task_events
     const events = db.inserted.find((i) => i.table === 'task_events');
     expect((events?.row as { payload?: { parse_phase?: string } }).payload?.parse_phase).toBe(
@@ -179,7 +181,7 @@ describe('POST /api/ai/create-task — two-phase commit (parsed present)', () =>
     expect(tables).toContain('task_enrichments');
   });
 
-  it('human: та же задача человеку по-прежнему обогащается (страховка от перебора)', async () => {
+  it('human: manual insert в enrichment_queue удалён — card-job ставит триггер INSERT tasks', async () => {
     // Обратная сторона: если бы условие ловило всех подряд, обогащение
     // выключилось бы целиком. Те же входные данные (complexity 3), что и в
     // тесте выше, — единственное различие это type исполнителя.
@@ -207,7 +209,10 @@ describe('POST /api/ai/create-task — two-phase commit (parsed present)', () =>
     );
 
     expect(res.status).toBe(200);
-    expect(db.inserted.map((i) => i.table)).toContain('enrichment_queue');
+    const tables = db.inserted.map((i) => i.table).sort();
+    // standard-задача человеку: никаких ручных вставок в очередь/обогащение —
+    // только tasks + task_events (job создаёт триггер БД после INSERT tasks)
+    expect(tables).toEqual(['task_events', 'tasks']);
   });
 
   it('commit: 400 при невалидном parsed (Zod revalidation)', async () => {
@@ -265,7 +270,7 @@ describe('POST /api/ai/create-task — legacy inline (parsed absent, bot path)',
     expect(res.status).toBe(200);
     expect(prepareTaskDraft).toHaveBeenCalledTimes(1);
     const tables = db.inserted.map((i) => i.table).sort();
-    expect(tables).toEqual(['enrichment_queue', 'task_events', 'tasks']);
+    expect(tables).toEqual(['task_events', 'tasks']);
     const events = db.inserted.find((i) => i.table === 'task_events');
     const payload = (events?.row as { payload?: { parse_phase?: string; provider_used?: string } }).payload;
     expect(payload?.parse_phase).toBeUndefined();

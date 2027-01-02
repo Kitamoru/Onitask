@@ -102,6 +102,34 @@ export async function getTaskContext(
     p_task_id: params.task_id,
   });
 
+  // --- AI hint (task_enrichments, ai_hint v2) ----------------------------------
+  // Отсутствие строки/ошибка не роняют контекст: ai_hint=null, hint_sources=[],
+  // enriched_at=null (контракт §3.6).
+  let taskAiHint: string | null = null;
+  let taskHintSources: Array<Record<string, unknown>> = [];
+  let taskEnrichedAt: string | null = null;
+  try {
+    const { data: enrichment, error: enrichmentError } = await supabase
+      .from('task_enrichments')
+      .select('ai_hint, hint_sources, enriched_at')
+      .eq('workspace_id', workspaceId)
+      .eq('task_id', params.task_id)
+      .maybeSingle();
+    if (enrichmentError) {
+      console.error('[get_task_context] task_enrichments lookup failed', enrichmentError.message);
+    } else if (enrichment) {
+      taskAiHint = typeof enrichment.ai_hint === 'string' ? enrichment.ai_hint : null;
+      taskHintSources = Array.isArray(enrichment.hint_sources)
+        ? (enrichment.hint_sources as Array<Record<string, unknown>>)
+        : [];
+      taskEnrichedAt = typeof enrichment.enriched_at === 'string' ? enrichment.enriched_at : null;
+    }
+  } catch {
+    taskAiHint = null;
+    taskHintSources = [];
+    taskEnrichedAt = null;
+  }
+
   // --- Column history ------------------------------------------------------------
   const columnHistory = await getTaskColumnHistory(workspaceId, params.task_id);
 
@@ -221,6 +249,9 @@ export async function getTaskContext(
       version: task.version as number,
       metadata: (task.metadata as Record<string, unknown>) ?? {},
       moved_to_column_at: (task.moved_to_column_at as string | null) ?? null,
+      ai_hint: taskAiHint,
+      hint_sources: taskHintSources,
+      enriched_at: taskEnrichedAt,
     },
     column_history: columnHistory,
     agent_events: agentEvents,
