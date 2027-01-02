@@ -151,27 +151,20 @@ export function buildRelatedCards(
     return sb - sa;
   });
   return enriched.slice(0, max).map(({ base, cosine, titleSim, origin, overlap, dupCandidate, passedGate }) => {
-    const facts: Record<string, unknown> = minimal
-      ? {
-          full_id: base.full_id,
-          title: base.title,
-          column: base.column,
-          similarity: cosine ?? titleSim,
-          dup_candidate: dupCandidate,
-          is_done: base.column === 'done',
-        }
-      : {
-          full_id: base.full_id,
-          title: base.title,
-          column: base.column,
-          similarity: cosine,
-          title_similarity: titleSim,
-          title_overlap: Number(overlap.toFixed(3)),
-          dup_candidate: dupCandidate,
-          origin,
-          is_done: base.column === 'done',
-          ...(includeSnippet && base.description ? { snippet: truncate(base.description, 100) } : {}),
-        };
+    // §3.2/§3.4: minimal отличается только отсутствием snippet; метрики/происхождение
+    // карточки остаются, чтобы правило dup_candidate и выбор evidence работали.
+    const facts: Record<string, unknown> = {
+      full_id: base.full_id,
+      title: base.title,
+      column: base.column,
+      similarity: minimal ? (cosine ?? titleSim) : cosine,
+      title_similarity: titleSim,
+      title_overlap: Number(overlap.toFixed(3)),
+      dup_candidate: dupCandidate,
+      origin,
+      is_done: base.column === 'done',
+      ...(!minimal && includeSnippet && base.description ? { snippet: truncate(base.description, 100) } : {}),
+    };
     return {
       card_id: 'related:' + base.full_id,
       kind: 'related' as const,

@@ -59,15 +59,16 @@ describe('hintContext: топикальный гейт и minimal', () => {
     expect(lexical[0].evidence).toBe(true);
     expect(lexical[0].facts.dup_candidate).toBe(true);
   });
-  it('minimal: без snippet, без origin, similarity с fallback на title_similarity', () => {
+  it('minimal: без snippet, но с origin/title_overlap/title_similarity (§3.2/§3.4)', () => {
     const cards = buildRelatedCards(
       [{ task_id: 'x', full_id: 'ONIT-9', title: 'Сформировать график дежурств', description: 'длинное описание', column: 'backlog', similarity: 0.92, origin: 'semantic' }],
       [{ task_id: 'x', full_id: 'ONIT-9', title: 'Сформировать график дежурств', description: 'длинное описание', column: 'backlog', similarity: 0.81, origin: 'lexical' }],
       { taskTitle: 'Сформировать график дежурств', taskDescription: null, minimal: true, includeSnippet: false },
     );
     expect(cards[0].facts.snippet).toBeUndefined();
-    expect(cards[0].facts.origin).toBeUndefined();
-    expect(cards[0].facts.title_similarity).toBeUndefined();
+    expect(cards[0].facts.origin).toBe('lexical');
+    expect(cards[0].facts.title_similarity).toBe(0.81);
+    expect(cards[0].facts.title_overlap).toBeCloseTo(1, 2);
     expect(cards[0].facts.dup_candidate).toBe(true);
   });
 });
