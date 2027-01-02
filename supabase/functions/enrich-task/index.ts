@@ -169,6 +169,10 @@ const RELATED_MATCH_COUNT_MINIMAL = 6;
 const RELATED_MIN_SIMILARITY = 0.82;
 const DUP_THRESHOLD = 0.7;
 const DUP_LIMIT = 5;
+const BATCH_CLAIM_LIMIT = 5;
+const BATCH_LEASE_SECONDS = 600;
+const BATCH_TIME_BUDGET_MS = 45_000;
+const JOB_START_CUTOFF_MS = BATCH_TIME_BUDGET_MS - 15_000;
 const MEMORY_MATCH_COUNT = 5;
 const MEMORY_MIN_SIMILARITY = 0.75;
 
@@ -913,76 +917,18 @@ async function handleFailure(
 // Main Handler
 // ═══════════════════════════════════════════════════════
 
-serve(async (req: Request) => {
-  if (!(await isAuthorized(req))) {
-    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
-      status: 401,
-      headers: { 'Content-Type': 'application/json' },
-    });
-  }
+/**
+ * Обработка одного card-job. Возвращает Response как раньше (для батча
+ * результат распаковывается в агрегированный ответ); семантика и все guard'ы
+ * ai_hint v2 сохранены.
+ */
+async function processCardJob(
+  supabase: ReturnType<typeof createClient>,
+  job: EnrichmentJob,
+  neuralDeepKey: string,
+): Promise<Response> {
   try {
-    // Per-request UUID для изоляции динамических данных в промпте (LLM-1).
     const { dataUuid, wrapData } = createDataWrapper();
-
-    const supabaseUrl = Deno.env.get('SB_URL') || '';
-    const supabaseKey = Deno.env.get('SB_SERVICE_ROLE_KEY') || '';
-    const neuralDeepKey = Deno.env.get('NEURALDEEP_KEY') || '';
-
-    if (!neuralDeepKey) {
-      return new Response(
-        JSON.stringify({ error: 'NEURALDEEP_KEY not configured' }),
-        { status: 500, headers: { 'Content-Type': 'application/json' } },
-      );
-    }
-
-    const supabase = createClient(supabaseUrl, supabaseKey);
-
-    // ── 2. Claim pending card job: scheduled_at <= now + CAS по status ──
-    const { data: job, error: jobError } = await supabase
-      .from('enrichment_queue')
-      .select('*')
-      .eq('type', 'card')
-      .eq('status', 'pending')
-      .lte('scheduled_at', new Date().toISOString())
-      .order('scheduled_at', { ascending: true })
-      .limit(1)
-      .maybeSingle() as { data: EnrichmentJob | null; error: any };
-
-    if (jobError) {
-      console.error('enrich-task: dequeue select failed', jobError);
-      return new Response(
-        JSON.stringify({ error: 'queue_error' }),
-        { status: 500, headers: { 'Content-Type': 'application/json' } },
-      );
-    }
-    if (!job) {
-      return new Response(
-        JSON.stringify({ message: 'No pending card jobs' }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    }
-
-    const { data: claimed, error: claimError } = await supabase
-      .from('enrichment_queue')
-      .update({ status: 'processing', locked_at: new Date().toISOString() })
-      .eq('id', job.id)
-      .eq('status', 'pending')
-      .select('id');
-    if (claimError) {
-      console.error('enrich-task: claim failed', claimError);
-      return new Response(
-        JSON.stringify({ error: 'claim_failed' }),
-        { status: 500, headers: { 'Content-Type': 'application/json' } },
-      );
-    }
-    if (!claimed || claimed.length === 0) {
-      console.warn('enrich-task: claim lost (job already taken)', job.id);
-      return new Response(
-        JSON.stringify({ message: 'claim_not_acquired', job_id: job.id }),
-        { status: 200, headers: { 'Content-Type': 'application/json' } },
-      );
-    }
-
     const taskId = job.payload?.task_id;
     if (!taskId) {
       await setJobStatus(supabase, job.id, { status: 'failed', processed_at: new Date().toISOString() });
@@ -1326,6 +1272,125 @@ serve(async (req: Request) => {
       { status: 200, headers: { 'Content-Type': 'application/json' } },
     );
   } catch (err) {
+    console.error('enrich-task: unexpected job error', job.id, err);
+    await setJobStatus(supabase, job.id, { status: 'failed', processed_at: new Date().toISOString() });
+    return new Response(
+      JSON.stringify({ error: 'internal_error', message: err instanceof Error ? err.message : 'Unknown error' }),
+      { status: 500, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
+}
+
+serve(async (req: Request) => {
+  if (!(await isAuthorized(req))) {
+    return new Response(JSON.stringify({ error: 'Unauthorized' }), {
+      status: 401,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  try {
+    const supabaseUrl = Deno.env.get('SB_URL') || '';
+    const supabaseKey = Deno.env.get('SB_SERVICE_ROLE_KEY') || '';
+    const neuralDeepKey = Deno.env.get('NEURALDEEP_KEY') || '';
+
+    if (!neuralDeepKey) {
+      return new Response(
+        JSON.stringify({ error: 'NEURALDEEP_KEY not configured' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    const supabase = createClient(supabaseUrl, supabaseKey);
+
+    // ── 2. Batch-claim: RPC с FOR UPDATE SKIP LOCKED, priority DESC и round-robin ──
+    const { data: claimedJobs, error: claimError } = await supabase.rpc('claim_next_card_jobs', {
+      p_limit: BATCH_CLAIM_LIMIT,
+      p_lease_seconds: BATCH_LEASE_SECONDS,
+    });
+    if (claimError) {
+      console.error('enrich-task: claim_next_card_jobs failed', claimError);
+      return new Response(
+        JSON.stringify({ error: 'claim_failed' }),
+        { status: 500, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+    const jobs: EnrichmentJob[] = Array.isArray(claimedJobs) ? claimedJobs as EnrichmentJob[] : [];
+    if (jobs.length === 0) {
+      return new Response(
+        JSON.stringify({ message: 'No pending card jobs', claimed: 0, processed: 0 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    }
+
+    const startedAt = Date.now();
+    const results: Array<Record<string, unknown>> = [];
+    let nextIndex = 0;
+    for (; nextIndex < jobs.length; nextIndex++) {
+      // Не начинаем новый job, если бюджет пачки почти исчерпан: оставшиеся
+      // вернём в pending через release_card_jobs (не оставляем в processing).
+      if (nextIndex > 0 && Date.now() - startedAt >= JOB_START_CUTOFF_MS) break;
+      const job = jobs[nextIndex];
+      try {
+        const response = await processCardJob(supabase, job, neuralDeepKey);
+        let body: unknown = null;
+        try {
+          body = await response.json();
+        } catch {
+          body = null;
+        }
+        results.push({
+          job_id: job.id,
+          http_status: response.status,
+          ...(body && typeof body === 'object' && !Array.isArray(body)
+            ? (body as Record<string, unknown>)
+            : { body }),
+        });
+      } catch (err) {
+        console.error('enrich-task: job threw unexpectedly', job.id, err);
+        await setJobStatus(supabase, job.id, { status: 'failed', processed_at: new Date().toISOString() });
+        results.push({ job_id: job.id, http_status: 500, error: 'unexpected_error' });
+      }
+    }
+
+    const remainingIds = jobs.slice(nextIndex).map((job) => job.id);
+    let released = 0;
+    if (remainingIds.length > 0) {
+      const { data: releaseData, error: releaseError } = await supabase.rpc('release_card_jobs', {
+        p_ids: remainingIds,
+      });
+      if (releaseError) {
+        console.error('enrich-task: release_card_jobs failed', releaseError);
+      } else {
+        released = typeof releaseData === 'number' ? releaseData : remainingIds.length;
+      }
+    }
+
+    const durationMs = Date.now() - startedAt;
+    const okCount = results.filter((r) => r.http_status === 200).length;
+    const errorCount = results.length - okCount;
+    console.log('enrich-task: batch done', JSON.stringify({
+      claimed: jobs.length,
+      processed: results.length,
+      released,
+      ok: okCount,
+      errors: errorCount,
+      duration_ms: durationMs,
+    }));
+
+    return new Response(
+      JSON.stringify({
+        message: 'Card batch processed',
+        claimed: jobs.length,
+        processed: results.length,
+        ok: okCount,
+        errors: errorCount,
+        released,
+        duration_ms: durationMs,
+        results,
+      }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    );
+  } catch (err) {
     console.error('enrich-task: unexpected error', err);
     return new Response(
       JSON.stringify({ error: 'internal_error', message: err instanceof Error ? err.message : 'Unknown error' }),
@@ -1333,5 +1398,3 @@ serve(async (req: Request) => {
     );
   }
 });
-
-

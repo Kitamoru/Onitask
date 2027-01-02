@@ -99,7 +99,7 @@ function calcCognitiveBudget(
 
 **Актуально с 2027-01-02 (ai_hint v2, миграция 226):**
 - SQL-триггеры ставят card-job через `enqueue_task_enrichment`: INSERT parent-задачи вне inbox (light и standard); UPDATE title/description/is_inbox=false/needs_human/enrichment_strategy→standard; reopen done→active; INSERT живого комментария (`task_comments`, source не result/subtask/cron/system, std/full, дебаунс 30с/cooldown 300с); INSERT `task_column_history` review→in_progress (std/full, 30с/300с). Guard'ы: done, подзадача (`parent_task_id IS NOT NULL`), inbox, `enrichment_strategy='skip'`, исполнитель-агент (ADR-2026-09-29); light не обогащается фоновыми событиями; dedup pending-джобов по (workspace, task) + хвостовой дебаунс (cooldown откладывает scheduled_at, не теряет событие).
-- Фоновый воркер: cron раз в минуту вызывает Edge Function `enrich-task`; функция забирает 1 pending card-job с `scheduled_at <= now()` (CAS: `status pending → processing` с проверкой rowcount). Цепочка деплоя: миграция 226 → enrich-task v2 → API/доставка.
+- Фоновый воркер (с 2027-01-02, §3.13): cron `enrich-task-worker` раз в 30 секунд (`pg_cron 1.6.4`, `'30 seconds'`, pg_net `timeout_milliseconds := 60000`) вызывает `enrich-task`; функция атомарно клеймит до 5 card-jobs через RPC `claim_next_card_jobs` (`FOR UPDATE SKIP LOCKED`, priority DESC: fresh=100 / backfill=10, round-robin по workspace через `ws_rank`, lease 600с), обрабатывает пачку в бюджете 45с, незапущенные возвращает через `release_card_jobs`, зависшие processing возвращаются по lease (`attempts+1`; 3 → failed). Cron `enrichment-queue-monitor` раз в 5 мин проверяет health и пишет `bot_notify enrichment_degraded` (due>20 / oldest>10 мин / stale processing >10 мин, подавление 1 час). Цепочка: миграция 226 → 227 → enrich-task v2 → API/доставка.
 - Ручной INSERT card-job в `create-task` удалён (джоб создаёт триггер). Для `strategy='skip'` и задач с исполнителем-агентом пишется deterministic-строка `task_enrichments` с `hint_null_reason='skip'`, `prompt_version=NULL`.
 - Массовый импорт (`POST /api/tasks/import`) создаёт задачи с `enrichment_strategy='skip'` по умолчанию (LLM-очередь не плодится).
 
@@ -545,7 +545,7 @@ suggested_tags:   string[]
 
 ### 2.6 Retry Strategy (Exponential Backoff)
 
-Актуально (enrich-task v2): backoff 0s → 60s → 5m → 30m с ±10% jitter; `MAX_RETRIES=3` повторов, после 4-й неудачи job → `failed`, строка `task_enrichments` → `enrichment_status='failed'`, `failed_at`, `enrichment_notes`, realtime `enrichment_failed`. Успешный upsert сбрасывает `attempts=0`, `failed_at=null`, `enrichment_notes=null`.
+Актуально (enrich-task v2): backoff 0s → 60s → 5m → 30m с ±10% jitter; очередь также хранит `attempts` (reclaim зависших processing: lease 600с, `attempts+1`, при 3 — failed), а fresh-событие поверх pending backfill-джобы поднимает `priority` до 100 и переносит `scheduled_at` на актуальный слот; `MAX_RETRIES=3` повторов, после 4-й неудачи job → `failed`, строка `task_enrichments` → `enrichment_status='failed'`, `failed_at`, `enrichment_notes`, realtime `enrichment_failed`. Успешный upsert сбрасывает `attempts=0`, `failed_at=null`, `enrichment_notes=null`.
 
 Повтор job'а учитывает unique-индекс pending card-job (миграция 226): если другой pending уже есть (или UPDATE падает 23505), текущий job закрывается `done` с `processed_at` и не остаётся в `processing`. Claim — CAS: `UPDATE ... SET status='processing' WHERE id=? AND status='pending'` с проверкой rowcount/error; выборка pending — с фильтром `scheduled_at <= now()`. Ошибки всех update проверяются.
 
@@ -559,7 +559,7 @@ suggested_tags:   string[]
 
 ### 2.8 Error Handling (A-6)
 
-Один LLM-вызов на джоб (без fallback chain). Сбой эмбеддинга не роняет джоб — semantic related пропускается, lexical-канал остаётся. Ошибки LLM/RPC/upsert → `handleFailure`: attempts+1, backoff (§2.6), при исчерпании — `failed`, `failed_at`, `enrichment_notes`, realtime `enrichment_failed`; ошибки всех записей проверяются. Невалидные варианты `hint_options` не роняют enrichment: селектор отбрасывает вариант и пишет `hint_null_reason` (`model_null` / `rejected_evidence` / `rejected_standalone` / `rejected_echo` / `rejected_grounding` / `rejected_length` / `rejected_empty` / `rejected_all`), CW/SP/tags сохраняются. Откат промпта — откатить только prompt/селектор, оставив инфраструктуру v2 (claim/handleFailure/23505, фильтр scheduled_at, триггеры, колонки).
+Один LLM-вызов на джоб (без fallback chain); вызов обрабатывает пачку до K=5 джоб с бюджетом 45с, ошибка одного job не роняет остальные (per-job Response/метрики), а незапущенные claimed-джобы возвращаются в pending через `release_card_jobs`. Сбой эмбеддинга не роняет джоб — semantic related пропускается, lexical-канал остаётся. Ошибки LLM/RPC/upsert → `handleFailure`: attempts+1, backoff (§2.6), при исчерпании — `failed`, `failed_at`, `enrichment_notes`, realtime `enrichment_failed`; ошибки всех записей проверяются. Невалидные варианты `hint_options` не роняют enrichment: селектор отбрасывает вариант и пишет `hint_null_reason` (`model_null` / `rejected_evidence` / `rejected_standalone` / `rejected_echo` / `rejected_grounding` / `rejected_length` / `rejected_empty` / `rejected_all`), CW/SP/tags сохраняются. Откат промпта — откатить только prompt/селектор, оставив инфраструктуру v2 (claim/handleFailure/23505, фильтр scheduled_at, триггеры, колонки).
 
 ### 2.9 Оперативный контекст workspace (v0.14.4)
 
@@ -1234,6 +1234,8 @@ if (succeeded.length > 0) {
 ---
 
 ## Changelog (кратко)
+
+- **2027-01-02 · масштабирование воркера (§3.13, миграция 227):** batch-claim `claim_next_card_jobs` (FOR UPDATE SKIP LOCKED, до K=5, priority 100/10, round-robin по workspace, lease/reclaim), `release_card_jobs`, `enrichment_queue_health()` + cron-алерт `enrichment-queue-monitor`, cron `enrich-task-worker` каждые 30с с pg_net timeout 60с; `enrich-task` обрабатывает пачку в бюджете 45с и агрегирует метрики.
 
 - **2027-01-02 · ai_hint v2 (миграция 226):** evidence-карточки (related/comment/history/subtasks/doc), LLM возвращает `hint_options` (≤2 `{text,evidence}`) и зеркало `ai_hint`; селектор с мягким лимитом длины (ориентир ~120, 161–200 допустимо, hard cap 200), standalone-lint, анти-эхо, grounding, server anomaly-гейт; lifecycle-триггеры (insert/update/comments/review-return/reopen), dedup pending card-job, cooldown/дебаунс, `scheduled_at <= now()`, content-hash guard, сброс attempts; доставка `task_ai_hint` агенту и `ai_hint/hint_sources/enriched_at` в `get_task_context`; импорт по умолчанию `skip`.
 

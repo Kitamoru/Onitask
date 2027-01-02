@@ -121,11 +121,16 @@ describe('AST: enrich-task v2 использует hintOrchestrator/новые �
     expect(text).not.toContain('structural-context');
   });
 
-  it('claim job фильтрует scheduled_at и проверяет status=pending', () => {
+  it('batch-claim через claim_next_card_jobs/release_card_jobs и бюджет пачки', () => {
     const text = readFileSync(resolve(ROOT, rel), 'utf8');
-    expect(text).toMatch(/\.lte\('scheduled_at'/);
-    expect(text).toMatch(/\.eq\('id', job\.id\)[\s\S]{0,200}\.eq\('status', 'pending'\)/);
+    expect(text).toContain(".rpc('claim_next_card_jobs'");
+    expect(text).toContain(".rpc('release_card_jobs'");
+    expect(text).toMatch(/p_limit: BATCH_CLAIM_LIMIT/);
+    expect(text).toMatch(/p_lease_seconds: BATCH_LEASE_SECONDS/);
+    expect(text).toMatch(/JOB_START_CUTOFF_MS/);
     expect(text).toContain('currentHash !== contentHash');
+    // старого одиночного claim через select('*') больше нет
+    expect(text).not.toMatch(/\.from\('enrichment_queue'\)\s*\.select\('\*'\)/);
   });
 });
 
